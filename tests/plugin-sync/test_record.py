@@ -22,8 +22,11 @@ class RecordTests(unittest.TestCase):
         self.section = self.root / "section.md"
         self.section.write_bytes(b"## Sample\n\nChecked the sample.\n")
         self.report = self.root / "report.json"
-        self.report_data = {"missing": ["sample-item"],
-                            "baseline_sha256": hashlib.sha256(self.baseline.read_bytes()).hexdigest()}
+        self.report_data = {
+            "baseline_sha256": hashlib.sha256(self.baseline.read_bytes()).hexdigest(),
+            "table_sha256": "a" * 64, "read_sha256": "b" * 64, "missing": [{"name": "sample-item"}],
+            "extra": [], "duplicate": [], "state_mismatch": [], "unclassified": [], "checks": [],
+        }
         self.report.write_text(json.dumps(self.report_data))
         self.evidence = self.root / "evidence.json"
         self.checksum = self.root / "evidence.sha256"
@@ -59,7 +62,10 @@ class RecordTests(unittest.TestCase):
     def test_fresh_sections_require_text_before_optional_closing_hashes(self):
         before = self.baseline.read_bytes()
         for section, valid in ((b"## ###\n", False), (b"### \t# \t\r\n", False),
-                               (b"## Title ###\r\n", True), (b"## \\###\n", True)):
+                               (b"## Title ###\r\n", True), (b"## \\###\n", True),
+                               ("## \u00a0Title ###\r\n".encode(), True),
+                               ("## \u00a0###\n".encode(), True),
+                               ("## \u00a0 ###\n".encode(), False)):
             with self.subTest(section=section):
                 self.baseline.write_bytes(before)
                 self.evidence.unlink(missing_ok=True)
@@ -68,7 +74,7 @@ class RecordTests(unittest.TestCase):
                 result = self.invoke()
                 if valid:
                     self.assertEqual(result.returncode, 0, result.stderr)
-                    self.assertTrue(self.baseline.read_bytes().endswith(section))
+                    self.assertEqual(self.baseline.read_bytes(), before + b"\n" + section)
                 else:
                     self.assertNotEqual(result.returncode, 0)
                     self.assertIn("column-one hash heading", result.stderr)
@@ -395,7 +401,7 @@ runpy.run_path(sys.argv[0], run_name='__main__')
         first_checksum = self.checksum
         self.evidence = self.root / "next.json"
         self.checksum = self.root / "next.sha256"
-        self.report.write_text(json.dumps({"baseline_sha256": first.stdout.strip(), "missing": []}))
+        self.report.write_text(json.dumps(self.report_data | {"baseline_sha256": first.stdout.strip(), "missing": []}))
         self.section.write_bytes(b"## Second sample\n\nAnother comparison.\n")
         second = self.invoke()
         self.assertEqual(second.returncode, 0, second.stderr)
@@ -424,6 +430,95 @@ runpy.run_path(sys.argv[0], run_name='__main__')
                                 checks=[{"name": "Paper lantern", "check": "single_entry",
                                          "count": 0, "ok": False}])
         self.report.write_text(json.dumps(self.report_data))
+
+    def test_pairwise_report_never_changes_its_replayable_input(self):
+        self.prepare_map()
+        self.baseline = self.root / "first"
+        snapshot = b'{"plugins": [], "layers": ["inventory"], "row_count": 0}\n'
+        self.baseline.write_bytes(snapshot)
+        other = self.root / "second"
+        other.write_bytes(snapshot)
+        table = self.root / "counts"
+        table.write_text(json.dumps({"format": 1, "counts": {"baseline": [0, 0], "read": [0, 0]},
+                                    "rules": []}))
+        pair = [CLI, "diff", "--pairwise", "--baseline", self.baseline, "--read", other, "--table", table]
+        report = subprocess.check_output(pair)
+        self.report.write_bytes(report)
+        output = self.root / "digest"
+        for command in (self.command(), self.mapped_command()):
+            with self.subTest(command=command[4]):
+                result = subprocess.run([*command, "--output", output], capture_output=True, text=True)
+                self.assertNotEqual(result.returncode, 0)
+                self.assertIn("policy diff", result.stderr)
+                self.assertEqual(result.stdout, "")
+                self.assertEqual(self.baseline.read_bytes(), snapshot)
+                self.assertEqual(subprocess.check_output(pair), report)
+                self.assertFalse(any(p.exists() for p in (self.evidence, self.checksum, output)))
+
+    def test_both_section_modes_protect_non_markdown_baselines_even_with_a_policy_report(self):
+        self.prepare_map()
+        output = self.root / "digest"
+        for filename, baseline in (("ledger.md", b'{"plugins":[]}\n'), ("ledger", b'\xef\xbb\xbf[]'),
+                                   ("ledger", b'{"format":1,"format":2}'), ("ledger", b'# Sheet\x00\n'),
+                                   ("ledger", b'\xff\xfeX'), ("ledger.JSON", b'{"plugins":')):
+            self.baseline = self.root / filename
+            self.baseline.write_bytes(baseline)
+            self.report_data["baseline_sha256"] = hashlib.sha256(baseline).hexdigest()
+            self.report.write_text(json.dumps(self.report_data))
+            for command in (self.command(), self.mapped_command()):
+                with self.subTest(baseline=baseline, mode=command[4]):
+                    result = subprocess.run([*command, "--output", output], capture_output=True, text=True)
+                    self.assertNotEqual(result.returncode, 0)
+                    self.assertEqual(result.stdout, "")
+                    self.assertEqual(self.baseline.read_bytes(), baseline)
+                    self.assertFalse(any(p.exists() for p in (self.evidence, self.checksum, output)))
+
+    def test_a_matching_digest_alone_cannot_authorize_an_append(self):
+        self.prepare_map()
+        before = self.baseline.read_bytes()
+        output = self.root / "digest"
+        for report in ({"baseline_sha256": self.report_data["baseline_sha256"]},
+                       self.report_data | {"only_in_baseline": []}):
+            self.report.write_text(json.dumps(report))
+            for command in (self.command(), self.mapped_command()):
+                with self.subTest(fields=sorted(report), mode=command[4]):
+                    result = subprocess.run([*command, "--output", output], capture_output=True, text=True)
+                    self.assertNotEqual(result.returncode, 0)
+                    self.assertIn("policy diff", result.stderr)
+                    self.assertEqual(self.baseline.read_bytes(), before)
+                    self.assertFalse(any(p.exists() for p in (self.evidence, self.checksum, output)))
+
+    def test_each_record_mode_leaves_the_policy_baseline_readable_by_diff(self):
+        self.prepare_map()
+        self.baseline = self.root / "ledger"
+        original = b'Keep the dial.\n\n```json\n{"example": true}\n```\n'
+        table = self.root / "table"
+        rule = {"name": "dial", "want": "optional", "versions": "follow-listing",
+                "cite": {"line": 1, "text": "Keep the dial."}}
+        table.write_text(json.dumps({"format": 1, "counts": {"page": [0, 0]}, "rules": [rule]}))
+        read = self.root / "rows"
+        read.write_text(json.dumps({"row_count": 0, "plugins": [], "layers": ["page"]}))
+        comparison = [CLI, "diff", "--baseline", self.baseline, "--table", table, "--read", read]
+        for command in (self.command(), self.mapped_command()):
+            with self.subTest(mode=command[4]):
+                self.evidence.unlink(missing_ok=True)
+                self.checksum.unlink(missing_ok=True)
+                self.baseline.write_bytes(original)
+                self.report.write_bytes(subprocess.check_output(comparison))
+                result = subprocess.run(command, capture_output=True, text=True)
+                self.assertEqual(result.returncode, 0, result.stderr)
+                self.assertEqual(json.loads(subprocess.check_output(comparison))["baseline_sha256"],
+                                 result.stdout.strip())
+                self.assertTrue(self.baseline.read_bytes().startswith(original))
+                self.assertEqual(subprocess.check_output(command, text=True), result.stdout)
+
+    def test_supplied_section_must_leave_a_readable_text_baseline(self):
+        self.section.write_bytes(b"## Sheet\n\npartial\x00text\n")
+        result = self.invoke()
+        self.assertNotEqual(result.returncode, 0)
+        self.assertEqual(self.baseline.read_bytes(), b"# Inventory\n")
+        self.assertFalse(self.evidence.exists())
+        self.assertFalse(self.checksum.exists())
 
     def test_generated_section_identifies_the_invalid_report_row(self):
         self.prepare_map()

@@ -107,7 +107,6 @@ def publish(path, data, replace_mode=None):
                     raise ValueError("record output already exists with different contents") from None
         else:
             temporary.replace(path)
-        sync_directory(path.parent)
 
 
 def append_section(before, section, recorded_digest=None):
@@ -136,10 +135,11 @@ def append_section(before, section, recorded_digest=None):
         if last_line and not last_line.endswith((b"\n", b"\r")):
             before += ending
     after = before + section
-    heading = re.match(r"^#{1,6}[ \t]+(\S[^\r\n]*)", decoded)
+    heading = re.match(r"^#{1,6}([ \t][^\r\n]*)", decoded)
     if heading and section.endswith(b"\n"):
-        closing_hashes_only = re.fullmatch(r"#+[ \t]*", heading[1])
-        if not closing_hashes_only or recorded_digest == digest(after):
+        title = re.sub(r"(?<![ \t])[ \t]+#+[ \t]*\Z", "", heading[1])
+        # A matching record may already contain a heading made only of closing hashes.
+        if title.strip() or (not title and recorded_digest == digest(after)):
             return after
     raise ValueError("the account section must start with a column-one hash heading "
                      "(one to six hashes, a space or tab, and heading text) and end with LF")
@@ -225,6 +225,22 @@ def validate_result(group, row):
             require(len(row["sources"]) >= 2, "expected at least two distinct duplicate sources")
 
 
+def validate_policy_report(report):
+    digests = ["baseline_sha256", "table_sha256", "read_sha256"]
+    require(isinstance(report, dict) and report.keys() == {*RESULT_GROUPS, *digests},
+            "record requires a policy diff report for a Markdown baseline")
+    for field in digests:
+        require(re.fullmatch(r"[0-9a-f]{64}", label(report[field])), "invalid diff input SHA-256")
+    for key in RESULT_GROUPS:
+        rows = report[key]
+        if not isinstance(rows, list):
+            raise ValueError("expected an array of diff results")
+        for index, row in enumerate(rows, 1):
+            name = row.get("name") if isinstance(row, dict) else None
+            with row_context(row_location(key, index, name)):
+                validate_result(key, row)
+
+
 def mapped_section(args, report):
     headings = read_json(args.account_map)
     reference = args.account_ref.read_text(encoding="utf-8").removesuffix("\n")
@@ -237,18 +253,8 @@ def mapped_section(args, report):
         raise ValueError("account reference does not select a heading")
     title = headings[reference].translate(MARKDOWN_ESCAPES)
     lines = ["## " + title, ""]
-    digests = ["baseline_sha256", "table_sha256", "read_sha256"]
-    fields(report, [*RESULT_GROUPS, *digests])
-    for field in digests:
-        require(re.fullmatch(r"[0-9a-f]{64}", label(report[field])), "invalid diff input SHA-256")
     for key, group_title in RESULT_GROUPS.items():
         rows = report[key]
-        if not isinstance(rows, list):
-            raise ValueError("expected an array of diff results")
-        for index, row in enumerate(rows, 1):
-            name = row.get("name") if isinstance(row, dict) else None
-            with row_context(row_location(key, index, name)):
-                validate_result(key, row)
         if key == "checks":
             failed = sum(not row["ok"] for row in rows)
             lines.append(f"{group_title} ({failed} failed of {len(rows)})")
@@ -276,10 +282,23 @@ def stage_baseline_digest(path, result, replay):
             yield stage
 
 
+def check_markdown_baseline(path, before):
+    message = "record requires a Markdown baseline; JSON inputs cannot be extended"
+    require(path.suffix.lower() != ".json", message)
+    try:
+        json.loads(before)
+    except json.JSONDecodeError:
+        return
+    except RecursionError as error:
+        raise ValueError("cannot establish the format of a deeply nested baseline") from error
+    raise ValueError(message)
+
+
 def record_locked(args):
     check_paths(args)
     current = args.baseline.read_bytes()
     current.decode("utf-8")
+    require(b"\x00" not in current, "record requires a UTF-8 text baseline without NUL bytes")
     before = current
     recorded_digest = None
     existing = read_private_record_file(args.evidence) if args.evidence.exists() else None
@@ -291,9 +310,12 @@ def record_locked(args):
         before = current[:size]
         recorded_digest = saved.get("baseline_after_sha256")
     report = read_json(args.report)
-    if not isinstance(report, dict) or report.get("baseline_sha256") != digest(before):
+    validate_policy_report(report)
+    if report["baseline_sha256"] != digest(before):
         raise ValueError("report must identify the baseline used for the diff")
+    check_markdown_baseline(args.baseline, before)
     section = args.section.read_bytes() if args.section else mapped_section(args, report)
+    require(b"\x00" not in section, "a Markdown section cannot contain NUL bytes")
     after = append_section(before, section, recorded_digest)
     evidence = {
         "baseline_before_bytes": len(before),
@@ -313,10 +335,13 @@ def record_locked(args):
         raise ValueError("existing checksum belongs to a different record")
     result = digest(after if before == current else current)
     with stage_baseline_digest(args.output, result, replay=existing is not None) as staged_digest:
+        # A previous attempt may have published a name before its directory sync failed.
         if existing is None:
             publish(args.evidence, data)
+        sync_directory(args.evidence.parent)
         if existing_sum is None:
             publish(args.checksum, checksum)
+        sync_directory(args.checksum.parent)
         # Newly published files can expose aliases on a case-insensitive filesystem.
         check_paths(args)
         if (read_private_record_file(args.evidence, len(data) + 1) != data
@@ -328,6 +353,7 @@ def record_locked(args):
             sync_directory(args.output.parent)
     if before == current:
         publish(args.baseline, after, stat.S_IMODE(args.baseline.stat().st_mode))
+    sync_directory(args.baseline.parent)
     return result
 
 

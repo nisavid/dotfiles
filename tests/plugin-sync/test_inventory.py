@@ -404,6 +404,25 @@ class InventoryCommands(unittest.TestCase):
                 expected = [{"name": duplicate, "layers": ["desktop", "synced"]}] if duplicate else []
                 self.assertEqual(json.loads(result.stdout)["duplicate"], expected)
 
+    def test_canonical_duplicate_does_not_hide_other_rows_sharing_its_alias(self):
+        self.rules["counts"] = {"desktop": [2, 2], "synced": [2, 2]}
+        observed = "wheel-34"
+        listings = [("Paper dial", "desktop", "ink"), ("Paper dial", "synced", "chalk"),
+                    ("Gauge", "desktop", "clay"), ("Bell", "synced", "wax")]
+        self.rules["rules"] = [
+            self.row | {"name": name, "layer": layer, "sources": [source],
+                        "aliases": {source: [observed]}}
+            for name, layer, source in listings
+        ]
+        rows = [dict(name=observed, layer=layer, source=source, state="enabled")
+                for _, layer, source in listings]
+        result = self.diff({"plugins": rows, "row_count": len(rows)})
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(json.loads(result.stdout)["duplicate"], [
+            {"name": "Paper dial", "layers": ["desktop", "synced"]},
+            {"name": "wheel-34", "layers": ["desktop", "synced"]},
+        ])
+
     def test_saved_desktop_rows_use_the_qualified_identifier_without_opening_paths(self):
         self.rules["counts"] = {"desktop": [1, 1]}
         read = {"plugins": [{"id": "Paper dial@ink", "name": "Paper dial", "enabled": True,

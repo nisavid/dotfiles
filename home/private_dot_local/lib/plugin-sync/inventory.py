@@ -264,10 +264,8 @@ def enabled_duplicates(enabled):
     duplicates = ((desktop_canonical & synced_canonical) | (desktop_canonical & synced_unmatched)
                   | (synced_canonical & desktop_unmatched))
     for observed in desktop.keys() & synced.keys():
-        if (desktop[observed] & synced[observed]) - {None}:
-            continue
         canonical = (desktop[observed] | synced[observed]) - {None}
-        # Use the shared spelling if the selectors supply no unique canonical name.
+        # Coalesce equal report names without hiding a spelling shared by different identities.
         duplicates.update(canonical if len(canonical) == 1 else {observed})
     return [dict(name=name, layers=layers) for name in sorted(duplicates)]
 
