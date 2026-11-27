@@ -1,5 +1,6 @@
 """Append a supplied account section and retain its evidence."""
 
+from collections import Counter, defaultdict
 from contextlib import contextmanager
 import fcntl
 import hashlib
@@ -169,7 +170,7 @@ def selector_key(row):
     return row["name"], row.get("layer"), frozenset(row.get("sources", ()))
 
 
-def validate_entry_count(row, missing):
+def validate_entry_count(row, missing, retry):
     fields(row, ["name", "check", "count", "ok"], ["sources", "layer", "allow_zero"])
     count = row["count"]
     require(type(count) is int and count >= 0, "invalid entry count")
@@ -179,8 +180,11 @@ def validate_entry_count(row, missing):
         require(missing_entry == (count == 0 and not row["allow_zero"]),
                 "single-entry count contradicts the missing results")
     require(not missing_entry or count == 0, "missing entry has observed copies")
-    require(row["ok"] == (count <= 1 and not missing_entry),
-            "single-entry result contradicts the observed count")
+    if count == 0 and not missing_entry and not row["ok"] and "allow_zero" not in row:
+        require(retry, "earlier zero-copy failure needs its original record evidence")
+    else:
+        require(row["ok"] == (count <= 1 and not missing_entry),
+                "single-entry result contradicts the observed count")
 
 
 def validate_result(group, row, missing, retry):
@@ -224,7 +228,7 @@ def validate_result(group, row, missing, retry):
         require(type(row.get("ok")) is bool, "expected a boolean check result")
         check = row.get("check")
         if check == "single_entry":
-            validate_entry_count(row, missing)
+            validate_entry_count(row, missing, retry)
         elif check == "forbidden_version":
             fields(row, [*identity, "check", "observed", "ok"], ["sha256", "forbidden_versions"])
             if "sha256" in row:
@@ -259,6 +263,90 @@ def validate_result(group, row, missing, retry):
         fields(row, identity)
 
 
+def copy_evidence_count(rows):
+    """Return the copies established by one identity or rule scope."""
+    checks = defaultdict(list)
+    mismatches = defaultdict(list)
+    for row in rows:
+        if "check" in row:
+            checks[row["check"]].append(row)
+        else:
+            mismatches[row.get("skill")].append(row)
+
+    # Each configured check runs on every copy. A setting appears only on failure.
+    counts = {len(results) for results in checks.values()}
+    require(len(counts) <= 1, "per-copy checks disagree on the number of copies")
+    failures = max(map(len, mismatches.values()), default=0)
+    for results in mismatches.values():
+        require(len({r["expected"] for r in results}) == 1, "conflicting expected settings")
+    copies = next(iter(counts), failures)
+    require(copies >= failures, "more setting mismatches than checked copies")
+
+    exclusions = checks.get("forbidden_version", ())
+    excluded_sets = {frozenset(r["forbidden_versions"]) for r in exclusions if "forbidden_versions" in r}
+    require(len(excluded_sets) <= 1, "conflicting version exclusion lists")
+    excluded_versions = next(iter(excluded_sets), ())
+    for pin, field in (("expected_version", "observed"), ("expected_sha256", "sha256")):
+        pinned = checks.get(pin, ())
+        if not pinned:
+            continue
+        expected = pinned[0]["expected"]
+        require(all(row["expected"] == expected for row in pinned), f"conflicting {pin} values")
+        if pin == "expected_version":
+            require(expected not in excluded_versions, "required version is also excluded")
+        if exclusions:
+            observed = Counter(row["observed"] for row in pinned)
+            require(observed == Counter(row.get(field) for row in exclusions),
+                    f"{pin} observations disagree with excluded-version evidence")
+    return copies
+
+
+def validate_report_evidence(report):
+    by_identity = defaultdict(list)
+    counts = []
+    for row in [*report["checks"], *report["state_mismatch"]]:
+        if row.get("check") == "single_entry":
+            counts.append((row, row["count"]))
+        else:
+            by_identity[row["name"], row["layer"], row["source"]].append(row)
+    observed = {}
+    for identity, rows in by_identity.items():
+        with row_context(f"copy evidence for {identity!r}"):
+            observed[identity] = copy_evidence_count(rows)
+
+    overflows = [row for row in report["extra"] if "copies_over_one" in row]
+    counts.extend((row, row["copies_over_one"] + 1) for row in overflows)
+    counts.extend((row, 0) for row in report["missing"])
+    declared = {}
+    for selector, count in counts:
+        scope = selector_key(selector)
+        name, layer, sources = scope
+        with row_context(f"copy count for {name!r}"):
+            require(declared.setdefault(scope, count) == count, "conflicting counts for the same selector")
+            minimum = Counter()
+            selected = []
+            for identity, rows in by_identity.items():
+                other_name, other_layer, source = identity
+                if other_name != name or (layer is not None and layer != other_layer):
+                    continue
+                if not sources or source in sources:
+                    minimum[other_layer] += observed[identity]
+                    selected.extend(rows)
+            for overflow in overflows:
+                other_name, other_layer, other_sources = selector_key(overflow)
+                if other_name != name or (layer is not None and layer != other_layer):
+                    continue
+                if sources and other_sources and sources.isdisjoint(other_sources):
+                    continue
+                # An overflow carries its rule's complete source selector.
+                require(sources == other_sources, "overlapping copy counts have different source selectors")
+                minimum[other_layer] = max(minimum[other_layer], overflow["copies_over_one"] + 1)
+            require(count >= sum(minimum.values()), "reported count is lower than the observed copies")
+            established = copy_evidence_count(selected)
+            if any("check" in row for row in selected):
+                require(count == established, "reported count differs from the per-copy checks")
+
+
 def validate_policy_report(report, *, retry):
     digests = ["baseline_sha256", "table_sha256", "read_sha256"]
     require(isinstance(report, dict) and report.keys() == {*RESULT_GROUPS, *digests},
@@ -276,6 +364,7 @@ def validate_policy_report(report, *, retry):
                 validate_result(key, row, missing, retry)
                 if key == "missing":
                     missing.add(selector_key(row))
+    validate_report_evidence(report)
 
 
 def mapped_section(args, report):

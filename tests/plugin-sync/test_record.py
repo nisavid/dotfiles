@@ -669,6 +669,100 @@ runpy.run_path(sys.argv[0], run_name='__main__')
         self.assertEqual(self.baseline.read_bytes(), b"# Inventory\n")
         self.assertFalse(self.evidence.exists())
 
+    def test_record_cross_checks_copy_counts_and_observations_in_both_modes(self):
+        self.prepare_map()
+        identity = {"name": "Dial", "source": "ink", "layer": "page"}
+        version = dict(identity, check="expected_version", expected="v1", observed="v1", ok=True)
+        sha = dict(identity, check="expected_sha256", expected="a" * 64, observed="a" * 64, ok=True)
+        excluded = dict(identity, check="forbidden_version", observed="v1", forbidden_versions=["v3"],
+                        sha256="a" * 64, ok=True)
+        single = {"name": "Dial", "sources": ["ink", "chalk"], "check": "single_entry",
+                  "count": 1, "allow_zero": False, "ok": True}
+        missing = {"name": "Dial", "sources": ["ink", "chalk"]}
+        overflow = {"name": "Dial", "layer": "page", "sources": ["chalk", "ink"], "copies_over_one": 1}
+        mismatch = dict(identity, expected="disabled", observed="enabled")
+        cases = [
+            dict(missing=[missing], checks=[version]),
+            dict(missing=[missing], state_mismatch=[mismatch]),
+            dict(missing=[missing], extra=[overflow]),
+            dict(checks=[single], extra=[overflow]),
+            dict(checks=[single, dict(single, count=2, ok=False)]),
+            dict(checks=[dict(single, layer="page", count=3, ok=False)], extra=[overflow]),
+            dict(checks=[dict(single, count=3, ok=False)], extra=[overflow, dict(overflow, layer="sheet")]),
+            dict(checks=[single, version, version]),
+            dict(checks=[dict(single, count=2, ok=False), version]),
+            dict(checks=[single, version, dict(version, source="chalk")]),
+            dict(checks=[single], state_mismatch=[mismatch, mismatch]),
+            dict(checks=[version, dict(excluded, observed="v2")]),
+            dict(checks=[version, version, dict(version, observed="v2", ok=False), excluded,
+                         dict(excluded, observed="v2"), dict(excluded, observed="v2")]),
+            dict(checks=[sha, dict(excluded, sha256="b" * 64)]),
+            dict(checks=[sha, sha, dict(sha, observed="b" * 64, ok=False), excluded,
+                         dict(excluded, sha256="b" * 64), dict(excluded, sha256="b" * 64)]),
+            dict(checks=[sha, {key: val for key, val in excluded.items() if key != "sha256"}]),
+            dict(checks=[version, version, excluded]),
+            dict(checks=[version, dict(version, expected="v2", observed="v2")]),
+            dict(checks=[sha, dict(sha, expected="b" * 64, observed="b" * 64)]),
+            dict(checks=[excluded, dict(excluded, forbidden_versions=["v4"])]),
+            dict(checks=[version, dict(excluded, forbidden_versions=["v1"], ok=False)]),
+            dict(checks=[version, version, sha]),
+            dict(checks=[version], state_mismatch=[mismatch, mismatch]),
+            dict(checks=[dict(single, count=2, ok=False)], extra=[
+                dict(overflow, sources=["ink"]), dict(overflow, sources=["chalk"])]),
+        ]
+        for overrides in cases:
+            for command in (self.command(), self.mapped_command()):
+                with self.subTest(report=overrides, mode=command[4]):
+                    self.baseline.write_bytes(b"# Inventory\n")
+                    self.evidence.unlink(missing_ok=True)
+                    self.checksum.unlink(missing_ok=True)
+                    report = self.report_data | dict(missing=[], extra=[], checks=[], state_mismatch=[]) | overrides
+                    self.report.write_text(json.dumps(report))
+                    result = subprocess.run(command, capture_output=True, text=True)
+                    self.assertNotEqual(result.returncode, 0)
+                    self.assertIn("Dial", result.stderr)
+                    self.assertEqual(self.baseline.read_bytes(), b"# Inventory\n")
+                    self.assertFalse(self.evidence.exists())
+                    self.assertFalse(self.checksum.exists())
+
+    def test_retry_preserves_an_earlier_zero_copy_failure_for_an_optional_entry(self):
+        before = self.baseline.read_bytes()
+        section = self.section.read_bytes()
+        self.report_data.update(missing=[], checks=[{"name": "Dial", "check": "single_entry",
+                                                     "count": 0, "ok": False}])
+        self.report.write_text(json.dumps(self.report_data))
+        self.assertNotEqual(self.invoke().returncode, 0)
+        self.assertFalse(self.evidence.exists())
+        self.check_recorded_retry(before, section, before + b"\n" + section)
+
+    def test_record_preserves_reordered_checks_for_repeated_copies_and_disjoint_rules(self):
+        self.prepare_map()
+        base = {"name": "Dial", "want": "installed", "versions": "follow-listing", "single_entry": True,
+                "expected_version": "v1", "expected_sha256": "a" * 64, "forbidden_versions": ["v3"],
+                "cite": {"line": 1, "text": "# Inventory"}}
+        table = self.root / "table.json"
+        table.write_text(json.dumps({"format": 1, "counts": {"page": [4, 4], "sheet": [2, 2]}, "rules": [
+            dict(base, sources=["ink"], layer="page"),
+            dict(base, sources=["chalk"], expected_version="v2"),
+            dict(base, sources=["ink"], layer="sheet", expected_sha256="c" * 64),
+            dict(base, sources=["paint"], layer="page"),
+        ]}))
+        row = {"name": "Dial", "source": "ink", "layer": "page", "state": "installed",
+               "version": "v1", "sha256": "a" * 64}
+        rows = [row, row, dict(row, version="v3", sha256="b" * 64), dict(row, source="chalk"),
+                dict(row, source="chalk", layer="sheet"), dict(row, layer="sheet", sha256="c" * 64)]
+        read = self.root / "rows.json"
+        read.write_text(json.dumps({"plugins": rows, "row_count": 6}))
+        report = json.loads(subprocess.check_output([CLI, "diff", "--table", table, "--baseline",
+                                                     self.baseline, "--read", read]))
+        checks = report["checks"]
+        report["checks"] = ([c for c in checks if c["check"] == "forbidden_version"][::-1]
+                            + [c for c in checks if c["check"] != "forbidden_version"])
+        self.report.write_text(json.dumps(report))
+        result = subprocess.run(self.mapped_command(), capture_output=True, text=True)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(json.loads(self.evidence.read_bytes())["report"], report)
+
     def test_account_map_records_unclassified_rows_with_or_without_an_observed_state(self):
         self.prepare_map()
         row = {"name": "Paper lantern", "source": "ink", "layer": "page"}
