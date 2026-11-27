@@ -2,11 +2,13 @@ import os
 import hashlib
 import json
 from pathlib import Path
+import re
 import subprocess
 import tempfile
 import unittest
 
 COMMAND = Path(os.environ["PLUGIN_SYNC_TEST_PREFIX"]) / "bin" / "plugin-sync"
+RULE_SCHEMA = Path(__file__).resolve().parents[2] / "docs/agent-equipment/plugin-sync/rule-table.schema.json"
 
 
 class InventoryCommands(unittest.TestCase):
@@ -48,10 +50,45 @@ class InventoryCommands(unittest.TestCase):
         self.rules["counts"] = {"page": [True, 20]}
         self.assertNotEqual(self.invoke("validate").returncode, 0)
 
+    def test_schema_and_runtime_agree_on_archive_prefixes(self):
+        schema = json.loads(RULE_SCHEMA.read_bytes())
+        invalid = schema["$defs"]["rule"]["properties"]["archive"]["not"]["pattern"]
+        for archive, valid in (("C:sample.zip", False), ("9:sample.zip", False),
+                               ("é:sample.zip", False), ("📦:sample.zip", False),
+                               ("bundle:sample.zip", True), ("📦x:sample.zip", True)):
+            with self.subTest(archive=archive):
+                self.row["archive"] = archive
+                result = self.invoke("validate")
+                self.assertEqual(result.returncode == 0, valid, result.stderr)
+                self.assertEqual(re.search(invalid, archive) is None, valid)
+                # ECMAScript without Unicode mode matches UTF-16 code units.
+                encoded = archive.encode("utf-16-le")
+                units = "".join(chr(int.from_bytes(encoded[i:i + 2], "little"))
+                                for i in range(0, len(encoded), 2))
+                self.assertEqual(re.search(invalid, units) is None, valid)
+
     def diff(self, read, *options):
         path = self.root / "saved.json"
         path.write_text(json.dumps(read))
         return self.invoke("diff", "--read", path, *options)
+
+    def test_private_report_matches_stdout_and_preserves_existing_files(self):
+        read = {"row_count": 1, "plugins": [
+            {"name": "Paper dial", "source": "ink", "layer": "page", "state": "disabled"}]}
+        printed = self.diff(read)
+        self.assertEqual(printed.returncode, 0, printed.stderr)
+        output = self.root / "report.json"
+        saved = self.diff(read, "--output", output)
+        self.assertEqual(saved.returncode, 0, saved.stderr)
+        self.assertEqual(saved.stdout, "")
+        self.assertEqual(output.read_bytes(), printed.stdout.encode())
+        self.assertEqual(output.stat().st_mode & 0o777, 0o600)
+        for destination in (output, self.baseline):
+            before = destination.read_bytes()
+            collision = self.diff(read, "--output", destination)
+            self.assertNotEqual(collision.returncode, 0)
+            self.assertEqual(collision.stdout, "")
+            self.assertEqual(destination.read_bytes(), before)
 
     def test_reports_distinct_findings_and_preserves_source_identity(self):
         self.rules["counts"].update(synced=[1, 1], desktop=[1, 4])
@@ -130,6 +167,75 @@ class InventoryCommands(unittest.TestCase):
         self.assertEqual(report["unclassified"], [])
         self.assertEqual(len(report["missing"]), 1)
 
+    def test_excluded_copy_alongside_a_required_copy_identifies_both_sources(self):
+        self.rules["counts"] = {"page": [1, 5], "desktop": [0, 1]}
+        self.rules["rules"] = [
+            self.row | {"sources": ["ink"]},
+            self.row | {"sources": ["chalk"], "want": "absent"},
+            self.row | {"sources": ["clay"], "want": "optional"},
+        ]
+        kept = dict(name="Paper dial", layer="page", source="ink", state="enabled")
+        excluded = kept | {"source": "chalk", "state": "disabled"}
+        for rows, duplicates in [
+                ([kept, excluded, kept | {"source": "clay"}],
+                 [{"name": "Paper dial", "layer": "page", "sources": ["chalk", "ink"]}]),
+                ([excluded], []), ([kept | {"layer": "desktop"}, excluded], []),
+                ([kept, kept | {"source": "clay"}], [])]:
+            with self.subTest(rows=rows):
+                result = self.diff({"row_count": len(rows), "plugins": rows,
+                                    "layers": ["page", "desktop"]})
+                self.assertEqual(result.returncode, 0, result.stderr)
+                report = json.loads(result.stdout)
+                self.assertEqual(report["duplicate"], duplicates)
+                if rows == [excluded]:
+                    self.assertEqual(report["missing"], [{"name": "Paper dial", "sources": ["ink"]}])
+                    self.assertEqual(report["extra"], [
+                        {"name": "Paper dial", "layer": "page", "source": "chalk"}])
+
+    def test_aliases_identify_only_the_selected_listing_source_and_layer(self):
+        self.rules["counts"] = {"desktop": [2, 2], "synced": [2, 2], "page": [1, 1]}
+        self.rules["rules"] = [
+            self.row | {"sources": ["ink"], "aliases": {"ink": ["wheel-34"]}},
+            self.row | {"sources": ["chalk"], "layer": "desktop", "want": "absent",
+                        "aliases": {"chalk": ["wheel-27"]}},
+        ]
+        def seen(name, layer, source):
+            return dict(name=name, layer=layer, source=source, state="enabled")
+        rows = [seen("wheel-34", "desktop", "ink"), seen("wheel-27", "desktop", "chalk"),
+                seen("Paper dial", "synced", "ink"), seen("wheel-34", "synced", "clay"),
+                seen("wheel-27", "page", "chalk")]
+        result = self.diff({"row_count": len(rows), "plugins": rows})
+        self.assertEqual(result.returncode, 0, result.stderr)
+        report = json.loads(result.stdout)
+        self.assertEqual(report["missing"], [])
+        self.assertEqual(report["extra"], [{"name": "Paper dial", "source": "chalk", "layer": "desktop"}])
+        self.assertEqual(report["duplicate"], [
+            {"name": "Paper dial", "layers": ["desktop", "synced"]},
+            {"name": "Paper dial", "layer": "desktop", "sources": ["chalk", "ink"]}])
+        self.assertEqual(report["unclassified"], [
+            {"name": "wheel-34", "source": "clay", "layer": "synced"},
+            {"name": "wheel-27", "source": "chalk", "layer": "page"}])
+
+    def test_aliases_must_select_an_unambiguous_name_source_and_layer(self):
+        first = self.row | {"aliases": {"ink": ["wheel-34"]}, "layer": "page"}
+        self.rules["counts"]["desktop"] = [0, 1]
+        for other, valid in [
+                ({"name": "wheel-34"}, False),
+                ({"name": "wheel-34", "sources": ["clay"]}, True),
+                ({"name": "wheel-34", "layer": "desktop"}, True),
+                ({"name": "Gauge", "aliases": {"ink": ["wheel-34"]}}, False),
+                ({"name": "Gauge", "aliases": {"chalk": ["wheel-34"]}}, True),
+                ({"name": "Gauge", "aliases": {"chalk": ["Paper dial"]}}, False)]:
+            with self.subTest(other=other):
+                self.rules["rules"] = [first, self.row | other]
+                result = self.invoke("validate")
+                self.assertEqual(result.returncode == 0, valid, result.stderr)
+        for aliases in ({}, [], {"clay": ["wheel-34"]}, {"ink": ["Paper dial"]},
+                        {"ink": []}, {"ink": ["wheel", "wheel"]}, {"ink": "wheel"}):
+            with self.subTest(aliases=aliases):
+                self.rules["rules"] = [self.row | {"aliases": aliases}]
+                self.assertNotEqual(self.invoke("validate").returncode, 0)
+
     def test_saved_desktop_rows_use_the_qualified_identifier_without_opening_paths(self):
         self.rules["counts"] = {"desktop": [1, 1]}
         read = {"plugins": [{"id": "Paper dial@ink", "name": "Paper dial", "enabled": True,
@@ -137,6 +243,38 @@ class InventoryCommands(unittest.TestCase):
         result = self.diff(read)
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertEqual(json.loads(result.stdout)["missing"], [])
+
+    def test_native_desktop_read_can_supply_one_neutral_inventory(self):
+        self.rules["counts"] = {"inventory": [2, 2]}
+        self.rules["rules"] = [
+            self.row | {"layer": "inventory", "sources": ["ink"]},
+            self.row | {"layer": "inventory", "sources": ["chalk"], "want": "absent",
+                        "aliases": {"chalk": ["wheel-27"]}},
+        ]
+        read = {"plugins": [
+            {"name": name, "id": name + "@" + source, "enabled": state, "installPath": "unread-tree"}
+            for name, source, state in [("Paper dial", "ink", True), ("wheel-27", "chalk", False)]]}
+        result = self.diff(read)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(json.loads(result.stdout)["duplicate"], [
+            {"name": "Paper dial", "layer": "inventory", "sources": ["chalk", "ink"]}])
+        self.rules["counts"]["inventory"] = [3, 3]
+        self.assertNotEqual(self.diff(read).returncode, 0)
+        self.rules["counts"]["inventory"] = [2, 2]
+        self.rules["counts"]["page"] = [0, 0]
+        self.assertNotEqual(self.diff(read).returncode, 0)
+
+    def test_single_entry_names_the_distinct_matched_sources_in_one_layer(self):
+        self.rules["rules"][0]["sources"].append("clay")
+        kept = dict(name="Paper dial", source="ink", layer="page", state="enabled")
+        rows = [kept, kept | {"source": "chalk", "state": "disabled"}, kept]
+        for single, expected in [(False, []), (True, [
+                {"name": "Paper dial", "layer": "page", "sources": ["chalk", "ink"]}])]:
+            with self.subTest(single=single):
+                self.row["single_entry"] = single
+                result = self.diff({"row_count": len(rows), "plugins": rows})
+                self.assertEqual(result.returncode, 0, result.stderr)
+                self.assertEqual(json.loads(result.stdout)["duplicate"], expected)
 
     def test_only_simultaneously_enabled_sync_and_desktop_rows_are_duplicate(self):
         self.rules["counts"] = {layer: [1, 1] for layer in ("desktop", "synced", "page")}

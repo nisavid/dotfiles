@@ -1,0 +1,106 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "Plugin inventory rule table (version 1)",
+  "type": "object",
+  "required": ["format", "counts", "rules"],
+  "additionalProperties": false,
+  "properties": {
+    "format": {"const": 1},
+    "counts": {
+      "type": "object",
+      "minProperties": 1,
+      "propertyNames": {"$ref": "#/$defs/label"},
+      "additionalProperties": {
+        "type": "array",
+        "minItems": 2,
+        "maxItems": 2,
+        "items": {"type": "integer", "minimum": 0}
+      }
+    },
+    "rules": {
+      "type": "array",
+      "minItems": 1,
+      "items": {"$ref": "#/$defs/rule"}
+    }
+  },
+  "$defs": {
+    "label": {
+      "type": "string",
+      "minLength": 1,
+      "description": "A nonempty name or label with no leading or trailing whitespace.",
+      "not": {
+        "pattern": "^[\u0009-\u000d\u001c-\u0020\u0085\u00a0\u1680\u2000-\u200a\u2028\u2029\u202f\u205f\u3000]|[\u0009-\u000d\u001c-\u0020\u0085\u00a0\u1680\u2000-\u200a\u2028\u2029\u202f\u205f\u3000]$"
+      }
+    },
+    "labels": {
+      "type": "array",
+      "minItems": 1,
+      "uniqueItems": true,
+      "items": {"$ref": "#/$defs/label"}
+    },
+    "citation": {
+      "type": "object",
+      "required": ["line", "text"],
+      "additionalProperties": false,
+      "properties": {
+        "line": {"type": "integer", "minimum": 1},
+        "text": {"type": "string", "pattern": "[^\u0009-\u000d\u001c-\u0020\u0085\u00a0\u1680\u2000-\u200a\u2028\u2029\u202f\u205f\u3000]"}
+      }
+    },
+    "rule": {
+      "type": "object",
+      "required": ["name", "want", "versions", "cite"],
+      "additionalProperties": false,
+      "properties": {
+        "name": {"$ref": "#/$defs/label"},
+        "sources": {"$ref": "#/$defs/labels"},
+        "aliases": {
+          "type": "object",
+          "minProperties": 1,
+          "propertyNames": {"$ref": "#/$defs/label"},
+          "additionalProperties": {"$ref": "#/$defs/labels"}
+        },
+        "layer": {"$ref": "#/$defs/label"},
+        "want": {"enum": ["enabled", "disabled", "installed", "absent", "optional"]},
+        "versions": {"const": "follow-listing"},
+        "cite": {"$ref": "#/$defs/citation"},
+        "allowed_states": {
+          "$ref": "#/$defs/labels",
+          "items": {"not": {"enum": ["enabled", "disabled", "installed"]}}
+        },
+        "skills": {
+          "type": "object",
+          "minProperties": 1,
+          "propertyNames": {"$ref": "#/$defs/label"},
+          "additionalProperties": {"type": "boolean"}
+        },
+        "single_entry": {"type": "boolean"},
+        "forbidden_versions": {"$ref": "#/$defs/labels"},
+        "archive": {
+          "$ref": "#/$defs/label",
+          "description": "A relative POSIX path with no drive, backslash, NUL, empty, dot or parent component.",
+          "$comment": "A drive prefix starts with one code point, including a surrogate pair in UTF-16 regex engines.",
+          "not": {"pattern": "^(?:[\\uD800-\\uDBFF][\\uDC00-\\uDFFF]|[\\s\\S]):|\\\\|\u0000|(^|/)(\\.{1,2})?(/|$)"}
+        }
+      },
+      "dependentRequired": {"aliases": ["sources"]},
+      "allOf": [
+        {
+          "if": {"properties": {"want": {"enum": ["absent", "optional"]}}},
+          "then": {"properties": {"allowed_states": false}}
+        },
+        {
+          "if": {"properties": {"want": {"const": "absent"}}},
+          "then": {
+            "properties": {
+              "archive": false,
+              "skills": false,
+              "single_entry": false,
+              "forbidden_versions": false
+            }
+          }
+        }
+      ]
+    }
+  }
+}

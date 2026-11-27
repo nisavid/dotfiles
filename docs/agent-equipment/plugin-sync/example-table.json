@@ -5,6 +5,7 @@
     {
       "name": "Paper dial",
       "sources": ["chalk", "ink"],
+      "aliases": {"chalk": ["dial-legacy"]},
       "layer": "page",
       "want": "enabled",
       "versions": "follow-listing",

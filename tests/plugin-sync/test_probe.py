@@ -33,17 +33,37 @@ class ProbeTests(unittest.TestCase):
         self.page = self.root / "page.json"
         self.raw = self.root / "cli.json"
 
-    def probe(self, page, cli):
+    def probe(self, page, cli, *options):
         self.page.write_text(json.dumps(page))
         fixture = cli if isinstance(cli, bytes) else json.dumps(cli, indent=2).encode() + b"\n"
         (self.root / "fixture.json").write_bytes(fixture)
         cmd = Path(os.environ["PLUGIN_SYNC_TEST_PREFIX"]) / "bin" / "plugin-sync"
         result = subprocess.run(
-            [sys.executable, cmd, "probe", "--page", self.page, "--save-cli", self.raw],
+            [sys.executable, cmd, "probe", "--page", self.page, "--save-cli", self.raw, *options],
             env={**os.environ, "PATH": str(self.root)},
             cwd=self.root, capture_output=True, text=True,
         )
         return result, fixture
+
+    def test_private_comparison_requires_separate_fresh_destinations(self):
+        page = {"row_count": 1, "plugins": [page_row("reed")]}
+        cli = [cli_row("reed")]
+        output = self.root / "comparison.json"
+        output.write_bytes(b"existing")
+        for collision in (output, self.raw, self.page):
+            with self.subTest(destination=collision):
+                result, _ = self.probe(page, cli, "--output", collision)
+                self.assertNotEqual(result.returncode, 0)
+                self.assertEqual(result.stdout, "")
+                self.assertFalse(self.raw.exists())
+                self.assertEqual(output.read_bytes(), b"existing")
+        output.unlink()
+        result, fixture = self.probe(page, cli, "--output", output)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(result.stdout, "")
+        self.assertEqual(json.loads(output.read_bytes())["status"], "match")
+        self.assertEqual(output.stat().st_mode & 0o777, 0o600)
+        self.assertEqual(self.raw.read_bytes(), fixture)
 
     def test_matching_synced_states_and_original_cli_bytes(self):
         rows = [page_row("sprig", "disabled"), page_row("reed", layer="desktop")]

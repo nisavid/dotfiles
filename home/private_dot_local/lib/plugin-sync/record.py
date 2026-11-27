@@ -1,5 +1,6 @@
 """Append a supplied account section and retain its evidence."""
 
+from contextlib import contextmanager
 import fcntl
 import hashlib
 import json
@@ -23,6 +24,7 @@ def add_parser(subparsers):
     parser.add_argument("--report", required=True, type=Path, help="JSON output from diff")
     parser.add_argument("--evidence", required=True, type=Path, help="destination for evidence JSON")
     parser.add_argument("--checksum", required=True, type=Path, help="destination for the evidence digest")
+    parser.add_argument("--output", type=Path, help="write the current baseline digest to a file")
     parser.set_defaults(run=run)
 
 
@@ -34,34 +36,55 @@ def check_paths(args):
     if bool(args.account_map) != bool(args.account_ref):
         raise ValueError("--account-map and --account-ref must be supplied together")
     selector = [args.section] if args.section else [args.account_map, args.account_ref]
-    paths = [args.baseline, args.report, args.evidence, args.checksum, *selector]
-    if any(p.is_symlink() for p in (args.baseline, args.evidence, args.checksum)):
+    destinations = [args.baseline, args.evidence, args.checksum]
+    if args.output is not None:
+        destinations.append(args.output)
+    paths = [*destinations, args.report, *selector]
+    if any(p.is_symlink() for p in destinations):
         raise ValueError("record destinations must not be symlinks")
     if len({p.resolve() for p in paths}) != len(paths):
         raise ValueError("record inputs and destinations must be distinct")
     identities = set()
     for p in paths:
-        if p.exists():
+        try:
             info = p.stat()
-            if not stat.S_ISREG(info.st_mode):
-                raise ValueError("record paths must name regular files")
-            identity = info.st_dev, info.st_ino
-            if identity in identities:
-                raise ValueError("record inputs and destinations must be distinct files")
-            identities.add(identity)
+        except FileNotFoundError:
+            continue
+        if not stat.S_ISREG(info.st_mode):
+            raise ValueError("record paths must name regular files")
+        identity = info.st_dev, info.st_ino
+        if identity in identities:
+            raise ValueError("record inputs and destinations must be distinct files")
+        identities.add(identity)
 
 
-def publish(path, data, replace_mode=None):
-    # Each published name always refers to a complete file, even during a retry.
+@contextmanager
+def staged_record_file(path, data, mode=None):
     fd, name = mkstemp(dir=path.parent)
     temporary = Path(name)
     try:
         with os.fdopen(fd, "wb") as dest:
             dest.write(data)
-            if replace_mode is not None:
-                os.fchmod(dest.fileno(), replace_mode)
+            if mode is not None:
+                os.fchmod(dest.fileno(), mode)
             dest.flush()
             os.fsync(dest.fileno())
+        yield temporary
+    finally:
+        temporary.unlink(missing_ok=True)
+
+
+def sync_directory(path):
+    directory = os.open(path, os.O_RDONLY | os.O_DIRECTORY)
+    try:
+        os.fsync(directory)
+    finally:
+        os.close(directory)
+
+
+def publish(path, data, replace_mode=None):
+    # Each published name always refers to a complete file, even during a retry.
+    with staged_record_file(path, data, replace_mode) as temporary:
         if replace_mode is None:
             try:
                 os.link(temporary, path)
@@ -70,13 +93,7 @@ def publish(path, data, replace_mode=None):
                     raise ValueError("record output already exists with different contents") from None
         else:
             temporary.replace(path)
-        directory = os.open(path.parent, os.O_RDONLY | os.O_DIRECTORY)
-        try:
-            os.fsync(directory)
-        finally:
-            os.close(directory)
-    finally:
-        temporary.unlink(missing_ok=True)
+        sync_directory(path.parent)
 
 
 def append_section(before, section):
@@ -117,8 +134,11 @@ def validate_result(group, row):
     if group == "missing":
         fields(row, ["name"], selector)
     elif group == "duplicate":
-        fields(row, ["name", "layers"])
-        text_list(row["layers"])
+        if "layers" in row:
+            fields(row, ["name", "layers"])
+            text_list(row["layers"])
+        else:
+            fields(row, ["name", "layer", "sources"])
     elif group == "extra" and "copies_over_one" in row:
         fields(row, ["name", "layer", "copies_over_one"], ["sources"])
         require(type(row["copies_over_one"]) is int and row["copies_over_one"] > 0, "invalid copy count")
@@ -156,6 +176,8 @@ def validate_result(group, row):
             label(row[field])
     if "sources" in row:
         text_list(row["sources"])
+        if group == "duplicate":
+            require(len(row["sources"]) >= 2, "expected at least two distinct duplicate sources")
 
 
 def mapped_section(args, report):
@@ -192,6 +214,32 @@ def mapped_section(args, report):
     return ("\n".join(lines).rstrip() + "\n").encode()
 
 
+def check_saved_baseline_digest(path, data):
+    flags = os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK
+    with os.fdopen(os.open(path, flags), "rb") as stream:
+        info = os.fstat(stream.fileno())
+        if not stat.S_ISREG(info.st_mode) or info.st_uid != os.geteuid() or info.st_mode & 0o077:
+            raise ValueError("existing baseline digest must be an owner-only regular file")
+        if stream.read(len(data) + 1) != data:
+            raise ValueError("baseline digest destination already exists with a conflicting record")
+
+
+@contextmanager
+def stage_baseline_digest(path, result, replay):
+    if path is None:
+        yield
+        return
+    data = (result + "\n").encode()
+    if path.exists():
+        if not replay:
+            raise ValueError("baseline digest destination already exists with a conflicting record")
+        check_saved_baseline_digest(path, data)
+        yield
+    else:
+        with staged_record_file(path, data) as stage:
+            yield stage
+
+
 def record_locked(args):
     check_paths(args)
     current = args.baseline.read_bytes()
@@ -225,14 +273,23 @@ def record_locked(args):
     existing_sum = args.checksum.read_bytes() if args.checksum.exists() else None
     if existing_sum is not None and existing_sum != checksum:
         raise ValueError("existing checksum belongs to a different record")
-    if existing is None:
-        publish(args.evidence, data)
-    if existing_sum is None:
-        publish(args.checksum, checksum)
+    result = digest(after if before == current else current)
+    with stage_baseline_digest(args.output, result, replay=existing is not None) as staged_digest:
+        if existing is None:
+            publish(args.evidence, data)
+        if existing_sum is None:
+            publish(args.checksum, checksum)
+        # Newly published files can expose aliases on a case-insensitive filesystem.
+        check_paths(args)
+        if args.evidence.read_bytes() != data or args.checksum.read_bytes() != checksum:
+            raise ValueError("record evidence or checksum changed before the append")
+        if staged_digest is not None:
+            os.link(staged_digest, args.output)
+        if args.output is not None:
+            sync_directory(args.output.parent)
     if before == current:
         publish(args.baseline, after, stat.S_IMODE(args.baseline.stat().st_mode))
-        return digest(after)
-    return digest(current)
+    return result
 
 
 def run(args):
@@ -243,4 +300,5 @@ def run(args):
         result = record_locked(args)
     finally:
         os.close(lock)
-    print(result)
+    if args.output is None:
+        print(result)

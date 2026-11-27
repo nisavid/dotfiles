@@ -4,12 +4,14 @@ Supply the private baseline used for the diff, the successful JSON diff report, 
 
 ```sh
 plugin-sync record --baseline baseline.md --section section.md --report diff.json \
-  --evidence evidence.json --checksum evidence.sha256
+  --evidence evidence.json --checksum evidence.sha256 --output baseline.sha256
 ```
 
-Choose a new evidence and checksum path for each comparison. Their parent directories must exist. The baseline hash in the diff report must identify the baseline being extended. Evidence records the report, the SHA-256 of the supplied section, the original baseline length in bytes, and the baseline SHA-256 before and after the append. The checksum file contains the lowercase SHA-256 of the evidence file followed by a newline. On success, standard output contains the SHA-256 of the current baseline followed by a newline.
+For a private record, supply distinct new paths for the evidence, its checksum, and the current baseline digest. Their parent directories must exist. The baseline hash in the diff report must identify the baseline being extended. Evidence records the report, the SHA-256 of the supplied section, the original baseline length in bytes, and the baseline SHA-256 before and after the append. The checksum file contains the lowercase SHA-256 of the evidence file followed by a newline. On success, `--output` saves the SHA-256 of the current baseline followed by a newline in an owner-only file. Omitting it prints that digest.
 
-Concurrent invocations using the same baseline directory serialize with a file lock. The command publishes evidence and checksum files before atomically replacing the baseline. After an interrupted run, repeat the same command with the same inputs and destinations. If the recorded section is already present at its recorded offset, a retry leaves it in place, even if subsequent records have appended another section. If another record has superseded the input baseline before the append, generate a fresh diff and choose new output paths. Keep private inputs and outputs on a local filesystem that supports file locks and hard links.
+Concurrent invocations using the same baseline directory serialize with a file lock. The command publishes and checks the evidence and checksum, then saves the optional digest file before atomically replacing the baseline. The files can describe a prospective append while it is pending. Verify completion from the command's success and the SHA-256 of the actual baseline, which should match the saved or printed digest.
+
+After an interrupted run, repeat the same command with the same inputs and destinations. A retry can reuse a matching digest in a regular file owned by the invoking user with no group or other permissions. Use a fresh `--output` path if its destination conflicts or if the baseline has grown since the record. If the recorded section is already present at its recorded offset, a retry leaves it in place, including after subsequent appends. If another record has superseded the input baseline before the append, generate a fresh diff and choose new output paths. Keep private inputs and outputs on a local filesystem that supports file locks and hard links.
 
 ## Generate the account section
 
@@ -17,7 +19,7 @@ The proposed account-map interface accepts a private UTF-8 JSON object whose key
 
 ```sh
 plugin-sync record --baseline baseline.md --account-map map.json --account-ref reference.txt \
-  --report diff.json --evidence evidence.json --checksum evidence.sha256
+  --report diff.json --evidence evidence.json --checksum evidence.sha256 --output baseline.sha256
 ```
 
 The generated section displays the selected title as literal text, counts and lists the findings in each diff group, and reports how many checks failed. Archive check details retain the relative filenames from the diff, including spaces and literal POSIX backslashes. The saved evidence binds the generated section to the same report. Keep both selector inputs distinct from all output files.

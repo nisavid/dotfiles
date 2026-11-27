@@ -1,18 +1,18 @@
 """Compare a page observation to the synced projection of a CLI listing."""
-import json
 import os
 from collections import Counter, defaultdict
 from pathlib import Path
 import subprocess
-import tempfile
 
 from inventory import read_json
+from output import save_new, write_report
 
 
 def add_parser(subparsers):
     parser = subparsers.add_parser("probe", help="compare page and CLI observations")
     parser.add_argument("--page", type=Path, required=True)
     parser.add_argument("--save-cli", type=Path, required=True)
+    parser.add_argument("--output", type=Path, help="write the comparison to a new JSON file")
     parser.set_defaults(run=run)
 
 
@@ -141,18 +141,16 @@ def compare(page, cli):
     }
 
 
-def save_cli(destination, content):
-    with tempfile.NamedTemporaryFile(dir=destination.parent) as stage:
-        stage.write(content)
-        stage.flush()
-        os.link(stage.name, destination)
-
-
 def run(args):
     if args.save_cli.parent.resolve() != args.page.parent.resolve():
         raise ValueError("save the CLI output beside the page read")
     if os.path.lexists(args.save_cli):
         raise ValueError("CLI output destination already exists")
+    if args.output is not None:
+        if os.path.lexists(args.output) or args.output.resolve() == args.save_cli.resolve():
+            raise ValueError("comparison requires a separate new output file")
+        if not args.output.parent.is_dir():
+            raise ValueError("comparison output directory does not exist")
     page = page_entries(read_json(args.page))
     try:
         result = subprocess.run(
@@ -161,6 +159,6 @@ def run(args):
         )
     except subprocess.SubprocessError as error:
         raise ValueError("CLI listing failed") from error
-    save_cli(args.save_cli, result.stdout)
+    save_new(args.save_cli, result.stdout)
     cli = cli_entries(read_json(args.save_cli))
-    print(json.dumps(compare(page, cli), sort_keys=True))
+    write_report(args.output, compare(page, cli))

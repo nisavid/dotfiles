@@ -730,7 +730,7 @@ darwin_managed=$(
   HOME=$fixture_home chezmoi -S "$fixture_source" -D "$fixture_home" \
     --config "$fixture_config" managed
 )
-for plugin_target in .local/bin/plugin-sync .local/lib/plugin-sync/{archive_compare,inventory,probe,record}.py; do
+for plugin_target in .local/bin/plugin-sync .local/lib/plugin-sync/{archive_compare,inventory,output,probe,record}.py; do
   for listing in "$managed" "$darwin_managed"; do
     grep -Fqx -- "$plugin_target" <<<"$listing" ||
       fail "plugin-sync target missing from a portable install: $plugin_target"

@@ -6,6 +6,7 @@ import re
 from pathlib import Path
 
 from archive_compare import compare_archive, relative_path
+from output import write_report
 
 
 def require(condition, message):
@@ -52,7 +53,7 @@ def text_list(value):
 
 def validate_rule(row, layers):
     fields(row, ["name", "want", "versions", "cite"],
-           ["sources", "layer", "allowed_states", "skills", "single_entry",
+           ["sources", "aliases", "layer", "allowed_states", "skills", "single_entry",
             "forbidden_versions", "archive"])
     label(row["name"])
     require(row["want"] in ("installed", "enabled", "disabled", "absent", "optional"),
@@ -63,6 +64,13 @@ def validate_rule(row, layers):
     for key in ("sources", "allowed_states", "forbidden_versions"):
         if key in row:
             text_list(row[key])
+    if "aliases" in row:
+        aliases = row["aliases"]
+        require(isinstance(aliases, dict) and aliases, "expected aliases by source")
+        for source, names in aliases.items():
+            require(source in row.get("sources", ()), "alias source must be selected by the rule")
+            text_list(names)
+            require(row["name"] not in names, "alias repeats the rule name")
     if "allowed_states" in row:
         require(row["want"] in ("enabled", "disabled", "installed"), "incompatible allowed states")
         require(not set(row["allowed_states"]) & {"enabled", "disabled", "installed"},
@@ -82,13 +90,18 @@ def validate_rule(row, layers):
                 "checks on an excluded entry are ambiguous")
 
 
+def listing_names(rule, source):
+    return {rule["name"], *rule.get("aliases", {}).get(source, ())}
+
+
 def overlap(left, right):
-    if left["name"] != right["name"]:
-        return False
     if "layer" in left and "layer" in right and left["layer"] != right["layer"]:
         return False
-    return ("sources" not in left or "sources" not in right or
-            not set(left["sources"]).isdisjoint(right["sources"]))
+    for source in left.get("sources", right.get("sources", [None])):
+        if "sources" not in right or source in right["sources"]:
+            if listing_names(left, source) & listing_names(right, source):
+                return True
+    return False
 
 
 def validate(args):
@@ -123,6 +136,7 @@ def observations(data, bounds):
     require(isinstance(rows, list), "plugins must be an array")
     if "row_count" not in data:
         fields(data, ["plugins"])
+        layer = "inventory" if set(bounds) == {"inventory"} else "desktop"
         converted = []
         for row in rows:
             fields(row, ["id", "name", "enabled", "installPath"])
@@ -130,10 +144,10 @@ def observations(data, bounds):
             require(sep and name == row["name"] and type(row["enabled"]) is bool,
                     "invalid Desktop row")
             label(row["installPath"])
-            converted.append(dict(name=name, source=source, layer="desktop",
+            converted.append(dict(name=name, source=source, layer=layer,
                                   state="enabled" if row["enabled"] else "disabled"))
         rows = converted
-        layers = ["desktop"]
+        layers = [layer]
     else:
         require(type(data["row_count"]) is int and data["row_count"] == len(rows),
                 "saved row count does not match rows")
@@ -165,8 +179,9 @@ def observations(data, bounds):
 
 
 def selected(rule, obs):
-    return (rule["name"] == obs["name"] and rule.get("layer", obs["layer"]) == obs["layer"]
-            and ("sources" not in rule or obs["source"] in rule["sources"]))
+    return (rule.get("layer", obs["layer"]) == obs["layer"]
+            and ("sources" not in rule or obs["source"] in rule["sources"])
+            and obs["name"] in listing_names(rule, obs["source"]))
 
 
 def identity(obs):
@@ -185,9 +200,13 @@ def compare(args):
     require(isinstance(bindings, dict), "expected a map of installed copies")
     used_trees = set()
     enabled_layers = defaultdict(set)
+    required_sources = defaultdict(set)
+    excluded_sources = defaultdict(set)
     known_names = {rule["name"] for rule in policy["rules"]}
     for obs in rows:
         matches = [r for r in policy["rules"] if selected(r, obs)]
+        if matches:
+            obs["name"] = matches[0]["name"]
         other_states = matches[0].get("allowed_states", []) if matches else []
         require(obs["state"] in ("enabled", "disabled", "installed") or obs["state"] in other_states,
                 "read contains an unknown state")
@@ -196,9 +215,18 @@ def compare(args):
         if not matches:
             category = "extra" if obs["name"] in known_names else "unclassified"
             report[category].append(identity(obs))
+        elif matches[0]["want"] == "absent":
+            excluded_sources[obs["name"], obs["layer"]].add(obs["source"])
+        elif matches[0]["want"] != "optional":
+            required_sources[obs["name"], obs["layer"]].add(obs["source"])
     for name, layers in sorted(enabled_layers.items()):
         if len(layers) > 1:
             report["duplicate"].append(dict(name=name, layers=sorted(layers)))
+    for key in sorted(required_sources.keys() & excluded_sources.keys()):
+        name, layer = key
+        for required in sorted(required_sources[key]):
+            for excluded in sorted(excluded_sources[key]):
+                report["duplicate"].append(dict(name=name, layer=layer, sources=sorted([required, excluded])))
     for rule in policy["rules"]:
         group = [obs for obs in rows if selected(rule, obs)]
         selector = {key: rule[key] for key in ("name", "sources", "layer") if key in rule}
@@ -209,6 +237,10 @@ def compare(args):
         for layer, count in sorted(per_layer.items()):
             if count > 1 and want != "absent":
                 report["extra"].append(dict(selector, layer=layer, copies_over_one=count-1))
+                if rule.get("single_entry"):
+                    sources = sorted({obs["source"] for obs in group if obs["layer"] == layer})
+                    if len(sources) > 1:
+                        report["duplicate"].append(dict(name=rule["name"], layer=layer, sources=sources))
         if rule.get("single_entry"):
             report["checks"].append(dict(selector, check="single_entry", count=len(group),
                                          ok=len(group) == 1))
@@ -244,7 +276,7 @@ def compare(args):
                 changes = compare_archive(args.store, rule["archive"], tree)
                 report["checks"].append(dict(item, check="archive", installed=key,
                                              ok=not changes, differences=changes))
-    print(json.dumps(report, sort_keys=True))
+    write_report(args.output, report)
 
 
 def add_parser(subparsers):
@@ -254,6 +286,7 @@ def add_parser(subparsers):
         parser.add_argument("--table", type=Path, required=True)
         if name == "diff":
             parser.add_argument("--read", type=Path, required=True)
+            parser.add_argument("--output", type=Path, help="write the JSON report to a new file")
             parser.add_argument("--store", type=Path)
             parser.add_argument("--installations", type=Path)
         parser.set_defaults(run=run)

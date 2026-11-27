@@ -3,6 +3,7 @@ import hashlib
 import json
 from pathlib import Path
 import subprocess
+import sys
 import tempfile
 import unittest
 import zipfile
@@ -32,8 +33,99 @@ class RecordTests(unittest.TestCase):
                 "--section", str(self.section), "--report", str(self.report),
                 "--evidence", str(self.evidence), "--checksum", str(self.checksum)]
 
-    def invoke(self):
-        return subprocess.run(self.command(), capture_output=True, text=True)
+    def invoke(self, *options):
+        return subprocess.run([*self.command(), *options], capture_output=True, text=True)
+
+    def test_digest_file_retries_preserve_the_original_record(self):
+        output = self.root / "baseline.sha256"
+        for _ in range(2):
+            result = self.invoke("--output", output)
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertEqual(result.stdout, "")
+            self.assertEqual(self.baseline.read_bytes().count(b"## Sample"), 1)
+            self.assertEqual(output.read_text(), hashlib.sha256(self.baseline.read_bytes()).hexdigest() + "\n")
+            self.assertEqual(output.stat().st_mode & 0o777, 0o600)
+        output.unlink()
+        result = self.invoke("--output", output)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(output.read_text(), hashlib.sha256(self.baseline.read_bytes()).hexdigest() + "\n")
+
+    def test_retry_rejects_a_matching_digest_with_group_or_other_access(self):
+        output = self.root / "baseline.sha256"
+        original = self.baseline.read_bytes()
+        result = self.invoke("--output", output)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        prospective = output.read_bytes()
+        self.baseline.write_bytes(original)
+        output.chmod(0o644)
+
+        result = self.invoke("--output", output)
+        self.assertNotEqual(result.returncode, 0)
+        self.assertEqual(result.stdout, "")
+        self.assertEqual(self.baseline.read_bytes(), original)
+        self.assertEqual(output.read_bytes(), prospective)
+        self.assertEqual(output.stat().st_mode & 0o777, 0o644)
+
+        output.chmod(0o600)
+        retry = self.invoke("--output", output)
+        self.assertEqual(retry.returncode, 0, retry.stderr)
+        self.assertEqual(retry.stdout, "")
+        self.assertEqual(self.baseline.read_bytes().count(b"## Sample"), 1)
+        self.assertEqual(output.read_bytes(), prospective)
+
+    def test_conflicting_digest_destinations_leave_every_record_file_intact(self):
+        occupied = self.root / "occupied"
+        occupied.write_bytes(b"earlier digest")
+        symlink = self.root / "symlink"
+        symlink.symlink_to(self.root / "absent")
+        oversized = self.root / ("x" * (os.pathconf(self.root, "PC_NAME_MAX") + 1))
+        for conflict in (occupied, self.baseline, self.checksum, self.evidence, symlink,
+                         self.root / "absent" / "digest", oversized):
+            with self.subTest(destination=conflict):
+                result = self.invoke("--output", conflict)
+                self.assertNotEqual(result.returncode, 0)
+                self.assertEqual(result.stdout, "")
+                self.assertEqual(occupied.read_bytes(), b"earlier digest")
+                self.assertEqual(self.baseline.read_bytes(), b"# Inventory\n")
+                self.assertFalse(self.evidence.exists())
+                self.assertFalse(self.checksum.exists())
+
+    def test_late_digest_collision_preserves_the_baseline_and_allows_retry(self):
+        occupied = self.root / "baseline.sha256"
+        # Force a competing writer after staging, with real filesystem operations.
+        inject_collision = """
+import os, runpy, sys
+
+link = os.link
+output = sys.argv[-1]
+
+def publish(source, destination):
+    if os.fspath(destination) == output:
+        with open(output, 'xb') as competing:
+            competing.write(b'competing digest\\n')
+    link(source, destination)
+
+os.link = publish
+sys.argv = sys.argv[1:]
+runpy.run_path(sys.argv[0], run_name='__main__')
+"""
+        result = subprocess.run([sys.executable, "-I", "-B", "-c", inject_collision,
+                                 *self.command(), "--output", occupied], capture_output=True, text=True)
+        self.assertNotEqual(result.returncode, 0)
+        self.assertEqual(result.stdout, "")
+        self.assertEqual(occupied.read_bytes(), b"competing digest\n")
+        self.assertEqual(self.baseline.read_bytes(), b"# Inventory\n")
+        evidence = self.evidence.read_bytes()
+        self.assertEqual(self.checksum.read_text(), hashlib.sha256(evidence).hexdigest() + "\n")
+
+        output = self.root / "retry.sha256"
+        retry = self.invoke("--output", output)
+        self.assertEqual(retry.returncode, 0, retry.stderr)
+        self.assertEqual(retry.stdout, "")
+        self.assertEqual(self.baseline.read_bytes().count(b"## Sample"), 1)
+        self.assertEqual(output.read_text(), hashlib.sha256(self.baseline.read_bytes()).hexdigest() + "\n")
+        self.assertEqual(self.evidence.read_bytes(), evidence)
+        self.assertEqual(occupied.read_bytes(), b"competing digest\n")
 
     def test_evidence_and_printed_digest_identify_the_appended_section(self):
         result = self.invoke()
@@ -202,6 +294,22 @@ class RecordTests(unittest.TestCase):
             "missing": [" cover"], "changed": ["trim "], "extra": ["local\\copy"],
         })
         self.assertIn("    " + json.dumps(check, sort_keys=True) + "\n", self.baseline.read_text())
+
+    def test_account_section_records_distinct_sources_for_a_duplicate(self):
+        self.prepare_map()
+        row = {"name": "Paper lantern", "layer": "page", "sources": ["chalk", "ink"]}
+        for sources in (["ink"], ["ink", "ink"], row["sources"]):
+            with self.subTest(sources=sources):
+                self.report_data["duplicate"] = [row | {"sources": sources}]
+                self.report.write_text(json.dumps(self.report_data))
+                result = subprocess.run(self.mapped_command(), capture_output=True, text=True)
+                if sources == row["sources"]:
+                    self.assertEqual(result.returncode, 0, result.stderr)
+                    self.assertIn("Duplicate (1)", self.baseline.read_text())
+                    self.assertIn(json.dumps(row, sort_keys=True), self.baseline.read_text())
+                else:
+                    self.assertNotEqual(result.returncode, 0)
+                    self.assertFalse(self.evidence.exists())
 
     def test_mapped_heading_preserves_unicode_and_escapes_markdown_punctuation(self):
         self.prepare_map()
