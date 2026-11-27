@@ -451,9 +451,21 @@ bulk_reads_digest=$(
 [[ $bulk_reads_digest == d9c36f393c9deb86c5f376cb98e022ded8a0d4fbcb7545fbcc134ccfe18601e5 ]] ||
   fail "bulk GitHub reads partial differs from the approved rule text"
 bulk_reads=$(<"$bulk_reads_partial")
-assert_partial_carried_once "$bulk_reads" "bulk GitHub reads rule" "$template" "$claude_bulk_reads_template"
-[[ $(grep -Fo -- 'Stop if it is below 1,000.' "$rendered" | wc -l) -eq 1 ]] ||
-  fail "Codex policy must carry the bulk GitHub reads stop instruction exactly once"
+python3 - "$bulk_reads_partial" "$rendered" "$template" "$claude_bulk_reads_template" <<'PY'
+import re
+import sys
+from pathlib import Path
+
+def normalized(path):
+    return " ".join(Path(path).read_text(encoding="utf-8").split())
+
+rule, policy, *wrappers = map(normalized, sys.argv[1:])
+for sentence in re.split(r"(?<=\.) ", rule):
+    if policy.count(sentence) != 1:
+        sys.exit(f"Codex policy must carry this sentence exactly once: {sentence}")
+    if any(sentence in wrapper for wrapper in wrappers):
+        sys.exit(f"Wrapper copies a bulk GitHub reads sentence: {sentence}")
+PY
 jq -ne --rawfile section "$pr_policy" --arg rule "$bulk_reads" \
   '$section | sub("\\s+\\z"; "") | endswith("\n\n" + $rule)' > /dev/null ||
   fail "Codex Pull Requests And Issues must end with a blank line followed by the shared bulk GitHub reads rule"
