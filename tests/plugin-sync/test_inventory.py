@@ -104,6 +104,46 @@ class InventoryCommands(unittest.TestCase):
             self.assertEqual(collision.stdout, "")
             self.assertEqual(destination.read_bytes(), before)
 
+    def test_each_matched_copy_needs_its_own_exact_version_and_digest(self):
+        digest = hashlib.sha256(b"synthetic content").hexdigest()
+        self.row.update(expected_version="3.0", expected_sha256=digest,
+                        aliases={"chalk": ["dial-legacy"]})
+        match = dict(name="Paper dial", source="ink", layer="page", state="enabled",
+                     version="3.0", sha256=digest)
+        other = match | dict(name="dial-legacy", source="chalk", state="disabled",
+                             version="3", sha256="0" * 64)
+        result = self.diff({"row_count": 2, "plugins": [match, other]})
+        self.assertEqual(result.returncode, 0, result.stderr)
+        checks = json.loads(result.stdout)["checks"]
+        self.assertCountEqual([(c["source"], c["check"], c["expected"], c["observed"], c["ok"])
+                               for c in checks],
+                              [("ink", "expected_version", "3.0", "3.0", True),
+                               ("ink", "expected_sha256", digest, digest, True),
+                               ("chalk", "expected_version", "3.0", "3", False),
+                               ("chalk", "expected_sha256", digest, "0" * 64, False)])
+
+    def test_optional_pins_require_evidence_only_on_present_copies(self):
+        self.rules["counts"]["page"] = [0, 2]
+        self.row["want"] = "optional"
+        obs = dict(name="Paper dial", source="ink", layer="page", state="installed")
+        for field, value in (("version", "5.2"), ("sha256", "d" * 64)):
+            with self.subTest(field=field):
+                self.rules["rules"] = [self.row | {"expected_" + field: value}]
+                for rows in ([], [obs | {field: value}]):
+                    result = self.diff(dict(row_count=len(rows), layers=["page"], plugins=rows))
+                    self.assertEqual(result.returncode, 0, result.stderr)
+                    self.assertEqual([c["ok"] for c in json.loads(result.stdout)["checks"]],
+                                     [True] if rows else [])
+                output = self.root / "report.json"
+                result = self.diff(dict(row_count=2, plugins=[obs | {field: value}, obs]),
+                                   "--output", output)
+                self.assertNotEqual(result.returncode, 0)
+                self.assertIn(field, result.stderr)
+                for part in ("Paper dial", "ink", "page"):
+                    self.assertIn(part, result.stderr)
+                self.assertFalse(output.exists())
+                self.assertEqual(result.stdout, "")
+
     def test_reports_distinct_findings_and_preserves_source_identity(self):
         self.rules["counts"].update(synced=[1, 1], desktop=[1, 4])
         self.rules["rules"] += [

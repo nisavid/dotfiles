@@ -1,7 +1,8 @@
 {
   "row_count": 2,
   "plugins": [
-    {"name": "Paper dial", "source": "ink", "layer": "page", "state": "enabled", "version": "3.8"},
+    {"name": "Paper dial", "source": "ink", "layer": "page", "state": "enabled", "version": "3.8",
+     "sha256": "d8ee004f22b435f57d44debcb3722be9159d5c29e0222f204350a58d3f819124"},
     {"name": "Gauging card", "source": "chalk", "layer": "page", "state": "installed", "skills": {"zoom": false}}
   ]
 }

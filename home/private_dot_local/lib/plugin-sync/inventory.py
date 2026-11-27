@@ -64,6 +64,14 @@ def label(value):
     return value
 
 
+def sha256_value(value, *, expected=False):
+    require(isinstance(value, str) and re.fullmatch(r"[0-9a-f]{64}", value),
+            "invalid expected SHA-256" if expected else "invalid observed SHA-256")
+    if expected:
+        require(value != "0" * 64, "expected SHA-256 cannot be all zeros")
+    return value
+
+
 def text_list(value):
     require(isinstance(value, list) and value, "expected nonempty text list")
     for item in value:
@@ -74,16 +82,22 @@ def text_list(value):
 def validate_rule(row, layers):
     fields(row, ["name", "want", "versions", "cite"],
            ["sources", "aliases", "layer", "allowed_states", "skills", "single_entry",
-            "forbidden_versions", "archive"])
+            "forbidden_versions", "expected_version", "expected_sha256", "archive"])
     label(row["name"])
     require(row["want"] in ("installed", "enabled", "disabled", "absent", "optional"),
             "unknown required state")
     require(row["versions"] == "follow-listing", "unknown version policy")
+    if "expected_version" in row:
+        label(row["expected_version"])
+    if "expected_sha256" in row:
+        sha256_value(row["expected_sha256"], expected=True)
     if "layer" in row:
         require(label(row["layer"]) in layers, "unknown rule layer")
     for key in ("sources", "allowed_states", "forbidden_versions"):
         if key in row:
             text_list(row[key])
+    require(row.get("expected_version") not in row.get("forbidden_versions", ()),
+            "expected version is also forbidden")
     if "aliases" in row:
         aliases = row["aliases"]
         require(isinstance(aliases, dict) and aliases, "expected aliases by source")
@@ -105,7 +119,8 @@ def validate_rule(row, layers):
     if "archive" in row:
         relative_path(label(row["archive"]))
     if row["want"] == "absent":
-        require(not ({"archive", "skills", "single_entry", "forbidden_versions"} & row.keys()),
+        require(not ({"archive", "skills", "single_entry", "forbidden_versions",
+                      "expected_version", "expected_sha256"} & row.keys()),
                 "checks on an excluded entry are ambiguous")
 
 
@@ -174,9 +189,7 @@ def validate_observation(row, declared=()):
             with row_context(f"field {key!r}"):
                 label(row[key])
     if "sha256" in row:
-        digest = row["sha256"]
-        require(isinstance(digest, str) and re.fullmatch(r"[0-9a-f]{64}", digest),
-                "invalid observed SHA-256")
+        sha256_value(row["sha256"])
     if "skills" in row:
         require(isinstance(row["skills"], dict), "expected observed skill settings")
         for key, enabled in row["skills"].items():
@@ -371,7 +384,8 @@ def compare(args):
         if rule.get("single_entry"):
             count = len(group)
             ok = count <= 1 if want == "optional" else count == 1
-            report["checks"].append(dict(selector, check="single_entry", count=count, ok=ok))
+            report["checks"].append(dict(selector, check="single_entry", count=count,
+                                         allow_zero=want == "optional", ok=ok))
         for obs in group:
             item = dict(identity(obs), name=rule["name"])
             if want == "absent":
@@ -388,11 +402,17 @@ def compare(args):
                 if value != desired:
                     report["state_mismatch"].append(dict(item, skill=skill, expected=desired,
                                                          observed=value))
+            for key, field in (("expected_version", "version"), ("expected_sha256", "sha256")):
+                if key in rule:
+                    require(field in obs, f"read lacks {field} for {row_description(obs)}")
+                    report["checks"].append(dict(item, check=key, expected=rule[key],
+                                                 observed=obs[field], ok=obs[field] == rule[key]))
             if "forbidden_versions" in rule:
                 if "version" not in obs:
                     raise ValueError(f"read lacks version for {row_description(obs)}")
                 version = obs["version"]
                 check = dict(item, check="forbidden_version", observed=version,
+                             forbidden_versions=rule["forbidden_versions"],
                              ok=version not in rule["forbidden_versions"])
                 if "sha256" in obs:
                     check["sha256"] = obs["sha256"]

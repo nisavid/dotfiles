@@ -8,8 +8,10 @@
       "aliases": {"chalk": ["dial-legacy"]},
       "layer": "page",
       "want": "enabled",
+      "expected_version": "3.8",
+      "expected_sha256": "d8ee004f22b435f57d44debcb3722be9159d5c29e0222f204350a58d3f819124",
       "versions": "follow-listing",
-      "cite": {"line": 3, "text": "Keep the paper dial active from either spool."}
+      "cite": {"line": 3, "text": "Keep the paper dial active from either spool at version 3.8 with SHA-256 d8ee004f22b435f57d44debcb3722be9159d5c29e0222f204350a58d3f819124."}
     },
     {
       "name": "Gauging card",

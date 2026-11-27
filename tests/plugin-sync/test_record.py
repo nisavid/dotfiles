@@ -567,10 +567,107 @@ runpy.run_path(sys.argv[0], run_name='__main__')
                 self.assertIn(f"Missing ({missing})\n", baseline)
                 self.assertIn(f"Checks ({failed} failed of 1)\n", baseline)
                 check = {"name": "Paper lantern", "layer": "page", "check": "single_entry",
-                         "count": count, "ok": failed == 0}
+                         "allow_zero": want == "optional", "count": count, "ok": failed == 0}
                 self.assertIn("    " + json.dumps(check, sort_keys=True) + "\n", baseline)
                 self.assertEqual(json.loads(report)["checks"], [check])
                 self.assertEqual(json.loads(self.evidence.read_bytes())["report"], json.loads(report))
+
+    def test_record_retains_each_exact_comparison_and_counts_its_result(self):
+        self.prepare_map()
+        table = self.root / "table.json"
+        read = self.root / "read.json"
+        rule = {"name": "Paper lantern", "want": "installed", "versions": "follow-listing",
+                "expected_version": "v2", "expected_sha256": "a" * 64, "forbidden_versions": ["v1"],
+                "cite": {"line": 1, "text": "# Inventory"}}
+        table.write_text(json.dumps({"format": 1, "counts": {"page": [2, 2]}, "rules": [rule]}))
+        identity = {"name": "Paper lantern", "layer": "page", "state": "installed"}
+        rows = [dict(identity, source="ink", version="v2", sha256="0" * 64),
+                dict(identity, source="chalk", version="v1", sha256="a" * 64)]
+        read.write_text(json.dumps({"row_count": len(rows), "plugins": rows}))
+        for command in (self.command(), self.mapped_command()):
+            with self.subTest(selector=command[4]):
+                self.baseline.write_bytes(b"# Inventory\n")
+                self.evidence.unlink(missing_ok=True)
+                self.checksum.unlink(missing_ok=True)
+                report = subprocess.check_output([CLI, "diff", "--table", table,
+                                                  "--baseline", self.baseline, "--read", read])
+                self.report.write_bytes(report)
+                result = subprocess.run(command, capture_output=True, text=True)
+                self.assertEqual(result.returncode, 0, result.stderr)
+                saved = json.loads(self.evidence.read_bytes())["report"]
+                self.assertEqual(saved, json.loads(report))
+                outcomes = {(r["source"], r["check"]): r["ok"] for r in saved["checks"]}
+                self.assertEqual(outcomes, {("ink", "expected_version"): True,
+                                            ("ink", "expected_sha256"): False,
+                                            ("ink", "forbidden_version"): True,
+                                            ("chalk", "expected_version"): False,
+                                            ("chalk", "expected_sha256"): True,
+                                            ("chalk", "forbidden_version"): False})
+                if "--account-map" in command:
+                    self.assertIn("Checks (3 failed of 6)", self.baseline.read_text())
+
+    def test_record_rejects_results_that_contradict_or_lack_their_evidence(self):
+        self.prepare_map()
+        before = self.baseline.read_bytes()
+        self.report_data["missing"] = []
+        output = self.root / "digest"
+        identity = {"name": "Dial", "source": "ink", "layer": "page"}
+        version = dict(identity, check="expected_version", expected="v2", ok=True)
+        digest = dict(identity, check="expected_sha256", expected="a" * 64, ok=True)
+        excluded = dict(identity, check="forbidden_version", observed="v1")
+        single = {"name": "Dial", "check": "single_entry"}
+        bad_checks = [
+            version, dict(version, observed="v1"), dict(version, observed="v2", ok=False),
+            digest, dict(digest, observed="0" * 64), dict(digest, observed="bad", ok=False),
+            dict(digest, expected="0" * 64, observed="0" * 64),
+            dict(excluded, forbidden_versions=["v1"], ok=True),
+            dict(excluded, forbidden_versions=["v2"], ok=False),
+            dict(single, count=0, allow_zero=False, ok=True),
+            dict(single, count=0, allow_zero=True, ok=False),
+            dict(single, count=1, ok=False), dict(single, count=2, ok=True),
+        ]
+        bad_states = [dict(identity, expected="disabled", observed="disabled"),
+                      dict(identity, expected="disabled", observed="installed"),
+                      dict(identity, expected="installed", observed="enabled"),
+                      dict(identity, skill="fold", expected=False, observed=False)]
+        cases = [("checks", row) for row in bad_checks]
+        cases.extend(("state_mismatch", row) for row in bad_states)
+        for group, row in cases:
+            for command in (self.command(), self.mapped_command()):
+                with self.subTest(group=group, row=row, mode=command[4]):
+                    self.report_data.update(checks=[], state_mismatch=[])
+                    self.report_data[group] = [row]
+                    self.report.write_text(json.dumps(self.report_data))
+                    result = subprocess.run([*command, "--output", output], capture_output=True, text=True)
+                    self.assertNotEqual(result.returncode, 0)
+                    self.assertIn(f"{group} row 1", result.stderr)
+                    self.assertEqual(self.baseline.read_bytes(), before)
+                    self.assertFalse(any(p.exists() for p in (self.evidence, self.checksum, output)))
+
+    def test_earlier_excluded_version_result_requires_evidence_from_the_original_append(self):
+        before = self.baseline.read_bytes()
+        section = self.section.read_bytes()
+        self.report_data["checks"] = [{"name": "Dial", "source": "ink", "layer": "page",
+                                       "check": "forbidden_version", "observed": "v1", "ok": True}]
+        self.report.write_text(json.dumps(self.report_data))
+        fresh = self.invoke()
+        self.assertNotEqual(fresh.returncode, 0)
+        self.assertIn("generate a fresh diff", fresh.stderr)
+        self.assertEqual(self.baseline.read_bytes(), before)
+        self.assertFalse(self.evidence.exists())
+        self.assertFalse(self.checksum.exists())
+        self.check_recorded_retry(before, section, before + b"\n" + section)
+
+    def test_missing_copy_cannot_pass_a_zero_count_when_source_order_varies(self):
+        self.report_data["missing"] = [{"name": "Dial", "sources": ["ink", "chalk"]}]
+        self.report_data["checks"] = [{"name": "Dial", "sources": ["chalk", "ink"],
+                                       "check": "single_entry", "count": 0, "ok": True}]
+        self.report.write_text(json.dumps(self.report_data))
+        result = self.invoke()
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("single-entry", result.stderr)
+        self.assertEqual(self.baseline.read_bytes(), b"# Inventory\n")
+        self.assertFalse(self.evidence.exists())
 
     def test_account_map_records_unclassified_rows_with_or_without_an_observed_state(self):
         self.prepare_map()

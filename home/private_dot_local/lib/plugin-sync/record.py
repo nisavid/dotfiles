@@ -12,7 +12,7 @@ from string import punctuation
 from tempfile import mkstemp
 
 from inventory import (CROSS_LAYER_DUPLICATE_LAYERS, fields, label, read_json, require,
-                       row_context, row_location, text_list)
+                       row_context, row_location, sha256_value, text_list)
 
 
 def add_parser(subparsers):
@@ -165,9 +165,34 @@ def validate_archive_paths(paths):
     require(len(paths) == len(set(paths)), "duplicate archive difference path")
 
 
-def validate_result(group, row):
+def selector_key(row):
+    return row["name"], row.get("layer"), frozenset(row.get("sources", ()))
+
+
+def validate_entry_count(row, missing):
+    fields(row, ["name", "check", "count", "ok"], ["sources", "layer", "allow_zero"])
+    count = row["count"]
+    require(type(count) is int and count >= 0, "invalid entry count")
+    missing_entry = selector_key(row) in missing
+    if "allow_zero" in row:
+        require(type(row["allow_zero"]) is bool, "invalid single-entry allowance")
+        require(missing_entry == (count == 0 and not row["allow_zero"]),
+                "single-entry count contradicts the missing results")
+    require(not missing_entry or count == 0, "missing entry has observed copies")
+    require(row["ok"] == (count <= 1 and not missing_entry),
+            "single-entry result contradicts the observed count")
+
+
+def validate_result(group, row, missing, retry):
     require(isinstance(row, dict), "expected a diff result object")
     identity = ["name", "source", "layer"]
+    for field in identity:
+        if field in row:
+            label(row[field])
+    if "sources" in row:
+        text_list(row["sources"])
+        if group == "duplicate":
+            require(len(row["sources"]) >= 2, "expected at least two distinct duplicate sources")
     selector = ["sources", "layer"]
     if group == "missing":
         fields(row, ["name"], selector)
@@ -192,19 +217,35 @@ def validate_result(group, row):
             label(row["skill"])
             require(all(type(row[k]) is bool for k in ("expected", "observed")), "invalid skill settings")
         else:
-            label(row["expected"])
-            label(row["observed"])
+            require(all(row[k] in ("enabled", "disabled") for k in ("expected", "observed")),
+                    "state mismatch requires enabled or disabled evidence")
+        require(row["expected"] != row["observed"], "state mismatch contains equal values")
     elif group == "checks":
         require(type(row.get("ok")) is bool, "expected a boolean check result")
         check = row.get("check")
         if check == "single_entry":
-            fields(row, ["name", "check", "count", "ok"], selector)
-            require(type(row["count"]) is int and row["count"] >= 0, "invalid entry count")
+            validate_entry_count(row, missing)
         elif check == "forbidden_version":
-            fields(row, [*identity, "check", "observed", "ok"], ["sha256"])
+            fields(row, [*identity, "check", "observed", "ok"], ["sha256", "forbidden_versions"])
             if "sha256" in row:
-                require(re.fullmatch(r"[0-9a-f]{64}", label(row["sha256"])), "invalid observed SHA-256")
+                sha256_value(row["sha256"])
             label(row["observed"])
+            if "forbidden_versions" in row:
+                text_list(row["forbidden_versions"])
+                require(row["ok"] == (row["observed"] not in row["forbidden_versions"]),
+                        "excluded-version result contradicts the observed version")
+            else:
+                require(retry, "excluded-version check lacks its exclusion list; generate a fresh diff")
+        elif check in ("expected_version", "expected_sha256"):
+            fields(row, [*identity, "check", "expected", "observed", "ok"])
+            if check == "expected_sha256":
+                sha256_value(row["expected"], expected=True)
+                sha256_value(row["observed"])
+            else:
+                label(row["expected"])
+                label(row["observed"])
+            require(row["ok"] == (row["expected"] == row["observed"]),
+                    f"{check} result contradicts the observed value")
         elif check == "archive":
             fields(row, [*identity, "check", "installed", "ok", "differences"])
             label(row["installed"])
@@ -216,21 +257,15 @@ def validate_result(group, row):
             raise ValueError("unknown kind of diff check")
     else:
         fields(row, identity)
-    for field in ("name", "source", "layer"):
-        if field in row:
-            label(row[field])
-    if "sources" in row:
-        text_list(row["sources"])
-        if group == "duplicate":
-            require(len(row["sources"]) >= 2, "expected at least two distinct duplicate sources")
 
 
-def validate_policy_report(report):
+def validate_policy_report(report, *, retry):
     digests = ["baseline_sha256", "table_sha256", "read_sha256"]
     require(isinstance(report, dict) and report.keys() == {*RESULT_GROUPS, *digests},
             "record requires a policy diff report for a Markdown baseline")
     for field in digests:
         require(re.fullmatch(r"[0-9a-f]{64}", label(report[field])), "invalid diff input SHA-256")
+    missing = set()
     for key in RESULT_GROUPS:
         rows = report[key]
         if not isinstance(rows, list):
@@ -238,7 +273,9 @@ def validate_policy_report(report):
         for index, row in enumerate(rows, 1):
             name = row.get("name") if isinstance(row, dict) else None
             with row_context(row_location(key, index, name)):
-                validate_result(key, row)
+                validate_result(key, row, missing, retry)
+                if key == "missing":
+                    missing.add(selector_key(row))
 
 
 def mapped_section(args, report):
@@ -315,7 +352,7 @@ def record_locked(args):
         before = current[:size]
         recorded_digest = saved.get("baseline_after_sha256")
     report = read_json(args.report)
-    validate_policy_report(report)
+    validate_policy_report(report, retry=existing is not None)
     if report["baseline_sha256"] != digest(before):
         raise ValueError("report must identify the baseline used for the diff")
     check_markdown_baseline(args.baseline, before)

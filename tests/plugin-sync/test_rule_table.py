@@ -50,6 +50,16 @@ class RuleTableValidation(unittest.TestCase):
                                   and not re.search(forbidden_pattern, citation))
                 self.assertEqual(matches_schema, accepted)
 
+    def test_exact_expectations_reject_placeholders_and_contradictory_rules(self):
+        for constraints in ({"expected_sha256": "0" * 64}, {"expected_sha256": "A" * 64},
+                            {"expected_sha256": "a" * 63}, {"expected_sha256": "a" * 64 + "\n"},
+                            {"expected_version": " 1"}, {"want": "absent", "expected_version": "1"},
+                            {"want": "absent", "expected_sha256": "a" * 64},
+                            {"expected_version": "1", "forbidden_versions": ["1", "2"]}):
+            with self.subTest(constraints=constraints):
+                self.policy["rules"] = [self.rule | constraints]
+                self.assertNotEqual(self.validate().returncode, 0)
+
     def test_rule_errors_identify_the_rejected_row_and_name_when_available(self):
         second = self.rule | {"name": "Gauging card"}
         examples = [

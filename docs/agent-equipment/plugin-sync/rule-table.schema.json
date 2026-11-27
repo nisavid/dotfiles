@@ -72,6 +72,14 @@
         "layer": {"$ref": "#/$defs/label"},
         "want": {"enum": ["enabled", "disabled", "installed", "absent", "optional"]},
         "versions": {"const": "follow-listing"},
+        "expected_version": {"$ref": "#/$defs/label"},
+        "expected_sha256": {
+          "type": "string",
+          "minLength": 64,
+          "maxLength": 64,
+          "pattern": "^[0-9a-f]{64}$",
+          "not": {"const": "0000000000000000000000000000000000000000000000000000000000000000"}
+        },
         "cite": {"$ref": "#/$defs/citation"},
         "allowed_states": {
           "$ref": "#/$defs/labels",
@@ -99,6 +107,8 @@
           "archive": false,
           "skills": false,
           "single_entry": false,
+          "expected_version": false,
+          "expected_sha256": false,
           "forbidden_versions": false
         }
       },
