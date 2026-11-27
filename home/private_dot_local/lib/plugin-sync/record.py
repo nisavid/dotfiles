@@ -111,7 +111,6 @@ def publish(path, data, replace_mode=None):
 
 
 def append_section(before, section, recorded_digest=None):
-    heading = r"^#{1,6}[ \t]+\S"
     decoded = section.decode("utf-8")
     if recorded_digest is not None:
         # Earlier records padded nonempty baselines to two consecutive LF bytes.
@@ -122,12 +121,9 @@ def append_section(before, section, recorded_digest=None):
         if padded and not padded.endswith(b"\n\n"):
             padded += b"\n"
         previous = padded + section
-        if (re.match(heading.encode(), section) and section.endswith(b"\n")
+        if (re.match(rb"^#{1,6}[ \t]+\S", section) and section.endswith(b"\n")
                 and digest(previous) == recorded_digest):
             return previous
-    if not re.match(heading, decoded) or not section.endswith(b"\n"):
-        raise ValueError("the account section must start with a column-one hash heading "
-                         "(one to six hashes, a space or tab, and heading text) and end with LF")
     if before:
         ending = b"\n"
         if before.endswith(b"\r\n"):
@@ -139,7 +135,14 @@ def append_section(before, section, recorded_digest=None):
         last_line = before.removesuffix(ending).rstrip(b" \t")
         if last_line and not last_line.endswith((b"\n", b"\r")):
             before += ending
-    return before + section
+    after = before + section
+    heading = re.match(r"^#{1,6}[ \t]+(\S[^\r\n]*)", decoded)
+    if heading and section.endswith(b"\n"):
+        closing_hashes_only = re.fullmatch(r"#+[ \t]*", heading[1])
+        if not closing_hashes_only or recorded_digest == digest(after):
+            return after
+    raise ValueError("the account section must start with a column-one hash heading "
+                     "(one to six hashes, a space or tab, and heading text) and end with LF")
 
 
 RESULT_GROUPS = {"missing": "Missing", "extra": "Extra", "duplicate": "Duplicate",
@@ -208,6 +211,7 @@ def validate_result(group, row):
             fields(row["differences"], [], ["missing", "changed", "extra"])
             for paths in row["differences"].values():
                 validate_archive_paths(paths)
+            require(row["ok"] == (not row["differences"]), "archive result contradicts its differences")
         else:
             raise ValueError("unknown kind of diff check")
     else:

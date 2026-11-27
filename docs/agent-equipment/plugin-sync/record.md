@@ -1,6 +1,6 @@
 # Record a comparison
 
-Supply the private baseline used for the diff, the successful JSON diff report, and a Markdown file containing the account section you intend to append. Select that section in the calling workflow. Start the UTF-8 section with one to six hash marks in column one, followed by a space or tab and heading text. End the section with LF or CRLF. The command preserves its bytes and the existing baseline, inserting a blank line between the two when needed.
+Supply the private baseline used for the diff, the successful JSON diff report, and a Markdown file containing the account section you intend to append. Select that section in the calling workflow. Start the UTF-8 section with one to six hash marks in column one, followed by a space or tab and heading text. A heading with optional closing hash marks still needs a title before them. End the section with LF or CRLF. The command preserves its bytes and the existing baseline, inserting a blank line between the two when needed.
 
 ```sh
 plugin-sync record --baseline baseline.md --section section.md --report diff.json \

@@ -56,6 +56,26 @@ class RecordTests(unittest.TestCase):
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertEqual(self.baseline.read_bytes(), baseline + section)
 
+    def test_fresh_sections_require_text_before_optional_closing_hashes(self):
+        before = self.baseline.read_bytes()
+        for section, valid in ((b"## ###\n", False), (b"### \t# \t\r\n", False),
+                               (b"## Title ###\r\n", True), (b"## \\###\n", True)):
+            with self.subTest(section=section):
+                self.baseline.write_bytes(before)
+                self.evidence.unlink(missing_ok=True)
+                self.checksum.unlink(missing_ok=True)
+                self.section.write_bytes(section)
+                result = self.invoke()
+                if valid:
+                    self.assertEqual(result.returncode, 0, result.stderr)
+                    self.assertTrue(self.baseline.read_bytes().endswith(section))
+                else:
+                    self.assertNotEqual(result.returncode, 0)
+                    self.assertIn("column-one hash heading", result.stderr)
+                    self.assertEqual(self.baseline.read_bytes(), before)
+                    self.assertFalse(self.evidence.exists())
+                    self.assertFalse(self.checksum.exists())
+
     def test_record_preserves_existing_markdown_blank_lines(self):
         for before, separator in ((b"# Sheet", b"\n\n"), (b"# Sheet\r\n", b"\r\n"),
                                   (b"# Sheet\r", b"\r"), (b"# Sheet\r\r", b""),
@@ -70,10 +90,16 @@ class RecordTests(unittest.TestCase):
                 self.assertEqual(result.returncode, 0, result.stderr)
                 self.assertEqual(self.baseline.read_bytes(), before + separator + self.section.read_bytes())
 
-    def test_retry_of_existing_crlf_record_preserves_its_original_bytes(self):
+    def test_retries_preserve_existing_heading_and_separator_bytes(self):
         before = b"# Inventory\r\n\r\n"
-        section = self.section.read_bytes()
-        after = before + b"\n" + section
+        section = b"## ###\r\n"
+        self.section.write_bytes(section)
+        for separator in (b"\n", b""):
+            with self.subTest(separator=separator):
+                self.checksum.unlink(missing_ok=True)
+                self.check_recorded_retry(before, section, before + separator + section)
+
+    def check_recorded_retry(self, before, section, after):
         self.baseline.write_bytes(after)
         self.report_data["baseline_sha256"] = hashlib.sha256(before).hexdigest()
         self.report.write_text(json.dumps(self.report_data))
@@ -535,6 +561,32 @@ runpy.run_path(sys.argv[0], run_name='__main__')
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertEqual(self.baseline.read_text(encoding="utf-8").splitlines()[2],
                          "## Caffe\u0301 — l’élan\\_a \\[west\\] \\#")
+
+    def test_mapped_archive_result_must_agree_with_its_differences(self):
+        self.prepare_map()
+        before = self.baseline.read_bytes()
+        output = self.root / "baseline.sha256"
+        for changed, ok in ((True, True), (False, False), (True, False), (False, True)):
+            with self.subTest(changed=changed, ok=ok):
+                self.baseline.write_bytes(before)
+                for path in (self.evidence, self.checksum, output):
+                    path.unlink(missing_ok=True)
+                self.report_data["checks"] = [{
+                    "name": "Gauging card", "source": "chalk", "layer": "page", "check": "archive",
+                    "installed": "sample", "ok": ok, "differences": {"changed": ["dial"]} if changed else {},
+                }]
+                self.report.write_text(json.dumps(self.report_data))
+                result = subprocess.run([*self.mapped_command(), "--output", output],
+                                        capture_output=True, text=True)
+                if ok != changed:
+                    self.assertEqual(result.returncode, 0, result.stderr)
+                    self.assertIn(f"Checks ({int(changed)} failed of 1)", self.baseline.read_text())
+                else:
+                    self.assertNotEqual(result.returncode, 0)
+                    self.assertIn("checks row 1", result.stderr)
+                    self.assertIn("Gauging card", result.stderr)
+                    self.assertEqual(self.baseline.read_bytes(), before)
+                    self.assertFalse(any(p.exists() for p in (self.evidence, self.checksum, output)))
 
     def test_mapped_record_rejects_invalid_archive_difference_paths(self):
         for paths in ([], [""], ["same", "same"], ["/root"], ["../root"], ["a/../b"],
