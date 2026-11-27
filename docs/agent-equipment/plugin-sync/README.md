@@ -18,7 +18,7 @@ Run `plugin-sync validate` with the UTF-8 Markdown baseline before using the tab
 
 `counts` gives an inclusive minimum and maximum row count for each observed layer. Choose bounds from independent evidence for the comparison. Use equal bounds for an independently counted snapshot. A range permits real inventory changes and only detects truncation outside that range.
 
-Each rule has the following fields.
+Claude and ChatGPT tables use the same rule fields, including the optional version and digest pins.
 
 | Field | Meaning |
 |---|---|
@@ -45,7 +45,7 @@ A portable read declares the independently observed total in `row_count`. Each o
 
 For an archive check, also pass `--store DIRECTORY --installations FILE`. The JSON object in the latter maps installed-copy keys to directories. Relative directories resolve beside that file. Supply the tree for each observed copy. Missing evidence stops the comparison.
 
-A saved Desktop object has a `plugins` array with `id`, `name`, `enabled`, and `installPath` on each row. The command derives the source from the qualified ID and never opens the path in the read. These rows normally supply the `desktop` layer. To compare individual snapshots from different readers under a common policy, declare `inventory` as the table’s only layer. A Desktop snapshot then supplies presence and enablement in that layer. A portable read for the same comparison must label its rows `inventory` and report the state its reader observed. The row-count bounds apply to each read.
+A saved Desktop object has a `plugins` array with `id`, `name`, `enabled`, and `installPath` on each row. The command derives the source from the qualified ID and never opens the path in the read. These rows normally supply the `desktop` layer. For a rule that pins a version or digest, supply a portable read containing that evidence for the copy. The native Desktop row supplies neither value. To compare individual snapshots from different readers under a common policy, declare `inventory` as the table’s only layer. A Desktop snapshot then supplies presence and enablement in that layer. A portable read for the same comparison must label its rows `inventory` and report the state its reader observed. The row-count bounds apply to each read.
 
 For a row selected by a rule, the comparison recognizes the built-in state labels `enabled`, `disabled`, and `installed` and any custom labels in that rule's `allowed_states`. An unlisted custom label stops the comparison and the error identifies the observed name, source, layer, and state. A canonical name outside its rules’ sources or layers appears in `extra`, whatever state the read reports. An alias only identifies its rule within the declared source and layer. An unmatched spelling that is also absent from the canonical names appears in `unclassified`.
 

@@ -471,6 +471,31 @@ class InventoryCommands(unittest.TestCase):
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertEqual(json.loads(result.stdout)["missing"], [])
 
+    def test_desktop_pins_need_evidence_from_the_saved_copy(self):
+        self.rules["counts"] = {"desktop": [1, 1]}
+        native = {"plugins": [dict(id="Paper dial@ink", name="Paper dial", enabled=True,
+                                   installPath="unread-tree")]}
+        copy = dict(name="Paper dial", source="ink", layer="desktop", state="enabled")
+        output = self.root / "report.json"
+        for field, expected, different in (("version", "4.2", "4.1"),
+                                           ("sha256", "a" * 64, "0" * 64)):
+            pin = "expected_" + field
+            self.rules["rules"] = [self.row | {"layer": "desktop", pin: expected}]
+            with self.subTest(pin=pin):
+                result = self.diff(native, "--output", output)
+                self.assertNotEqual(result.returncode, 0)
+                self.assertIn("read lacks " + field, result.stderr)
+                self.assertEqual(result.stdout, "")
+                self.assertFalse(output.exists())
+            for observed, ok in ((expected, True), (different, False)):
+                with self.subTest(pin=pin, observed=observed):
+                    read = {"row_count": 1, "plugins": [copy | {field: observed}]}
+                    result = self.diff(read)
+                    self.assertEqual(result.returncode, 0, result.stderr)
+                    self.assertEqual(json.loads(result.stdout)["checks"], [
+                        dict(name="Paper dial", source="ink", layer="desktop", check=pin,
+                             expected=expected, observed=observed, ok=ok)])
+
     def test_invalid_desktop_row_identifies_its_position_and_listing(self):
         self.rules["counts"] = {"desktop": [2, 2]}
         good = dict(id="Paper dial@ink", name="Paper dial", enabled=True, installPath="unused")
