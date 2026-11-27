@@ -50,3 +50,18 @@ A saved Desktop object has a `plugins` array with `id`, `name`, `enabled`, and `
 `duplicate` identifies names enabled in both the `synced` CLI layer and `desktop` by listing the two `layers`. Within a single layer, it reports the canonical `name`, the `layer`, and the observed `sources` in two cases. A required copy and an explicitly excluded copy of the same name produce one finding per source pair, even if either copy is disabled. An excluded copy seen alone is still extra. A `single_entry` rule that matches copies from multiple sources in one layer produces one finding listing those sources.
 
 Use the portable read for complete comparisons across layers or for additional observations. A rendered summary without rows cannot establish individual states. A positional page listing without enabled flags can contribute names to the probe.
+
+## Compare two saved inventories
+
+When one read serves as the baseline, select pairwise mode and supply both files. The table has an empty rules array and separate inclusive row-count bounds for each input. Choose the bounds from independent counts for the two observations. For example, two independently counted three-row reads use this descriptor.
+
+```json
+{"format": 1, "counts": {"baseline": [3, 3], "read": [3, 3]}, "rules": []}
+```
+
+```sh
+plugin-sync diff --pairwise --baseline first.json --read second.json \
+  --table counts.json --output pairwise.json
+```
+
+Pairwise mode validates the descriptor and both reads before publishing the report. It accepts saved Desktop rows and portable reads of a single `inventory` layer. It compares exact observed names, counts all installed copies including disabled ones, and lists names present on only one side. For shared names with versions on every copy, it compares the two lists of version labels, including their multiplicities. Shared names with any unobserved version appear in `version_not_observed`. Desktop install paths are never opened. An opaque listing name remains opaque. Policy comparisons and `validate` still require nonempty cited rules.

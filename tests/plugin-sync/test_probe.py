@@ -65,6 +65,28 @@ class ProbeTests(unittest.TestCase):
         self.assertEqual(output.stat().st_mode & 0o777, 0o600)
         self.assertEqual(self.raw.read_bytes(), fixture)
 
+    def test_replays_two_saved_listings_without_starting_the_cli(self):
+        cmd = Path(os.environ["PLUGIN_SYNC_TEST_PREFIX"]) / "bin" / "plugin-sync"
+        args = [sys.executable, cmd, "probe", "--page", self.page, "--read-cli", self.raw]
+        env = {**os.environ, "PATH": ""}
+        page = {"rows": [{"name": "reed", "marketplace": "brook", "enabled": True}],
+                "has_more": False, "degraded": False}
+        self.page.write_text(json.dumps(page))
+        raw = json.dumps([cli_row("reed")]).encode()
+        self.raw.write_bytes(raw)
+        result = subprocess.run(args, env=env, capture_output=True, text=True)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(json.loads(result.stdout)["status"], "match")
+        self.assertEqual(self.raw.read_bytes(), raw)
+        for change in ({"has_more": True}, {"degraded": 0}, {"row_count": 3},
+                       {"rows": [{"name": "reed", "marketplace": "brook", "enabled": 1}]},
+                       {"plugins": []}):
+            with self.subTest(change=change):
+                self.page.write_text(json.dumps(page | change))
+                result = subprocess.run(args, env=env, capture_output=True, text=True)
+                self.assertNotEqual(result.returncode, 0)
+                self.assertEqual(result.stdout, "")
+
     def test_matching_synced_states_and_original_cli_bytes(self):
         rows = [page_row("sprig", "disabled"), page_row("reed", layer="desktop")]
         cli = [cli_row("sprig", False), cli_row("moss", scope="user")]

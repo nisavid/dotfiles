@@ -8,6 +8,14 @@ plugin-sync probe --page page.json --save-cli listing.json --output comparison.j
 
 The command checks the page input, runs `claude plugin list --json`, and saves its stdout byte for byte beside the page read. For a private probe, supply separate fresh paths for the CLI listing and the JSON comparison. Both files grant access only to their owner. Omitting `--output` prints the comparison. The listing remains available for inspection if successful CLI output cannot be parsed. An invalid input, a failed CLI call, or a conflicting destination exits with an error.
 
+To replay a saved pair offline, pass the existing CLI capture as an input. This reads both files without starting the CLI.
+
+```sh
+plugin-sync probe --page page.json --read-cli listing.json --output replay.json
+```
+
+A saved page can supply a `rows` array containing `name`, `marketplace`, and a boolean `enabled` flag for each observed listing. This format requires both `has_more` and `degraded` to be false. A capture from an enabled-only listing covers the rows visible there; it cannot establish which other entries are installed but disabled.
+
 A portable page read declares `row_count` and a `plugins` array. Each row supplies `name` (the plugin identifier before its source suffix), `source`, `layer`, and `state`. The comparison selects the `page` layer and requires at least one such row. It compares the exact identifier, including case, with CLI rows whose scope is `synced` and whose identifier ends in `@synced`. CLI `enabled` supplies the account-layer state. Duplicate rows retain their counts. A successful empty CLI array leaves all page rows unmatched.
 
 The positional page format identifies its three columns with `fields` set to `["name@marketplace", "display_name", "authored_version"]`. It supports a name-and-count comparison. An equal result on those columns alone leaves enabled state undetermined. A summary or an untagged desktop listing does not supply a page observation.

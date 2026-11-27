@@ -104,20 +104,25 @@ def overlap(left, right):
     return False
 
 
-def validate(args):
-    baseline = args.baseline.read_bytes()
-    lines = baseline.decode("utf-8").splitlines()
-    table = args.table.read_bytes()
+def read_table(path):
+    table = path.read_bytes()
     policy = parse_json(table)
     fields(policy, ["format", "counts", "rules"])
     require(type(policy["format"]) is int and policy["format"] == 1, "unsupported format")
     require(isinstance(policy["counts"], dict) and policy["counts"], "missing layer counts")
-    require(isinstance(policy["rules"], list) and policy["rules"], "expected nonempty rules")
     for layer, bounds in policy["counts"].items():
         label(layer)
         require(isinstance(bounds, list) and len(bounds) == 2
                 and all(type(n) is int for n in bounds) and 0 <= bounds[0] <= bounds[1],
                 "invalid row-count bounds")
+    return policy, hashlib.sha256(table).hexdigest()
+
+
+def validate(args):
+    baseline = args.baseline.read_bytes()
+    lines = baseline.decode("utf-8").splitlines()
+    policy, table_digest = read_table(args.table)
+    require(isinstance(policy["rules"], list) and policy["rules"], "expected nonempty rules")
     for index, row in enumerate(policy["rules"]):
         validate_rule(row, policy["counts"])
         require(not any(overlap(old, row) for old in policy["rules"][:index]),
@@ -127,7 +132,7 @@ def validate(args):
         cited = row["cite"]["text"]
         require(type(line) is int and 1 <= line <= len(lines) and isinstance(cited, str)
                 and cited.strip() and cited == lines[line - 1], "baseline citation does not match")
-    return policy, hashlib.sha256(baseline).hexdigest(), hashlib.sha256(table).hexdigest()
+    return policy, hashlib.sha256(baseline).hexdigest(), table_digest
 
 
 def observations(data, bounds):
@@ -188,7 +193,48 @@ def identity(obs):
     return {key: obs[key] for key in ("name", "source", "layer")}
 
 
+def pairwise_input(path, bounds):
+    saved = path.read_bytes()
+    grouped = defaultdict(list)
+    for row in observations(parse_json(saved), {"inventory": bounds}):
+        grouped[row["name"]].append(row.get("version"))
+    return grouped, hashlib.sha256(saved).hexdigest()
+
+
+def compare_pair(args):
+    require(args.store is None and args.installations is None,
+            "archive inputs require a policy comparison")
+    table, table_digest = read_table(args.table)
+    require(table["rules"] == [], "pairwise comparison needs an empty rules array")
+    fields(table["counts"], ["baseline", "read"])
+    first, first_digest = pairwise_input(args.baseline, table["counts"]["baseline"])
+    second, second_digest = pairwise_input(args.read, table["counts"]["read"])
+    version_differences = []
+    unavailable = []
+    for name in sorted(first.keys() & second.keys()):
+        if None in first[name] or None in second[name]:
+            unavailable.append(name)
+        elif Counter(first[name]) != Counter(second[name]):
+            version_differences.append({"name": name, "baseline": sorted(first[name]),
+                                        "read": sorted(second[name])})
+    sides = {"baseline": first, "read": second}
+    report = {
+        "baseline_sha256": first_digest, "read_sha256": second_digest, "table_sha256": table_digest,
+        "row_counts": {side: sum(map(len, groups.values())) for side, groups in sides.items()},
+        "distinct_names": {side: len(groups) for side, groups in sides.items()},
+        "only_in_baseline": sorted(first.keys() - second.keys()),
+        "only_in_read": sorted(second.keys() - first.keys()),
+        "repeated_names": {side: {name: len(rows) for name, rows in groups.items() if len(rows) > 1}
+                           for side, groups in sides.items()},
+        "version_differences": version_differences,
+        "version_not_observed": unavailable,
+    }
+    write_report(args.output, report)
+
+
 def compare(args):
+    if args.pairwise:
+        return compare_pair(args)
     policy, digest, table_digest = validate(args)
     saved = args.read.read_bytes()
     rows = observations(parse_json(saved), policy["counts"])
@@ -286,6 +332,7 @@ def add_parser(subparsers):
         parser.add_argument("--table", type=Path, required=True)
         if name == "diff":
             parser.add_argument("--read", type=Path, required=True)
+            parser.add_argument("--pairwise", action="store_true", help="compare two saved inventory reads")
             parser.add_argument("--output", type=Path, help="write the JSON report to a new file")
             parser.add_argument("--store", type=Path)
             parser.add_argument("--installations", type=Path)

@@ -19,10 +19,14 @@
     },
     "rules": {
       "type": "array",
-      "minItems": 1,
       "items": {"$ref": "#/$defs/rule"}
     }
   },
+  "if": {"properties": {"rules": {"maxItems": 0}}},
+  "then": {"properties": {"counts": {
+    "required": ["baseline", "read"],
+    "maxProperties": 2
+  }}},
   "$defs": {
     "label": {
       "type": "string",

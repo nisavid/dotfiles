@@ -11,7 +11,9 @@ from output import save_new, write_report
 def add_parser(subparsers):
     parser = subparsers.add_parser("probe", help="compare page and CLI observations")
     parser.add_argument("--page", type=Path, required=True)
-    parser.add_argument("--save-cli", type=Path, required=True)
+    listing = parser.add_mutually_exclusive_group(required=True)
+    listing.add_argument("--save-cli", type=Path, help="capture the CLI listing in a new file")
+    listing.add_argument("--read-cli", type=Path, help="compare an existing CLI capture offline")
     parser.add_argument("--output", type=Path, help="write the comparison to a new JSON file")
     parser.set_defaults(run=run)
 
@@ -29,7 +31,30 @@ def source_id(value):
     return slug, source
 
 
+def captured_entries(data):
+    if data.get("has_more") is not False or data.get("degraded") is not False:
+        raise ValueError("capture is incomplete or degraded")
+    if "plugins" in data or "fields" in data:
+        raise ValueError("ambiguous page capture format")
+    rows = data["rows"]
+    if not isinstance(rows, list) or not rows:
+        raise ValueError("capture needs a nonempty row array")
+    count = data.get("row_count", len(rows))
+    if type(count) is not int or count != len(rows):
+        raise ValueError("capture row_count must match observed rows")
+    entries = []
+    for row in rows:
+        if not isinstance(row, dict) or type(row.get("enabled")) is not bool:
+            raise ValueError("expected captured row with boolean enabled")
+        entries.append((text(row.get("name"), "plugin identifier"),
+                        text(row.get("marketplace"), "listing source"),
+                        "enabled" if row["enabled"] else "disabled"))
+    return entries
+
+
 def page_entries(data):
+    if isinstance(data, dict) and "rows" in data:
+        return captured_entries(data)
     if not isinstance(data, dict) or not isinstance(data.get("plugins"), list):
         raise ValueError("page needs a plugins array")
     rows = data["plugins"]
@@ -142,6 +167,11 @@ def compare(page, cli):
 
 
 def run(args):
+    if args.read_cli is not None:
+        page = page_entries(read_json(args.page))
+        cli = cli_entries(read_json(args.read_cli))
+        write_report(args.output, compare(page, cli))
+        return
     if args.save_cli.parent.resolve() != args.page.parent.resolve():
         raise ValueError("save the CLI output beside the page read")
     if os.path.lexists(args.save_cli):
