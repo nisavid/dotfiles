@@ -898,6 +898,31 @@ runpy.run_path(sys.argv[0], run_name='__main__')
         self.assertEqual(self.baseline.read_text(encoding="utf-8").splitlines()[2],
                          "## Caffe\u0301 — l’élan\\_a \\[west\\] \\#")
 
+    def test_archive_checks_need_distinct_installed_copies_across_the_whole_report(self):
+        self.prepare_map()
+        before = self.baseline.read_bytes()
+        first = dict(name="Dial", source="ink", layer="page", check="archive",
+                     installed="sample", ok=True, differences={})
+        second = dict(first, name="Wheel", layer="desktop")
+        for key in ("sample", "other"):
+            for command in (self.command(), self.mapped_command()):
+                with self.subTest(key=key, mode=command[4]):
+                    self.baseline.write_bytes(before)
+                    self.evidence.unlink(missing_ok=True)
+                    self.checksum.unlink(missing_ok=True)
+                    self.report_data["checks"] = [first, dict(second, installed=key)]
+                    self.report.write_text(json.dumps(self.report_data))
+                    result = subprocess.run(command, capture_output=True, text=True)
+                    if key == "other":
+                        self.assertEqual(result.returncode, 0, result.stderr)
+                    else:
+                        self.assertNotEqual(result.returncode, 0)
+                        self.assertIn("checks row 2", result.stderr)
+                        self.assertIn("Wheel", result.stderr)
+                        self.assertEqual(self.baseline.read_bytes(), before)
+                        self.assertFalse(self.evidence.exists())
+                        self.assertFalse(self.checksum.exists())
+
     def test_mapped_archive_result_must_agree_with_its_differences(self):
         self.prepare_map()
         before = self.baseline.read_bytes()
@@ -925,6 +950,15 @@ runpy.run_path(sys.argv[0], run_name='__main__')
                     self.assertFalse(any(p.exists() for p in (self.evidence, self.checksum, output)))
 
     def test_mapped_record_rejects_invalid_archive_difference_paths(self):
+        self.prepare_map()
+        self.report_data["missing"] = []
+        self.report_data["checks"] = [{
+            "name": "Paper lantern", "source": "ink", "layer": "page", "check": "archive",
+            "installed": "sample", "ok": False, "differences": {"extra": ["dial"], "missing": ["dial"]},
+        }]
+        self.report.write_text(json.dumps(self.report_data))
+        self.assertNotEqual(subprocess.run(self.mapped_command(), capture_output=True).returncode, 0)
+        self.assertFalse(self.evidence.exists())
         for paths in ([], [""], ["same", "same"], ["/root"], ["../root"], ["a/../b"],
                       ["a//b"], ["./part"], ["trailing/"], ["nul\x00byte"], [False]):
             with self.subTest(paths=paths):
@@ -932,6 +966,7 @@ runpy.run_path(sys.argv[0], run_name='__main__')
                 self.evidence.unlink(missing_ok=True)
                 self.checksum.unlink(missing_ok=True)
                 self.prepare_map()
+                self.report_data["missing"] = []
                 self.report_data["checks"] = [{
                     "name": "Paper lantern", "source": "ink", "layer": "page", "check": "archive",
                     "installed": "sample", "ok": False, "differences": {"extra": paths},

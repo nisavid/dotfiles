@@ -254,8 +254,11 @@ def validate_result(group, row, missing, retry):
             fields(row, [*identity, "check", "installed", "ok", "differences"])
             label(row["installed"])
             fields(row["differences"], [], ["missing", "changed", "extra"])
+            seen_paths = set()
             for paths in row["differences"].values():
                 validate_archive_paths(paths)
+                require(seen_paths.isdisjoint(paths), "archive path appears in conflicting difference groups")
+                seen_paths.update(paths)
             require(row["ok"] == (not row["differences"]), "archive result contradicts its differences")
         else:
             raise ValueError("unknown kind of diff check")
@@ -400,6 +403,7 @@ def validate_policy_report(report, *, retry):
     for field in digests:
         require(re.fullmatch(r"[0-9a-f]{64}", label(report[field])), "invalid diff input SHA-256")
     missing = set()
+    installed_copies = set()
     for key in RESULT_GROUPS:
         rows = report[key]
         if not isinstance(rows, list):
@@ -410,6 +414,10 @@ def validate_policy_report(report, *, retry):
                 validate_result(key, row, missing, retry)
                 if key == "missing":
                     missing.add(selector_key(row))
+                elif key == "checks" and row["check"] == "archive":
+                    copy = row["installed"]
+                    require(copy not in installed_copies, "installed copy reused for distinct archive checks")
+                    installed_copies.add(copy)
     validate_report_evidence(report)
 
 
