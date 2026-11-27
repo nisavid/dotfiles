@@ -36,6 +36,17 @@ class InventoryCommands(unittest.TestCase):
         self.assertNotEqual(result.returncode, 0)
         self.assertIn("citation", result.stderr)
 
+    def test_citations_use_only_markdown_line_endings(self):
+        first = "First part\u2028same line."
+        for ending in ("\r", "\n", "\r\n"):
+            with self.subTest(ending=ending):
+                self.baseline.write_bytes((first + ending + "Next line.").encode())
+                for number, text, valid in ((2, "same line.", False), (1, first, True),
+                                            (2, "Next line.", True)):
+                    self.row["cite"] = {"line": number, "text": text}
+                    result = self.invoke("validate")
+                    self.assertEqual(result.returncode == 0, valid, result.stderr)
+
     def test_rejects_malformed_or_conflicting_policy(self):
         for update in ({"want": "maybe"}, {"want": 1}, {"versions": "frozen"},
                        {"typo": True}, {"sources": []}, {"layer": "absent"},
@@ -192,6 +203,24 @@ class InventoryCommands(unittest.TestCase):
         report = json.loads(result.stdout)
         self.assertEqual(report["unclassified"], [unknown])
         self.assertEqual(report["missing"], [{"name": "Paper dial", "sources": ["ink", "chalk"]}])
+
+    def test_missing_evidence_errors_identify_the_observed_row(self):
+        output = self.root / "report.json"
+        rule = self.row | {"aliases": {"ink": ["dial-legacy"]}}
+        for requirements, state, detail in (
+                ({"want": "enabled"}, "installed", "enabled state"),
+                ({"want": "disabled"}, "installed", "enabled state"),
+                ({"skills": {"fold": True}}, "enabled", "fold"),
+                ({"forbidden_versions": ["v1"]}, "enabled", "version")):
+            with self.subTest(requirements=requirements):
+                self.rules["rules"] = [rule | requirements]
+                row = dict(name="dial-legacy", source="ink", layer="page", state=state)
+                result = self.diff({"row_count": 1, "plugins": [row]}, "--output", output)
+                self.assertNotEqual(result.returncode, 0)
+                self.assertEqual(result.stdout, "")
+                self.assertFalse(output.exists())
+                for value in (row["name"], row["source"], row["layer"], detail):
+                    self.assertIn(value, result.stderr)
 
     def test_unallowed_state_identifies_the_selected_listing_row_without_a_report(self):
         report = self.root / "report.json"

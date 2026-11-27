@@ -135,8 +135,37 @@ class ProbeTests(unittest.TestCase):
                 self.assertEqual(result.stdout, "")
                 self.assertFalse(output.exists())
 
+    def test_malformed_portable_row_is_rejected_before_either_mode_uses_cli_evidence(self):
+        rows = [page_row("reed"), page_row("moss", layer="page ")]
+        self.page.write_text(json.dumps({"plugins": rows, "row_count": len(rows)}))
+        saved = self.root / "fixture.json"
+        saved.write_text(json.dumps([cli_row("reed")]))
+        cmd = Path(os.environ["PLUGIN_SYNC_TEST_PREFIX"]) / "bin" / "plugin-sync"
+        for mode, listing in (("--save-cli", self.raw), ("--read-cli", saved),
+                              ("--read-cli", self.root / "missing.json")):
+            with self.subTest(mode=mode, listing=listing):
+                output = listing.with_name(f"{listing.stem}-report.json")
+                result = subprocess.run(
+                    [sys.executable, cmd, "probe", "--page", self.page,
+                     mode, listing, "--output", output],
+                    env={**os.environ, "PATH": str(self.root)},
+                    cwd=self.root, capture_output=True, text=True,
+                )
+                self.assertNotEqual(result.returncode, 0)
+                self.assertIn("expected nonempty text", result.stderr)
+                self.assertEqual(result.stdout, "")
+                self.assertFalse((self.root / "cli-started").exists())
+                self.assertFalse(self.raw.exists())
+                self.assertFalse(output.exists())
+
     def test_matching_synced_states_and_original_cli_bytes(self):
-        rows = [page_row("sprig", "disabled"), page_row("reed", layer="desktop")]
+        rows = [
+            page_row("sprig", "disabled") | {
+                "version": "2", "skills": {"fold": False}, "installed": "sprig-copy",
+                "sha256": "a" * 64,
+            },
+            page_row("reed", layer="desktop"),
+        ]
         cli = [cli_row("sprig", False), cli_row("moss", scope="user")]
         result, fixture = self.probe({"row_count": 2, "plugins": rows}, cli)
         self.assertEqual(result.returncode, 0, result.stderr)

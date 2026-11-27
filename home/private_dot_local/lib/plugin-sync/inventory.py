@@ -122,7 +122,7 @@ def read_table(path):
 
 def validate(args):
     baseline = args.baseline.read_bytes()
-    lines = baseline.decode("utf-8").splitlines()
+    lines = re.split(r"\r\n?|\n", baseline.decode("utf-8"))
     policy, table_digest = read_table(args.table)
     require(isinstance(policy["rules"], list) and policy["rules"], "expected nonempty rules")
     for index, row in enumerate(policy["rules"]):
@@ -147,6 +147,22 @@ def observed_layers(data, row_layers):
     return declared
 
 
+def validate_observation(row):
+    fields(row, ["name", "source", "layer", "state"], ["version", "skills", "installed", "sha256"])
+    for key in ("name", "source", "layer", "state"):
+        label(row[key])
+    for key in ("version", "installed"):
+        if key in row:
+            label(row[key])
+    if "sha256" in row:
+        require(re.fullmatch(r"[0-9a-f]{64}", label(row["sha256"])), "invalid observed SHA-256")
+    if "skills" in row:
+        require(isinstance(row["skills"], dict), "expected observed skill settings")
+        for key, enabled in row["skills"].items():
+            label(key)
+            require(type(enabled) is bool, "expected observed boolean skill setting")
+
+
 def observations(data, bounds):
     fields(data, ["plugins"], ["row_count", "layers"])
     rows = data["plugins"]
@@ -168,19 +184,7 @@ def observations(data, bounds):
         require(type(data["row_count"]) is int and data["row_count"] == len(rows),
                 "saved row count does not match rows")
     for row in rows:
-        fields(row, ["name", "source", "layer", "state"], ["version", "skills", "installed", "sha256"])
-        for key in ("name", "source", "layer", "state"):
-            label(row[key])
-        for key in ("version", "installed"):
-            if key in row:
-                label(row[key])
-        if "sha256" in row:
-            require(re.fullmatch(r"[0-9a-f]{64}", label(row["sha256"])), "invalid observed SHA-256")
-        if "skills" in row:
-            require(isinstance(row["skills"], dict), "expected observed skill settings")
-            for key, enabled in row["skills"].items():
-                label(key)
-                require(type(enabled) is bool, "expected observed boolean skill setting")
+        validate_observation(row)
     counts = Counter(row["layer"] for row in rows)
     layers = {layer} if "row_count" not in data else observed_layers(data, counts)
     require(layers == set(bounds), "missing or unexpected layer")
@@ -197,6 +201,10 @@ def selected(rule, obs):
 
 def identity(obs):
     return {key: obs[key] for key in ("name", "source", "layer")}
+
+
+def row_description(obs):
+    return f"{obs['name']!r} from {obs['source']!r} in layer {obs['layer']!r}"
 
 
 def pairwise_input(path, bounds):
@@ -261,20 +269,19 @@ def compare(args):
         state = obs["state"]
         if rule is not None:
             if state not in PRESENCE_STATES and state not in rule.get("allowed_states", ()):
-                raise ValueError(f"read contains an unknown state {state!r} for {obs['name']!r} "
-                                 f"from {obs['source']!r} in layer {obs['layer']!r}")
-            obs["name"] = rule["name"]
+                raise ValueError(f"read contains an unknown state {state!r} for {row_description(obs)}")
         if state == "enabled" and obs["layer"] in ("synced", "desktop"):
-            enabled_layers[obs["name"]].add(obs["layer"])
+            name = rule["name"] if rule is not None else obs["name"]
+            enabled_layers[name].add(obs["layer"])
         if rule is None:
             if obs["name"] in known_names:
                 report["extra"].append(identity(obs))
             else:
                 report["unclassified"].append(dict(identity(obs), state=state))
         elif rule["want"] == "absent":
-            excluded_sources[obs["name"], obs["layer"]].add(obs["source"])
+            excluded_sources[rule["name"], obs["layer"]].add(obs["source"])
         elif rule["want"] != "optional":
-            required_sources[obs["name"], obs["layer"]].add(obs["source"])
+            required_sources[rule["name"], obs["layer"]].add(obs["source"])
     for name, layers in sorted(enabled_layers.items()):
         if len(layers) > 1:
             report["duplicate"].append(dict(name=name, layers=sorted(layers)))
@@ -298,24 +305,28 @@ def compare(args):
                     if len(sources) > 1:
                         report["duplicate"].append(dict(name=rule["name"], layer=layer, sources=sources))
         if rule.get("single_entry"):
-            report["checks"].append(dict(selector, check="single_entry", count=len(group),
-                                         ok=len(group) == 1))
+            count = len(group)
+            ok = count <= 1 if want == "optional" else count == 1
+            report["checks"].append(dict(selector, check="single_entry", count=count, ok=ok))
         for obs in group:
-            item = identity(obs)
+            item = dict(identity(obs), name=rule["name"])
             if want == "absent":
                 report["extra"].append(item)
             elif want in ("enabled", "disabled") and obs["state"] != want:
-                require(obs["state"] != "installed", "read lacks enabled state for a required check")
+                if obs["state"] == "installed":
+                    raise ValueError(f"read lacks enabled state for {row_description(obs)}")
                 if obs["state"] not in rule.get("allowed_states", []):
                     report["state_mismatch"].append(dict(item, expected=want, observed=obs["state"]))
             for skill, desired in rule.get("skills", {}).items():
-                require(skill in obs.get("skills", {}), f"read lacks setting for skill {skill}")
+                if skill not in obs.get("skills", {}):
+                    raise ValueError(f"read lacks setting for skill {skill!r} for {row_description(obs)}")
                 value = obs["skills"][skill]
                 if value != desired:
                     report["state_mismatch"].append(dict(item, skill=skill, expected=desired,
                                                          observed=value))
             if "forbidden_versions" in rule:
-                require("version" in obs, "read lacks version for a required check")
+                if "version" not in obs:
+                    raise ValueError(f"read lacks version for {row_description(obs)}")
                 version = obs["version"]
                 check = dict(item, check="forbidden_version", observed=version,
                              ok=version not in rule["forbidden_versions"])

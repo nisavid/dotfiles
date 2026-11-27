@@ -4,7 +4,7 @@ from collections import Counter, defaultdict
 from pathlib import Path
 import subprocess
 
-from inventory import observed_layers, read_json
+from inventory import observed_layers, read_json, validate_observation
 from output import save_new, write_report
 
 
@@ -82,18 +82,11 @@ def page_entries(data):
         return entries
     if type(data.get("row_count")) is not int or data["row_count"] != len(rows):
         raise ValueError("page row_count must match observed rows")
-    entries = []
     for row in rows:
-        if not isinstance(row, dict):
-            raise ValueError("expected a page row object")
-        layer = text(row.get("layer"), "page row layer")
-        name = text(row.get("name"), "page plugin name")
-        source = text(row.get("source"), "page plugin source")
-        state = text(row.get("state"), "page plugin state")
-        if layer == "page":
-            entries.append((name, source, state))
+        validate_observation(row)
     if "layers" in data:
         observed_layers(data, (row["layer"] for row in rows))
+    entries = [(row["name"], row["source"], row["state"]) for row in rows if row["layer"] == "page"]
     if not entries:
         raise ValueError("page contains no page-layer entries")
     return entries

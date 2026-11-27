@@ -14,7 +14,7 @@ Validation succeeds silently. For private comparisons, pass `--output` with a fr
 
 Select a version-1 rule table for the intended account, baseline revision, and observation layers. The private table supplies the desired names and exceptions. Store it as JSON so the same file works with `plugin-sync`, JSON editors, and Draft 2020-12 validators. Configure the editor or validator to use the [rule table schema](rule-table.schema.json). See the [synthetic example](example-table.json) for a complete table.
 
-Run `plugin-sync validate` with the UTF-8 Markdown baseline before using the table. It verifies that each citation contains the complete text at the stated one-based line, each selected layer has count bounds, each minimum is at most its maximum, and selectors for the same name are disjoint. It also rejects repeated JSON keys and requires integer literals for the format, bounds, and line numbers (use `1` for the first line). The diff includes the SHA-256 of the baseline, rule table, and saved read.
+Run `plugin-sync validate` with the UTF-8 Markdown baseline before using the table. It verifies that each citation contains the complete text at the stated one-based line, each selected layer has count bounds, each minimum is at most its maximum, and selectors for the same name are disjoint. It also rejects repeated JSON keys and requires integer literals for the format, bounds, and line numbers (use `1` for the first line). Citation line numbers count CR, LF, and CRLF line endings. The diff includes the SHA-256 of the baseline, rule table, and saved read.
 
 `counts` gives an inclusive minimum and maximum row count for each observed layer. Choose bounds from independent evidence for the comparison. Use equal bounds for an independently counted snapshot. A range permits real inventory changes and only detects truncation outside that range.
 
@@ -31,7 +31,7 @@ Each rule has the following fields.
 | `cite` | Object with `line` and `text`. |
 | `allowed_states` | Additional states accepted as evidence by the matching rule, such as `awaiting-link`. Every `want` accepts this field. An `absent` rule still reports an entry in a listed state as extra. |
 | `skills` | Optional object mapping each controlled skill name to its required boolean setting. Other skills are outside the comparison. |
-| `single_entry` | When true, count every matched entry, including disabled ones. Use a layer selector for a layer-specific count. |
+| `single_entry` | When true, an `optional` rule allows zero or one entry. A required rule needs exactly one. Every matched entry counts, including disabled ones. Use a layer selector for a layer-specific count. |
 | `forbidden_versions` | Optional list of exact labels to flag on any matched entry. Requires observed versions. |
 | `archive` | Optional archive name relative to the supplied local artifact store. See [archive comparison](archive.md). |
 

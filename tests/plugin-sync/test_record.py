@@ -343,25 +343,44 @@ runpy.run_path(sys.argv[0], run_name='__main__')
                                          "count": 0, "ok": False}])
         self.report.write_text(json.dumps(self.report_data))
 
-    def test_account_map_generates_a_section_from_the_diff(self):
+    def test_account_map_records_single_entry_results(self):
         self.prepare_map()
         table = self.root / "table.json"
-        table.write_text(json.dumps({"format": 1, "counts": {"page": [0, 0]}, "rules": [
-            {"name": "Paper lantern", "want": "installed", "versions": "follow-listing",
-             "single_entry": True, "cite": {"line": 1, "text": "# Inventory"}}]}))
         read = self.root / "read.json"
-        read.write_text('{"row_count":0,"layers":["page"],"plugins":[]}')
-        report = subprocess.check_output([str(CLI), "diff", "--table", str(table),
-                                          "--baseline", str(self.baseline), "--read", str(read)])
-        self.report.write_bytes(report)
-        result = subprocess.run(self.mapped_command(), capture_output=True, text=True)
-        self.assertEqual(result.returncode, 0, result.stderr)
-        baseline = self.baseline.read_text()
-        self.assertIn("## Trial ledger", baseline)
-        self.assertIn('Missing (1)', baseline)
-        self.assertIn('Paper lantern', baseline)
-        self.assertIn('Checks (1 failed of 1)', baseline)
-        self.assertEqual(json.loads(self.evidence.read_bytes())["report"], json.loads(report))
+        matches = [
+            {"name": "Paper lantern", "source": "ink", "layer": "page", "state": "enabled"},
+            {"name": "Paper lantern", "source": "chalk", "layer": "page", "state": "disabled"},
+        ]
+        for want, count, failed, missing in (
+            ("optional", 0, 0, 0),
+            ("optional", 1, 0, 0),
+            ("optional", 2, 1, 0),
+            ("installed", 0, 1, 1),
+            ("installed", 1, 0, 0),
+            ("installed", 2, 1, 0),
+        ):
+            with self.subTest(want=want, count=count):
+                self.baseline.write_bytes(b"# Inventory\n")
+                self.evidence.unlink(missing_ok=True)
+                self.checksum.unlink(missing_ok=True)
+                table.write_text(json.dumps({"format": 1, "counts": {"page": [count, count]}, "rules": [
+                    {"name": "Paper lantern", "layer": "page", "want": want, "versions": "follow-listing",
+                     "single_entry": True, "cite": {"line": 1, "text": "# Inventory"}}]}))
+                read.write_text(json.dumps({"row_count": count, "layers": ["page"], "plugins": matches[:count]}))
+                report = subprocess.check_output([str(CLI), "diff", "--table", str(table),
+                                                  "--baseline", str(self.baseline), "--read", str(read)])
+                self.report.write_bytes(report)
+                result = subprocess.run(self.mapped_command(), capture_output=True, text=True)
+                self.assertEqual(result.returncode, 0, result.stderr)
+                baseline = self.baseline.read_text()
+                self.assertIn("## Trial ledger\n", baseline)
+                self.assertIn(f"Missing ({missing})\n", baseline)
+                self.assertIn(f"Checks ({failed} failed of 1)\n", baseline)
+                check = {"name": "Paper lantern", "layer": "page", "check": "single_entry",
+                         "count": count, "ok": failed == 0}
+                self.assertIn("    " + json.dumps(check, sort_keys=True) + "\n", baseline)
+                self.assertEqual(json.loads(report)["checks"], [check])
+                self.assertEqual(json.loads(self.evidence.read_bytes())["report"], json.loads(report))
 
     def test_account_map_records_unclassified_rows_with_or_without_an_observed_state(self):
         self.prepare_map()
