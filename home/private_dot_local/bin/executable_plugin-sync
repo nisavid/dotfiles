@@ -1,0 +1,28 @@
+#!/usr/bin/env -S python3 -I -B
+"""Work with private plugin inventory evidence."""
+import argparse
+from pathlib import Path
+import sys
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "lib" / "plugin-sync"))
+
+import inventory
+import probe
+import record
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    subparsers = parser.add_subparsers(required=True)
+    inventory.add_parser(subparsers)
+    record.add_parser(subparsers)
+    probe.add_parser(subparsers)
+    args = parser.parse_args()
+    try:
+        args.run(args)
+    except (ValueError, OSError) as error:
+        parser.exit(2, f"plugin-sync: {error}\n")
+
+
+if __name__ == "__main__":
+    main()

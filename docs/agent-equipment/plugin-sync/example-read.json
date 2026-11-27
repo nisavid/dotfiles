@@ -1,0 +1,7 @@
+{
+  "row_count": 2,
+  "plugins": [
+    {"name": "Paper dial", "source": "ink", "layer": "page", "state": "enabled", "version": "3.8"},
+    {"name": "Gauging card", "source": "chalk", "layer": "page", "state": "installed", "skills": {"zoom": false}}
+  ]
+}

@@ -1,0 +1,15 @@
+# Compare a page read with the CLI
+
+The probe tests whether the synced CLI rows reproduce the names, enabled states, and counts in one saved page observation. Run it in the same account context that supplied the page read. Each run is one observation. The result covers those fields for that read. Page source attribution, authored versions, and skill settings require separate evidence.
+
+```sh
+plugin-sync probe --page page.json --save-cli listing.json
+```
+
+The command checks the page input, runs `claude plugin list --json`, saves stdout byte for byte in the named file beside the page read, and prints a JSON comparison. Choose a fresh destination for each capture. The capture is private to its owner and remains available for inspection if successful CLI output cannot be parsed. An invalid input, a failed CLI call, or a conflicting destination exits with an error.
+
+A portable page read declares `row_count` and a `plugins` array. Each row supplies `name` (the plugin identifier before its source suffix), `source`, `layer`, and `state`. The comparison selects the `page` layer and requires at least one such row. It compares the exact identifier, including case, with CLI rows whose scope is `synced` and whose identifier ends in `@synced`. CLI `enabled` supplies the account-layer state. Duplicate rows retain their counts. A successful empty CLI array leaves all page rows unmatched.
+
+The positional page format identifies its three columns with `fields` set to `["name@marketplace", "display_name", "authored_version"]`. It supports a name-and-count comparison. An equal result on those columns alone leaves enabled state undetermined. A summary or an untagged desktop listing does not supply a page observation.
+
+Read `status` in the JSON result. `match` means the observed names, enabled flags, and counts agree. `different` includes counted rows in `page_only` and `cli_only`. The probe matches known page states first. Page rows with an unknown state can account for any remaining CLI state under that name. A difference with `state: null` gives a count whose state the probe cannot determine. `inconclusive` names the plugins with missing enabled-state evidence or indistinguishable sources when no difference is established. A CLI ID encodes the synced layer, so when two page sources use the same identifier the probe cannot distinguish them.

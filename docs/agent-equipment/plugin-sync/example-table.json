@@ -1,0 +1,21 @@
+{
+  "format": 1,
+  "counts": {"page": [1, 3]},
+  "rules": [
+    {
+      "name": "Paper dial",
+      "sources": ["chalk", "ink"],
+      "layer": "page",
+      "want": "enabled",
+      "versions": "follow-listing",
+      "cite": {"line": 3, "text": "Keep the paper dial active from either spool."}
+    },
+    {
+      "name": "Gauging card",
+      "want": "installed",
+      "skills": {"zoom": false},
+      "versions": "follow-listing",
+      "cite": {"line": 4, "text": "Keep the gauging card installed with the zoom control off."}
+    }
+  ]
+}

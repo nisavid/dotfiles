@@ -1,0 +1,246 @@
+"""Append a supplied account section and retain its evidence."""
+
+import fcntl
+import hashlib
+import json
+import os
+from pathlib import Path
+import re
+import stat
+from string import punctuation
+from tempfile import mkstemp
+
+from inventory import fields, label, read_json, require, text_list
+
+
+def add_parser(subparsers):
+    parser = subparsers.add_parser("record", help="append an account section and record its evidence")
+    parser.add_argument("--baseline", required=True, type=Path, help="existing Markdown baseline")
+    selection = parser.add_mutually_exclusive_group(required=True)
+    selection.add_argument("--section", type=Path, help="account section to append")
+    selection.add_argument("--account-map", type=Path, help="JSON map of references to section headings")
+    parser.add_argument("--account-ref", type=Path, help="text file selecting a heading from the map")
+    parser.add_argument("--report", required=True, type=Path, help="JSON output from diff")
+    parser.add_argument("--evidence", required=True, type=Path, help="destination for evidence JSON")
+    parser.add_argument("--checksum", required=True, type=Path, help="destination for the evidence digest")
+    parser.set_defaults(run=run)
+
+
+def digest(data):
+    return hashlib.sha256(data).hexdigest()
+
+
+def check_paths(args):
+    if bool(args.account_map) != bool(args.account_ref):
+        raise ValueError("--account-map and --account-ref must be supplied together")
+    selector = [args.section] if args.section else [args.account_map, args.account_ref]
+    paths = [args.baseline, args.report, args.evidence, args.checksum, *selector]
+    if any(p.is_symlink() for p in (args.baseline, args.evidence, args.checksum)):
+        raise ValueError("record destinations must not be symlinks")
+    if len({p.resolve() for p in paths}) != len(paths):
+        raise ValueError("record inputs and destinations must be distinct")
+    identities = set()
+    for p in paths:
+        if p.exists():
+            info = p.stat()
+            if not stat.S_ISREG(info.st_mode):
+                raise ValueError("record paths must name regular files")
+            identity = info.st_dev, info.st_ino
+            if identity in identities:
+                raise ValueError("record inputs and destinations must be distinct files")
+            identities.add(identity)
+
+
+def publish(path, data, replace_mode=None):
+    # Each published name always refers to a complete file, even during a retry.
+    fd, name = mkstemp(dir=path.parent)
+    temporary = Path(name)
+    try:
+        with os.fdopen(fd, "wb") as dest:
+            dest.write(data)
+            if replace_mode is not None:
+                os.fchmod(dest.fileno(), replace_mode)
+            dest.flush()
+            os.fsync(dest.fileno())
+        if replace_mode is None:
+            try:
+                os.link(temporary, path)
+            except FileExistsError:
+                if path.is_symlink() or path.read_bytes() != data:
+                    raise ValueError("record output already exists with different contents") from None
+        else:
+            temporary.replace(path)
+        directory = os.open(path.parent, os.O_RDONLY | os.O_DIRECTORY)
+        try:
+            os.fsync(directory)
+        finally:
+            os.close(directory)
+    finally:
+        temporary.unlink(missing_ok=True)
+
+
+def append_section(before, section):
+    if not re.match(rb"^#{1,6}[ \t]+\S", section) or not section.endswith(b"\n"):
+        raise ValueError("the account section must start with a Markdown heading and end with a newline")
+    section.decode("utf-8")
+    if before and not before.endswith(b"\n"):
+        before += b"\n"
+    if before and not before.endswith(b"\n\n"):
+        before += b"\n"
+    return before + section
+
+
+RESULT_GROUPS = {"missing": "Missing", "extra": "Extra", "duplicate": "Duplicate",
+                 "state_mismatch": "State mismatches", "unclassified": "Unclassified", "checks": "Checks"}
+MARKDOWN_ESCAPES = str.maketrans({character: "\\" + character for character in punctuation})
+
+
+def single_line(value):
+    return isinstance(value, str) and bool(value) and value == value.strip() and value.isprintable()
+
+
+def validate_archive_paths(paths):
+    require(isinstance(paths, list) and paths, "expected a nonempty list of archive differences")
+    for path in paths:
+        # Reported POSIX names are literal evidence, including whitespace and
+        # backslashes. They are not ZIP member selectors or paths to open.
+        require(isinstance(path, str) and "\x00" not in path
+                and all(part not in ("", ".", "..") for part in path.split("/")),
+                "expected a relative POSIX file path")
+    require(len(paths) == len(set(paths)), "duplicate archive difference path")
+
+
+def validate_result(group, row):
+    require(isinstance(row, dict), "expected a diff result object")
+    identity = ["name", "source", "layer"]
+    selector = ["sources", "layer"]
+    if group == "missing":
+        fields(row, ["name"], selector)
+    elif group == "duplicate":
+        fields(row, ["name", "layers"])
+        text_list(row["layers"])
+    elif group == "extra" and "copies_over_one" in row:
+        fields(row, ["name", "layer", "copies_over_one"], ["sources"])
+        require(type(row["copies_over_one"]) is int and row["copies_over_one"] > 0, "invalid copy count")
+    elif group == "state_mismatch":
+        fields(row, [*identity, "expected", "observed"], ["skill"])
+        if "skill" in row:
+            label(row["skill"])
+            require(all(type(row[k]) is bool for k in ("expected", "observed")), "invalid skill settings")
+        else:
+            label(row["expected"])
+            label(row["observed"])
+    elif group == "checks":
+        require(type(row.get("ok")) is bool, "expected a boolean check result")
+        check = row.get("check")
+        if check == "single_entry":
+            fields(row, ["name", "check", "count", "ok"], selector)
+            require(type(row["count"]) is int and row["count"] >= 0, "invalid entry count")
+        elif check == "forbidden_version":
+            fields(row, [*identity, "check", "observed", "ok"], ["sha256"])
+            if "sha256" in row:
+                require(re.fullmatch(r"[0-9a-f]{64}", label(row["sha256"])), "invalid observed SHA-256")
+            label(row["observed"])
+        elif check == "archive":
+            fields(row, [*identity, "check", "installed", "ok", "differences"])
+            label(row["installed"])
+            fields(row["differences"], [], ["missing", "changed", "extra"])
+            for paths in row["differences"].values():
+                validate_archive_paths(paths)
+        else:
+            raise ValueError("unknown kind of diff check")
+    else:
+        fields(row, identity)
+    for field in ("name", "source", "layer"):
+        if field in row:
+            label(row[field])
+    if "sources" in row:
+        text_list(row["sources"])
+
+
+def mapped_section(args, report):
+    headings = read_json(args.account_map)
+    reference = args.account_ref.read_text(encoding="utf-8").removesuffix("\n")
+    if not isinstance(headings, dict) or not all(single_line(k) and single_line(v)
+                                                 for k, v in headings.items()):
+        raise ValueError("account map requires single-line references and headings")
+    if len(set(headings.values())) != len(headings):
+        raise ValueError("account section headings must be unique")
+    if not single_line(reference) or reference not in headings:
+        raise ValueError("account reference does not select a heading")
+    title = headings[reference].translate(MARKDOWN_ESCAPES)
+    lines = ["## " + title, ""]
+    digests = ["baseline_sha256", "table_sha256", "read_sha256"]
+    fields(report, [*RESULT_GROUPS, *digests])
+    for field in digests:
+        require(re.fullmatch(r"[0-9a-f]{64}", label(report[field])), "invalid diff input SHA-256")
+    for key, group_title in RESULT_GROUPS.items():
+        rows = report[key]
+        if not isinstance(rows, list):
+            raise ValueError("expected an array of diff results")
+        for row in rows:
+            validate_result(key, row)
+        if key == "checks":
+            failed = sum(not row["ok"] for row in rows)
+            lines.append(f"{group_title} ({failed} failed of {len(rows)})")
+        else:
+            lines.append(f"{group_title} ({len(rows)})")
+        lines.append("")
+        lines.extend("    " + json.dumps(row, sort_keys=True) for row in rows)
+        if rows:
+            lines.append("")
+    return ("\n".join(lines).rstrip() + "\n").encode()
+
+
+def record_locked(args):
+    check_paths(args)
+    current = args.baseline.read_bytes()
+    current.decode("utf-8")
+    before = current
+    existing = args.evidence.read_bytes() if args.evidence.exists() else None
+    if existing is not None:
+        saved = json.loads(existing)
+        size = saved.get("baseline_before_bytes") if isinstance(saved, dict) else None
+        if type(size) is not int or not 0 <= size <= len(current):
+            raise ValueError("existing evidence does not identify this baseline")
+        before = current[:size]
+    report = read_json(args.report)
+    if not isinstance(report, dict) or report.get("baseline_sha256") != digest(before):
+        raise ValueError("report must identify the baseline used for the diff")
+    section = args.section.read_bytes() if args.section else mapped_section(args, report)
+    after = append_section(before, section)
+    evidence = {
+        "baseline_before_bytes": len(before),
+        "baseline_before_sha256": digest(before),
+        "baseline_after_sha256": digest(after),
+        "section_sha256": digest(section),
+        "report": report,
+    }
+    data = (json.dumps(evidence, indent=2, sort_keys=True, allow_nan=False) + "\n").encode()
+    checksum = (digest(data) + "\n").encode()
+    if existing is not None and existing != data:
+        raise ValueError("existing evidence belongs to a different record")
+    if current != before and not current.startswith(after):
+        raise ValueError("baseline changed after this report")
+    existing_sum = args.checksum.read_bytes() if args.checksum.exists() else None
+    if existing_sum is not None and existing_sum != checksum:
+        raise ValueError("existing checksum belongs to a different record")
+    if existing is None:
+        publish(args.evidence, data)
+    if existing_sum is None:
+        publish(args.checksum, checksum)
+    if before == current:
+        publish(args.baseline, after, stat.S_IMODE(args.baseline.stat().st_mode))
+        return digest(after)
+    return digest(current)
+
+
+def run(args):
+    # The directory inode stays stable when the baseline is replaced.
+    lock = os.open(args.baseline.parent, os.O_DIRECTORY | os.O_RDONLY)
+    try:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        result = record_locked(args)
+    finally:
+        os.close(lock)
+    print(result)
