@@ -138,6 +138,16 @@ def validate(args):
     return policy, hashlib.sha256(baseline).hexdigest(), table_digest
 
 
+def observed_layers(data, row_layers):
+    observed = set(row_layers)
+    if "layers" not in data:
+        return observed
+    text_list(data["layers"])
+    declared = set(data["layers"])
+    require(observed <= declared, "read contains an undeclared layer")
+    return declared
+
+
 def observations(data, bounds):
     fields(data, ["plugins"], ["row_count", "layers"])
     rows = data["plugins"]
@@ -155,13 +165,9 @@ def observations(data, bounds):
             converted.append(dict(name=name, source=source, layer=layer,
                                   state="enabled" if row["enabled"] else "disabled"))
         rows = converted
-        layers = [layer]
     else:
         require(type(data["row_count"]) is int and data["row_count"] == len(rows),
                 "saved row count does not match rows")
-        layers = data.get("layers")
-        if "layers" in data:
-            text_list(layers)
     for row in rows:
         fields(row, ["name", "source", "layer", "state"], ["version", "skills", "installed", "sha256"])
         for key in ("name", "source", "layer", "state"):
@@ -177,11 +183,8 @@ def observations(data, bounds):
                 label(key)
                 require(type(enabled) is bool, "expected observed boolean skill setting")
     counts = Counter(row["layer"] for row in rows)
-    if layers is not None:
-        require(set(layers) == set(bounds) and counts.keys() <= set(layers),
-                "observed layers do not match policy")
-    else:
-        require(counts.keys() == bounds.keys(), "missing or unexpected layer")
+    layers = {layer} if "row_count" not in data else observed_layers(data, counts)
+    require(layers == set(bounds), "missing or unexpected layer")
     for layer, (low, high) in bounds.items():
         require(low <= counts[layer] <= high, f"implausible row count for {layer}")
     return rows

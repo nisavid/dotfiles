@@ -113,6 +113,27 @@ class ProbeTests(unittest.TestCase):
                     self.assertEqual(result.stdout, "")
                     self.assertFalse(output.exists())
 
+    def test_offline_layer_declaration_covers_every_observed_row(self):
+        rows = [page_row("reed"), page_row("moss", layer="desktop")]
+        page = {"plugins": rows, "row_count": len(rows)}
+        cmd = Path(os.environ["PLUGIN_SYNC_TEST_PREFIX"]) / "bin" / "plugin-sync"
+        self.raw.write_text(json.dumps([cli_row("reed")]))
+        output = self.root / "report.json"
+        args = [cmd, "probe", "--page", self.page, "--read-cli", self.raw, "--output", output]
+        for declaration in ({}, {"layers": ["page", "desktop", "unused"]}):
+            self.page.write_text(json.dumps({**page, **declaration}))
+            result = subprocess.run(args, capture_output=True, text=True)
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertEqual(json.loads(output.read_bytes())["status"], "match")
+            output.unlink()
+        for layers in (None, ["desktop"], ["page"], ["page", "desktop", "page"]):
+            with self.subTest(layers=layers):
+                self.page.write_text(json.dumps({**page, "layers": layers}))
+                result = subprocess.run(args, capture_output=True, text=True)
+                self.assertNotEqual(result.returncode, 0)
+                self.assertEqual(result.stdout, "")
+                self.assertFalse(output.exists())
+
     def test_matching_synced_states_and_original_cli_bytes(self):
         rows = [page_row("sprig", "disabled"), page_row("reed", layer="desktop")]
         cli = [cli_row("sprig", False), cli_row("moss", scope="user")]

@@ -4,7 +4,7 @@ from collections import Counter, defaultdict
 from pathlib import Path
 import subprocess
 
-from inventory import read_json
+from inventory import observed_layers, read_json
 from output import save_new, write_report
 
 
@@ -93,6 +93,8 @@ def page_entries(data, *, replay=False):
         state = text(row.get("state"), "page plugin state")
         if layer == "page":
             entries.append((name, source, state))
+    if replay and "layers" in data:
+        observed_layers(data, (row["layer"] for row in rows))
     if not entries:
         raise ValueError("page contains no page-layer entries")
     return entries
