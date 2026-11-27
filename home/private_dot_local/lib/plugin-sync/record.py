@@ -11,7 +11,8 @@ import stat
 from string import punctuation
 from tempfile import mkstemp
 
-from inventory import fields, label, read_json, require, text_list
+from inventory import (CROSS_LAYER_DUPLICATE_LAYERS, fields, label, read_json, require,
+                       row_context, row_location, text_list)
 
 
 def add_parser(subparsers):
@@ -109,14 +110,35 @@ def publish(path, data, replace_mode=None):
         sync_directory(path.parent)
 
 
-def append_section(before, section):
-    if not re.match(rb"^#{1,6}[ \t]+\S", section) or not section.endswith(b"\n"):
-        raise ValueError("the account section must start with a Markdown heading and end with a newline")
-    section.decode("utf-8")
-    if before and not before.endswith(b"\n"):
-        before += b"\n"
-    if before and not before.endswith(b"\n\n"):
-        before += b"\n"
+def append_section(before, section, recorded_digest=None):
+    heading = r"^#{1,6}[ \t]+\S"
+    decoded = section.decode("utf-8")
+    if recorded_digest is not None:
+        # Earlier records padded nonempty baselines to two consecutive LF bytes.
+        # Recover their exact append only when its recorded digest agrees.
+        padded = before
+        if padded and not padded.endswith(b"\n"):
+            padded += b"\n"
+        if padded and not padded.endswith(b"\n\n"):
+            padded += b"\n"
+        previous = padded + section
+        if (re.match(heading.encode(), section) and section.endswith(b"\n")
+                and digest(previous) == recorded_digest):
+            return previous
+    if not re.match(heading, decoded) or not section.endswith(b"\n"):
+        raise ValueError("the account section must start with a column-one hash heading "
+                         "(one to six hashes, a space or tab, and heading text) and end with LF")
+    if before:
+        ending = b"\n"
+        if before.endswith(b"\r\n"):
+            ending = b"\r\n"
+        elif before.endswith(b"\r"):
+            ending = b"\r"
+        if not before.endswith(ending):
+            before += ending
+        last_line = before.removesuffix(ending).rstrip(b" \t")
+        if last_line and not last_line.endswith((b"\n", b"\r")):
+            before += ending
     return before + section
 
 
@@ -150,6 +172,8 @@ def validate_result(group, row):
         if "layers" in row:
             fields(row, ["name", "layers"])
             text_list(row["layers"])
+            require(set(row["layers"]) == CROSS_LAYER_DUPLICATE_LAYERS,
+                    "expected synced and desktop layers for a cross-layer duplicate")
         else:
             fields(row, ["name", "layer", "sources"])
     elif group == "extra" and "copies_over_one" in row:
@@ -217,8 +241,10 @@ def mapped_section(args, report):
         rows = report[key]
         if not isinstance(rows, list):
             raise ValueError("expected an array of diff results")
-        for row in rows:
-            validate_result(key, row)
+        for index, row in enumerate(rows, 1):
+            name = row.get("name") if isinstance(row, dict) else None
+            with row_context(row_location(key, index, name)):
+                validate_result(key, row)
         if key == "checks":
             failed = sum(not row["ok"] for row in rows)
             lines.append(f"{group_title} ({failed} failed of {len(rows)})")
@@ -251,6 +277,7 @@ def record_locked(args):
     current = args.baseline.read_bytes()
     current.decode("utf-8")
     before = current
+    recorded_digest = None
     existing = read_private_record_file(args.evidence) if args.evidence.exists() else None
     if existing is not None:
         saved = json.loads(existing)
@@ -258,11 +285,12 @@ def record_locked(args):
         if type(size) is not int or not 0 <= size <= len(current):
             raise ValueError("existing evidence does not identify this baseline")
         before = current[:size]
+        recorded_digest = saved.get("baseline_after_sha256")
     report = read_json(args.report)
     if not isinstance(report, dict) or report.get("baseline_sha256") != digest(before):
         raise ValueError("report must identify the baseline used for the diff")
     section = args.section.read_bytes() if args.section else mapped_section(args, report)
-    after = append_section(before, section)
+    after = append_section(before, section, recorded_digest)
     evidence = {
         "baseline_before_bytes": len(before),
         "baseline_before_sha256": digest(before),

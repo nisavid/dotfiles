@@ -6,6 +6,6 @@ A shortcut may link to the store root. The comparison resolves that shortcut bef
 
 A unique `.claude-plugin/plugin.json` entry identifies the plugin root inside a wrapped ZIP. Every packaged file must fall under that root. For an archive without that marker, paths begin at the archive root. Empty directories carry no file content. A directory entry with a nonzero declared uncompressed size stops the comparison.
 
-A matching tree yields `{}`. The `missing`, `extra`, and `changed` lists contain installed-root-relative filenames, sorted within each nonempty list. Extra local `.pyc` files directly inside a `__pycache__` directory are ignored. Bytecode shipped in the ZIP is checked like any other packaged file.
+A matching tree yields `{}`. The `missing`, `extra`, and `changed` lists contain installed-root-relative filenames, sorted within each nonempty list. The comparison checks the file type of extra local `.pyc` entries directly inside a `__pycache__` directory and skips the contents of regular files there. Bytecode shipped in the ZIP is checked like any other packaged file.
 
-A missing input, unreadable file, ambiguous or unsafe ZIP path, link in the compared tree, or unsupported file type stops the comparison. An empty archive cannot establish a match.
+A missing input, unreadable compared file, ambiguous or unsafe ZIP path, link in the compared tree, or unsupported file type stops the comparison. An empty archive cannot establish a match.

@@ -4,7 +4,8 @@ from collections import Counter, defaultdict
 from pathlib import Path
 import subprocess
 
-from inventory import observed_layers, read_json, validate_observation
+from inventory import (declared_layers, label, observation_location, read_json, row_context,
+                       row_location, validate_observation)
 from output import save_new, write_report
 
 
@@ -18,17 +19,11 @@ def add_parser(subparsers):
     parser.set_defaults(run=run)
 
 
-def text(value, label):
-    if not isinstance(value, str) or not value.strip():
-        raise ValueError(f"expected nonempty {label}")
-    return value
-
-
 def source_id(value):
-    slug, sep, source = text(value, "plugin id").rpartition("@")
-    if not sep or not slug.strip() or not source.strip():
+    slug, sep, source = label(value).rpartition("@")
+    if not sep:
         raise ValueError("expected a source-qualified plugin id")
-    return slug, source
+    return label(slug), label(source)
 
 
 def captured_entries(data):
@@ -41,12 +36,14 @@ def captured_entries(data):
     if type(count) is not int or count != len(rows):
         raise ValueError("capture row_count must match observed rows")
     entries = []
-    for row in rows:
-        if not isinstance(row, dict) or type(row.get("enabled")) is not bool:
-            raise ValueError("expected captured row with boolean enabled")
-        entries.append((text(row.get("name"), "plugin identifier"),
-                        text(row.get("marketplace"), "listing source"),
-                        "enabled" if row["enabled"] else "disabled"))
+    for index, row in enumerate(rows, 1):
+        name = row.get("name") if isinstance(row, dict) else None
+        with row_context(row_location("page", index, name)):
+            if not isinstance(row, dict) or type(row.get("enabled")) is not bool:
+                raise ValueError("expected captured row with boolean enabled")
+            entries.append((label(row.get("name")),
+                            label(row.get("marketplace")),
+                            "enabled" if row["enabled"] else "disabled"))
     return entries
 
 
@@ -73,19 +70,21 @@ def page_entries(data):
         ):
             raise ValueError("page row_count must match observed rows")
         entries = []
-        for row in rows:
-            if (not isinstance(row, list) or len(row) != 3
-                    or not all(isinstance(value, str) for value in row)):
-                raise ValueError("expected three text fields in each positional page row")
-            name, source = source_id(row[0])
-            entries.append((name, source, None))
+        for index, row in enumerate(rows, 1):
+            name = row[0] if isinstance(row, list) and row else None
+            with row_context(row_location("page", index, name)):
+                if (not isinstance(row, list) or len(row) != 3
+                        or not all(isinstance(value, str) for value in row)):
+                    raise ValueError("expected three text fields in each positional page row")
+                name, source = source_id(row[0])
+                entries.append((name, source, None))
         return entries
     if type(data.get("row_count")) is not int or data["row_count"] != len(rows):
         raise ValueError("page row_count must match observed rows")
-    for row in rows:
-        validate_observation(row)
-    if "layers" in data:
-        observed_layers(data, (row["layer"] for row in rows))
+    declared = declared_layers(data)
+    for index, row in enumerate(rows, 1):
+        with row_context(observation_location("page", index, row)):
+            validate_observation(row, declared)
     entries = [(row["name"], row["source"], row["state"]) for row in rows if row["layer"] == "page"]
     if not entries:
         raise ValueError("page contains no page-layer entries")
@@ -96,15 +95,17 @@ def cli_entries(data):
     if not isinstance(data, list):
         raise ValueError("CLI output needs a row array")
     entries = []
-    for row in data:
-        if not isinstance(row, dict) or type(row.get("enabled")) is not bool:
-            raise ValueError("expected CLI row with boolean enabled")
-        slug, source = source_id(row.get("id"))
-        scope = text(row.get("scope"), "CLI scope")
-        if (scope == "synced") != (source == "synced"):
-            raise ValueError("CLI synced scope and id disagree")
-        if scope == "synced":
-            entries.append((slug, "enabled" if row["enabled"] else "disabled"))
+    for index, row in enumerate(data, 1):
+        name = row.get("id") if isinstance(row, dict) else None
+        with row_context(row_location("CLI", index, name)):
+            if not isinstance(row, dict) or type(row.get("enabled")) is not bool:
+                raise ValueError("expected CLI row with boolean enabled")
+            slug, source = source_id(row.get("id"))
+            scope = label(row.get("scope"))
+            if (scope == "synced") != (source == "synced"):
+                raise ValueError("CLI synced scope and id disagree")
+            if scope == "synced":
+                entries.append((slug, "enabled" if row["enabled"] else "disabled"))
     return entries
 
 

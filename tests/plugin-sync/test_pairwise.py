@@ -70,14 +70,19 @@ class PairwiseDiff(unittest.TestCase):
         result = self.run_diff()
         self.assertEqual(result.returncode, 0, result.stderr)
         self.output.unlink()
-        for side in (self.baseline, self.read):
-            for change in ({"layers": None}, {"plugins": [dict(row, state="absent") for row in rows]}):
-                with self.subTest(side=side.name, change=change):
+        invalid = [rows[0], rows[1] | {"name": "Tile", "state": "absent"}, rows[2]]
+        for side_name in ("baseline", "read"):
+            side = getattr(self, side_name)
+            for change in ({"layers": None}, {"plugins": invalid}):
+                with self.subTest(side=side_name, change=change):
                     side.write_text(json.dumps({**valid, **change}))
                     result = self.run_diff()
                     self.assertNotEqual(result.returncode, 0)
                     self.assertEqual(result.stdout, "")
                     self.assertFalse(self.output.exists())
+                    if "plugins" in change:
+                        for detail in (f"{side_name} row 2", "Tile", "wax", "inventory", "absent"):
+                            self.assertIn(detail, result.stderr)
                     side.write_text(json.dumps(valid))
 
     def test_both_counts_and_rule_free_mode_are_enforced_before_publication(self):

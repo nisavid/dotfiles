@@ -36,6 +36,62 @@ class RecordTests(unittest.TestCase):
     def invoke(self, *options):
         return subprocess.run([*self.command(), *options], capture_output=True, text=True)
 
+    def test_supplied_section_requires_a_column_one_hash_heading_and_final_lf(self):
+        for section in (b"Title\n=====\n", b" ## Title\n", b"####### Title\n", b"#Title\n",
+                        b"## \t\nBody\n", "## \u00a0\n".encode(), b"# Title", b"# Title\r"):
+            with self.subTest(section=section):
+                self.section.write_bytes(section)
+                result = self.invoke()
+                self.assertNotEqual(result.returncode, 0)
+                self.assertIn("column-one hash heading", result.stderr)
+                self.assertFalse(self.evidence.exists())
+                self.assertEqual(self.baseline.read_bytes(), b"# Inventory\n")
+        section = b"######\tSample\r\n"
+        baseline = b"# Inventory\r\n\r\n"
+        self.section.write_bytes(section)
+        self.baseline.write_bytes(baseline)
+        self.report_data["baseline_sha256"] = hashlib.sha256(baseline).hexdigest()
+        self.report.write_text(json.dumps(self.report_data))
+        result = self.invoke()
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(self.baseline.read_bytes(), baseline + section)
+
+    def test_record_preserves_existing_markdown_blank_lines(self):
+        for before, separator in ((b"# Sheet", b"\n\n"), (b"# Sheet\r\n", b"\r\n"),
+                                  (b"# Sheet\r", b"\r"), (b"# Sheet\r\r", b""),
+                                  (b"# Sheet\n \t\r\n", b""), (b"# Sheet\n \t", b"\n")):
+            with self.subTest(before=before):
+                self.baseline.write_bytes(before)
+                self.evidence.unlink(missing_ok=True)
+                self.checksum.unlink(missing_ok=True)
+                self.report_data["baseline_sha256"] = hashlib.sha256(before).hexdigest()
+                self.report.write_text(json.dumps(self.report_data))
+                result = self.invoke()
+                self.assertEqual(result.returncode, 0, result.stderr)
+                self.assertEqual(self.baseline.read_bytes(), before + separator + self.section.read_bytes())
+
+    def test_retry_of_existing_crlf_record_preserves_its_original_bytes(self):
+        before = b"# Inventory\r\n\r\n"
+        section = self.section.read_bytes()
+        after = before + b"\n" + section
+        self.baseline.write_bytes(after)
+        self.report_data["baseline_sha256"] = hashlib.sha256(before).hexdigest()
+        self.report.write_text(json.dumps(self.report_data))
+        evidence = {
+            "report": self.report_data, "baseline_before_bytes": len(before),
+            "baseline_before_sha256": hashlib.sha256(before).hexdigest(),
+            "baseline_after_sha256": hashlib.sha256(after).hexdigest(),
+            "section_sha256": hashlib.sha256(section).hexdigest(),
+        }
+        raw_evidence = (json.dumps(evidence, indent=2, sort_keys=True) + "\n").encode()
+        self.evidence.write_bytes(raw_evidence)
+        self.evidence.chmod(0o600)
+        result = self.invoke()
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(self.baseline.read_bytes(), after)
+        self.assertEqual(self.evidence.read_bytes(), raw_evidence)
+        self.assertEqual(result.stdout.strip(), evidence["baseline_after_sha256"])
+
     def test_digest_file_retries_preserve_the_original_record(self):
         output = self.root / "baseline.sha256"
         for _ in range(2):
@@ -343,6 +399,16 @@ runpy.run_path(sys.argv[0], run_name='__main__')
                                          "count": 0, "ok": False}])
         self.report.write_text(json.dumps(self.report_data))
 
+    def test_generated_section_identifies_the_invalid_report_row(self):
+        self.prepare_map()
+        self.report_data["checks"].append({"name": "torn-page", "check": "single_entry"})
+        self.report.write_text(json.dumps(self.report_data))
+        result = subprocess.run(self.mapped_command(), capture_output=True, text=True)
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("checks row 2", result.stderr)
+        self.assertIn("torn-page", result.stderr)
+        self.assertFalse(self.evidence.exists())
+
     def test_account_map_records_single_entry_results(self):
         self.prepare_map()
         table = self.root / "table.json"
@@ -427,6 +493,22 @@ runpy.run_path(sys.argv[0], run_name='__main__')
             "missing": [" cover"], "changed": ["trim "], "extra": ["local\\copy"],
         })
         self.assertIn("    " + json.dumps(check, sort_keys=True) + "\n", self.baseline.read_text())
+
+    def test_record_requires_both_compared_layers_for_a_cross_layer_duplicate(self):
+        self.prepare_map()
+        for layers in (["desktop"], ["synced", "other"], ["desktop", "desktop"],
+                       ["desktop", "synced"]):
+            with self.subTest(layers=layers):
+                self.report_data["duplicate"] = [{"name": "reed", "layers": layers}]
+                self.report.write_text(json.dumps(self.report_data))
+                result = subprocess.run(self.mapped_command(), capture_output=True, text=True)
+                if layers == ["desktop", "synced"]:
+                    self.assertEqual(result.returncode, 0, result.stderr)
+                    self.assertIn("Duplicate (1)", self.baseline.read_text())
+                else:
+                    self.assertNotEqual(result.returncode, 0)
+                    self.assertIn("duplicate row 1", result.stderr)
+                    self.assertFalse(self.evidence.exists())
 
     def test_account_section_records_distinct_sources_for_a_duplicate(self):
         self.prepare_map()

@@ -132,6 +132,9 @@ class ProbeTests(unittest.TestCase):
                 self.page.write_text(json.dumps({**page, "layers": layers}))
                 result = subprocess.run(args, capture_output=True, text=True)
                 self.assertNotEqual(result.returncode, 0)
+                if layers == ["page"]:
+                    self.assertIn("page row 2", result.stderr)
+                    self.assertIn("moss", result.stderr)
                 self.assertEqual(result.stdout, "")
                 self.assertFalse(output.exists())
 
@@ -278,6 +281,31 @@ class ProbeTests(unittest.TestCase):
                 self.assertFalse((self.root / "cli-started").exists())
                 self.assertFalse(self.raw.exists())
                 self.assertEqual(result.stdout, "")
+
+    def test_page_diagnostics_locate_invalid_native_and_positional_rows(self):
+        native = {"has_more": False, "degraded": False, "rows": [
+            {"name": "reed", "marketplace": "brook", "enabled": True},
+            {"name": "sprig", "marketplace": "brook ", "enabled": True},
+        ]}
+        positional = {"fields": ["name@marketplace", "display_name", "authored_version"],
+                      "plugins": [["reed@brook", "Reed", "1"], ["sprig @brook", "Sprig", "2"]]}
+        for page in (native, positional):
+            with self.subTest(page=page):
+                result, _ = self.probe(page, [cli_row("reed")])
+                self.assertNotEqual(result.returncode, 0)
+                self.assertIn("page row 2", result.stderr)
+                self.assertIn("sprig", result.stderr)
+                self.assertFalse((self.root / "cli-started").exists())
+                self.assertFalse(self.raw.exists())
+
+    def test_cli_capture_identifies_malformed_rows_before_scope_filtering(self):
+        page = {"row_count": 1, "plugins": [page_row("reed")]}
+        malformed = {"id": "sprig@synced ", "scope": "synced ", "enabled": True}
+        result, _ = self.probe(page, [cli_row("reed"), malformed])
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("CLI row 2", result.stderr)
+        self.assertIn("sprig", result.stderr)
+        self.assertEqual(result.stdout, "")
 
     def test_existing_cli_evidence_is_preserved(self):
         self.raw.write_bytes(b"earlier capture")

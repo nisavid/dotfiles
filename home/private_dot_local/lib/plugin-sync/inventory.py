@@ -1,5 +1,6 @@
 """Validate baseline-backed rules and compare offline inventory evidence."""
 from collections import Counter, defaultdict
+from contextlib import contextmanager
 import hashlib
 import json
 import re
@@ -10,11 +11,27 @@ from output import write_report
 
 
 PRESENCE_STATES = ("enabled", "disabled", "installed")
+CROSS_LAYER_DUPLICATE_LAYERS = frozenset({"synced", "desktop"})
 
 
 def require(condition, message):
     if not condition:
         raise ValueError(message)
+
+
+@contextmanager
+def row_context(description):
+    try:
+        yield
+    except ValueError as error:
+        raise ValueError(f"{description}: {error}") from error
+
+
+def row_location(kind, index, name=None):
+    location = f"{kind} row {index}"
+    if isinstance(name, str) and name:
+        location += f" ({name!r})"
+    return location
 
 
 def unique_keys(pairs):
@@ -126,44 +143,49 @@ def validate(args):
     policy, table_digest = read_table(args.table)
     require(isinstance(policy["rules"], list) and policy["rules"], "expected nonempty rules")
     for index, row in enumerate(policy["rules"]):
-        validate_rule(row, policy["counts"])
-        require(not any(overlap(old, row) for old in policy["rules"][:index]),
-                "overlapping rule selectors")
-        fields(row["cite"], ["line", "text"])
-        line = row["cite"]["line"]
-        cited = row["cite"]["text"]
-        require(type(line) is int and 1 <= line <= len(lines) and isinstance(cited, str)
-                and cited.strip() and cited == lines[line - 1], "baseline citation does not match")
+        name = row.get("name") if isinstance(row, dict) else None
+        with row_context(row_location("rule", index + 1, name)):
+            validate_rule(row, policy["counts"])
+            require(not any(overlap(old, row) for old in policy["rules"][:index]),
+                    "overlapping rule selectors")
+            fields(row["cite"], ["line", "text"])
+            line = row["cite"]["line"]
+            cited = row["cite"]["text"]
+            require(type(line) is int and 1 <= line <= len(lines) and isinstance(cited, str)
+                    and cited.strip() and cited == lines[line - 1], "baseline citation does not match")
     return policy, hashlib.sha256(baseline).hexdigest(), table_digest
 
 
-def observed_layers(data, row_layers):
-    observed = set(row_layers)
-    if "layers" not in data:
-        return observed
-    text_list(data["layers"])
-    declared = set(data["layers"])
-    require(observed <= declared, "read contains an undeclared layer")
-    return declared
+def declared_layers(data):
+    if "layers" in data:
+        text_list(data["layers"])
+        return set(data["layers"])
+    return set()
 
 
-def validate_observation(row):
+def validate_observation(row, declared=()):
     fields(row, ["name", "source", "layer", "state"], ["version", "skills", "installed", "sha256"])
     for key in ("name", "source", "layer", "state"):
-        label(row[key])
+        with row_context(f"field {key!r}"):
+            label(row[key])
+    require(not declared or row["layer"] in declared, "read contains an undeclared layer")
     for key in ("version", "installed"):
         if key in row:
-            label(row[key])
+            with row_context(f"field {key!r}"):
+                label(row[key])
     if "sha256" in row:
-        require(re.fullmatch(r"[0-9a-f]{64}", label(row["sha256"])), "invalid observed SHA-256")
+        digest = row["sha256"]
+        require(isinstance(digest, str) and re.fullmatch(r"[0-9a-f]{64}", digest),
+                "invalid observed SHA-256")
     if "skills" in row:
         require(isinstance(row["skills"], dict), "expected observed skill settings")
         for key, enabled in row["skills"].items():
-            label(key)
-            require(type(enabled) is bool, "expected observed boolean skill setting")
+            with row_context(f"skill {key!r}"):
+                label(key)
+                require(type(enabled) is bool, "expected boolean setting")
 
 
-def observations(data, bounds):
+def observations(data, bounds, *, side="read"):
     fields(data, ["plugins"], ["row_count", "layers"])
     rows = data["plugins"]
     require(isinstance(rows, list), "plugins must be an array")
@@ -171,22 +193,36 @@ def observations(data, bounds):
         fields(data, ["plugins"])
         layer = "inventory" if set(bounds) == {"inventory"} else "desktop"
         converted = []
-        for row in rows:
-            fields(row, ["id", "name", "enabled", "installPath"])
-            name, sep, source = label(row["id"]).rpartition("@")
-            require(sep and name == row["name"] and type(row["enabled"]) is bool,
-                    "invalid Desktop row")
-            label(row["installPath"])
-            converted.append(dict(name=name, source=source, layer=layer,
-                                  state="enabled" if row["enabled"] else "disabled"))
+        for index, row in enumerate(rows, 1):
+            identifier = None
+            if isinstance(row, dict):
+                identifier = row.get("id")
+                if not isinstance(identifier, str) or not identifier:
+                    identifier = row.get("name")
+            with row_context(row_location(f"{side} Desktop", index, identifier)):
+                fields(row, ["id", "name", "enabled", "installPath"])
+                with row_context("field 'id'"):
+                    name, sep, source = label(row["id"]).rpartition("@")
+                require(sep and name == row["name"], "id must qualify the Desktop name")
+                require(type(row["enabled"]) is bool, "expected boolean enabled setting")
+                with row_context("field 'installPath'"):
+                    label(row["installPath"])
+                observation = dict(name=name, source=source, layer=layer,
+                                   state="enabled" if row["enabled"] else "disabled")
+                validate_observation(observation)
+                converted.append(observation)
         rows = converted
+        layers = {layer}
     else:
         require(type(data["row_count"]) is int and data["row_count"] == len(rows),
                 "saved row count does not match rows")
-    for row in rows:
-        validate_observation(row)
+        declared = declared_layers(data)
+        for index, row in enumerate(rows, 1):
+            with row_context(observation_location(side, index, row)):
+                validate_observation(row, declared)
+                require(row["layer"] in bounds, "unexpected layer")
+        layers = declared or {row["layer"] for row in rows}
     counts = Counter(row["layer"] for row in rows)
-    layers = {layer} if "row_count" not in data else observed_layers(data, counts)
     require(layers == set(bounds), "missing or unexpected layer")
     for layer, (low, high) in bounds.items():
         require(low <= counts[layer] <= high, f"implausible row count for {layer}")
@@ -207,11 +243,43 @@ def row_description(obs):
     return f"{obs['name']!r} from {obs['source']!r} in layer {obs['layer']!r}"
 
 
-def pairwise_input(path, bounds):
+def observation_location(kind, index, row):
+    if not isinstance(row, dict):
+        return row_location(kind, index)
+    if all(isinstance(row.get(key), str) and row[key] for key in ("name", "source", "layer")):
+        return f"{row_location(kind, index)} ({row_description(row)})"
+    return row_location(kind, index, row.get("name"))
+
+
+def enabled_duplicates(enabled):
+    layers = sorted(CROSS_LAYER_DUPLICATE_LAYERS)
+    desktop, synced = (enabled[layer] for layer in layers)
+    desktop_canonical, synced_canonical = (
+        {name for names in listings.values() for name in names if name is not None}
+        for listings in (desktop, synced)
+    )
+    desktop_unmatched = {observed for observed, names in desktop.items() if None in names}
+    synced_unmatched = {observed for observed, names in synced.items() if None in names}
+    # An unmatched listing can still carry the exact spelling of a canonical name.
+    duplicates = ((desktop_canonical & synced_canonical) | (desktop_canonical & synced_unmatched)
+                  | (synced_canonical & desktop_unmatched))
+    for observed in desktop.keys() & synced.keys():
+        if (desktop[observed] & synced[observed]) - {None}:
+            continue
+        canonical = (desktop[observed] | synced[observed]) - {None}
+        # Use the shared spelling if the selectors supply no unique canonical name.
+        duplicates.update(canonical if len(canonical) == 1 else {observed})
+    return [dict(name=name, layers=layers) for name in sorted(duplicates)]
+
+
+def pairwise_input(path, bounds, *, side):
     saved = path.read_bytes()
     grouped = defaultdict(list)
-    for row in observations(parse_json(saved), {"inventory": bounds}):
-        require(row["state"] in PRESENCE_STATES, "read contains an unknown state")
+    rows = observations(parse_json(saved), {"inventory": bounds}, side=side)
+    for index, row in enumerate(rows, 1):
+        state = row["state"]
+        if state not in PRESENCE_STATES:
+            raise ValueError(f"{observation_location(side, index, row)}: unknown state {state!r}")
         grouped[row["name"]].append(row.get("version"))
     return grouped, hashlib.sha256(saved).hexdigest()
 
@@ -222,8 +290,8 @@ def compare_pair(args):
     table, table_digest = read_table(args.table)
     require(table["rules"] == [], "pairwise comparison needs an empty rules array")
     fields(table["counts"], ["baseline", "read"])
-    first, first_digest = pairwise_input(args.baseline, table["counts"]["baseline"])
-    second, second_digest = pairwise_input(args.read, table["counts"]["read"])
+    first, first_digest = pairwise_input(args.baseline, table["counts"]["baseline"], side="baseline")
+    second, second_digest = pairwise_input(args.read, table["counts"]["read"], side="read")
     version_differences = []
     unavailable = []
     for name in sorted(first.keys() & second.keys()):
@@ -260,7 +328,7 @@ def compare(args):
     bindings = read_json(args.installations) if args.installations else {}
     require(isinstance(bindings, dict), "expected a map of installed copies")
     used_installations = set()
-    enabled_layers = defaultdict(set)
+    enabled_names = {layer: defaultdict(set) for layer in CROSS_LAYER_DUPLICATE_LAYERS}
     required_sources = defaultdict(set)
     excluded_sources = defaultdict(set)
     known_names = {rule["name"] for rule in policy["rules"]}
@@ -270,9 +338,9 @@ def compare(args):
         if rule is not None:
             if state not in PRESENCE_STATES and state not in rule.get("allowed_states", ()):
                 raise ValueError(f"read contains an unknown state {state!r} for {row_description(obs)}")
-        if state == "enabled" and obs["layer"] in ("synced", "desktop"):
-            name = rule["name"] if rule is not None else obs["name"]
-            enabled_layers[name].add(obs["layer"])
+        if state == "enabled" and obs["layer"] in enabled_names:
+            name = rule["name"] if rule is not None else None
+            enabled_names[obs["layer"]][obs["name"]].add(name)
         if rule is None:
             if obs["name"] in known_names:
                 report["extra"].append(identity(obs))
@@ -282,9 +350,7 @@ def compare(args):
             excluded_sources[rule["name"], obs["layer"]].add(obs["source"])
         elif rule["want"] != "optional":
             required_sources[rule["name"], obs["layer"]].add(obs["source"])
-    for name, layers in sorted(enabled_layers.items()):
-        if len(layers) > 1:
-            report["duplicate"].append(dict(name=name, layers=sorted(layers)))
+    report["duplicate"].extend(enabled_duplicates(enabled_names))
     for key in sorted(required_sources.keys() & excluded_sources.keys()):
         name, layer = key
         for required in sorted(required_sources[key]):
@@ -334,11 +400,18 @@ def compare(args):
                     check["sha256"] = obs["sha256"]
                 report["checks"].append(check)
             if "archive" in rule:
-                key = obs.get("installed")
-                require(args.store and key in bindings, "archive check lacks store or installed copy")
-                tree = args.installations.parent / label(bindings[key])
-                changes = compare_archive(args.store, rule["archive"], tree,
-                                          used_installations=used_installations)
+                description = row_description(obs)
+                with row_context(description):
+                    require(args.store is not None, "archive check lacks --store")
+                    require("installed" in obs, "archive check lacks installed-copy key")
+                    key = obs["installed"]
+                    require(key in bindings, f"archive check lacks installation binding for {key!r}")
+                    tree = args.installations.parent / label(bindings[key])
+                try:
+                    changes = compare_archive(args.store, rule["archive"], tree,
+                                              used_installations=used_installations)
+                except (OSError, ValueError) as error:
+                    raise ValueError(f"archive check failed for {description}: {error}") from error
                 report["checks"].append(dict(item, check="archive", installed=key,
                                              ok=not changes, differences=changes))
     write_report(args.output, report)

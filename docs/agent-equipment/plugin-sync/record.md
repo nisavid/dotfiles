@@ -1,6 +1,6 @@
 # Record a comparison
 
-Supply the private baseline used for the diff, the successful JSON diff report, and a Markdown file containing the account section you intend to append. Select that section in the calling workflow. Start it with a heading and finish it with a newline. The command preserves its bytes and the existing baseline, inserting a blank line between the two when needed.
+Supply the private baseline used for the diff, the successful JSON diff report, and a Markdown file containing the account section you intend to append. Select that section in the calling workflow. Start the UTF-8 section with one to six hash marks in column one, followed by a space or tab and heading text. End the section with LF or CRLF. The command preserves its bytes and the existing baseline, inserting a blank line between the two when needed.
 
 ```sh
 plugin-sync record --baseline baseline.md --section section.md --report diff.json \
@@ -15,7 +15,7 @@ After an interrupted run, repeat the same command with the same inputs and desti
 
 ## Generate the account section
 
-The proposed account-map interface accepts a private UTF-8 JSON object whose keys are opaque references and whose values are distinct single-line section titles. Supply a separate UTF-8 file containing one reference, optionally followed by a newline. References match exactly. Use both paths in place of `--section`.
+The command accepts a private UTF-8 JSON object whose keys are opaque references and whose values are distinct single-line section titles. Both references and titles must be printable and free of leading or trailing whitespace. Supply a separate UTF-8 file containing one reference, optionally followed by a newline. References match exactly. Use both paths in place of `--section`.
 
 ```sh
 plugin-sync record --baseline baseline.md --account-map map.json --account-ref reference.txt \

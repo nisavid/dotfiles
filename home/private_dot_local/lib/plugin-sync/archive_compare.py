@@ -67,22 +67,28 @@ def directory(path, parent=None):
 def regular_file(path, parent):
     flags = os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK
     descriptor = os.open(path, flags, dir_fd=parent)
-    with os.fdopen(descriptor, "rb") as stream:
+    try:
         if not stat.S_ISREG(os.fstat(descriptor).st_mode):
             raise ValueError(f"expected a regular file: {path}")
-        yield stream
+        with os.fdopen(descriptor, "rb", closefd=False) as stream:
+            yield stream
+    finally:
+        os.close(descriptor)
 
 
-def installed_files(parent, prefix=PurePosixPath(".")):
+def installed_files(parent, expected, prefix=PurePosixPath(".")):
     for name in os.listdir(parent):
         path = prefix / name
         mode = os.stat(name, dir_fd=parent, follow_symlinks=False).st_mode
         if stat.S_ISDIR(mode):
             with directory(name, parent) as child:
-                yield from installed_files(child, path)
+                yield from installed_files(child, expected, path)
         elif stat.S_ISREG(mode):
+            relative_name = path.as_posix()
+            if prefix.name == "__pycache__" and path.suffix == ".pyc" and relative_name not in expected:
+                continue
             with regular_file(name, parent) as stream:
-                yield path.as_posix(), digest(stream)
+                yield relative_name, digest(stream)
         else:
             raise ValueError(f"unsupported installed entry: {path}")
 
@@ -91,9 +97,12 @@ def compare_archive(store: Path, archive: str, installed: Path, *, used_installa
     """Return file differences, refusing reused roots when given a shared set."""
     path = relative_path(archive)
     with ExitStack() as stack:
-        parent = stack.enter_context(directory(store.resolve(strict=True)))
+        parent = stack.enter_context(directory(os.path.realpath(store, strict=True)))
         for part in path.parts[:-1]:
             parent = stack.enter_context(directory(part, parent))
+        mode = os.stat(path.name, dir_fd=parent, follow_symlinks=False).st_mode
+        if not stat.S_ISREG(mode):
+            raise ValueError(f"expected a regular file: {path.name}")
         stream = stack.enter_context(regular_file(path.name, parent))
         try:
             with zipfile.ZipFile(stream) as bundle:
@@ -107,12 +116,10 @@ def compare_archive(store: Path, archive: str, installed: Path, *, used_installa
             if identity in used_installations:
                 raise ValueError("installed copy reused for distinct rows")
             used_installations.add(identity)
-        actual = dict(installed_files(root))
-    extras = (PurePosixPath(name) for name in actual.keys() - expected.keys())
+        actual = dict(installed_files(root, expected))
     groups = {
         "missing": sorted(expected.keys() - actual.keys()),
-        "extra": sorted(p.as_posix() for p in extras
-                        if not (p.parent.name == "__pycache__" and p.suffix == ".pyc")),
+        "extra": sorted(actual.keys() - expected.keys()),
         "changed": sorted(n for n in expected.keys() & actual.keys() if expected[n] != actual[n]),
     }
     return {group: paths for group, paths in groups.items() if paths}
