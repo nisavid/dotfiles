@@ -460,7 +460,9 @@ runpy.run_path(sys.argv[0], run_name='__main__')
         output = self.root / "digest"
         for filename, baseline in (("ledger.md", b'{"plugins":[]}\n'), ("ledger", b'\xef\xbb\xbf[]'),
                                    ("ledger", b'{"format":1,"format":2}'), ("ledger", b'# Sheet\x00\n'),
-                                   ("ledger", b'\xff\xfeX'), ("ledger.JSON", b'{"plugins":')):
+                                   ("ledger", b'\xff\xfeX'), ("ledger.JSON", b'{"plugins":'),
+                                   (".json", b"Policy text"), (".JSON", b"Other text"),
+                                   ("ledger", b'"NaN"'), ("ledger", b"123")):
             self.baseline = self.root / filename
             self.baseline.write_bytes(baseline)
             self.report_data["baseline_sha256"] = hashlib.sha256(baseline).hexdigest()
@@ -491,26 +493,27 @@ runpy.run_path(sys.argv[0], run_name='__main__')
     def test_each_record_mode_leaves_the_policy_baseline_readable_by_diff(self):
         self.prepare_map()
         self.baseline = self.root / "ledger"
-        original = b'Keep the dial.\n\n```json\n{"example": true}\n```\n'
         table = self.root / "table"
-        rule = {"name": "dial", "want": "optional", "versions": "follow-listing",
-                "cite": {"line": 1, "text": "Keep the dial."}}
-        table.write_text(json.dumps({"format": 1, "counts": {"page": [0, 0]}, "rules": [rule]}))
         read = self.root / "rows"
         read.write_text(json.dumps({"row_count": 0, "plugins": [], "layers": ["page"]}))
         comparison = [CLI, "diff", "--baseline", self.baseline, "--table", table, "--read", read]
-        for command in (self.command(), self.mapped_command()):
-            with self.subTest(mode=command[4]):
-                self.evidence.unlink(missing_ok=True)
-                self.checksum.unlink(missing_ok=True)
-                self.baseline.write_bytes(original)
-                self.report.write_bytes(subprocess.check_output(comparison))
-                result = subprocess.run(command, capture_output=True, text=True)
-                self.assertEqual(result.returncode, 0, result.stderr)
-                self.assertEqual(json.loads(subprocess.check_output(comparison))["baseline_sha256"],
-                                 result.stdout.strip())
-                self.assertTrue(self.baseline.read_bytes().startswith(original))
-                self.assertEqual(subprocess.check_output(command, text=True), result.stdout)
+        for original in (b'Keep the dial.\n\n```json\n{"example": true}\n```\n',
+                         b'NaN\n', b'Infinity\n', b'-Infinity\n'):
+            rule = {"name": "dial", "want": "optional", "versions": "follow-listing",
+                    "cite": {"line": 1, "text": original.decode().splitlines()[0]}}
+            table.write_text(json.dumps({"format": 1, "counts": {"page": [0, 0]}, "rules": [rule]}))
+            for command in (self.command(), self.mapped_command()):
+                with self.subTest(original=original, mode=command[4]):
+                    self.evidence.unlink(missing_ok=True)
+                    self.checksum.unlink(missing_ok=True)
+                    self.baseline.write_bytes(original)
+                    self.report.write_bytes(subprocess.check_output(comparison))
+                    result = subprocess.run(command, capture_output=True, text=True)
+                    self.assertEqual(result.returncode, 0, result.stderr)
+                    self.assertEqual(json.loads(subprocess.check_output(comparison))["baseline_sha256"],
+                                     result.stdout.strip())
+                    self.assertTrue(self.baseline.read_bytes().startswith(original))
+                    self.assertEqual(subprocess.check_output(command, text=True), result.stdout)
 
     def test_supplied_section_must_leave_a_readable_text_baseline(self):
         self.section.write_bytes(b"## Sheet\n\npartial\x00text\n")

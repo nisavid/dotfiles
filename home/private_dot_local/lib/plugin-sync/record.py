@@ -284,9 +284,14 @@ def stage_baseline_digest(path, result, replay):
 
 def check_markdown_baseline(path, before):
     message = "record requires a Markdown baseline; JSON inputs cannot be extended"
-    require(path.suffix.lower() != ".json", message)
+    require(not path.name.lower().endswith(".json"), message)
+
+    def reject_non_json_constant(token):
+        raise json.JSONDecodeError("non-JSON numeric constant", token, 0)
+
     try:
-        json.loads(before)
+        # Classify syntax without converting numbers or requiring unique keys.
+        json.loads(before, parse_int=str, parse_float=str, parse_constant=reject_non_json_constant)
     except json.JSONDecodeError:
         return
     except RecursionError as error:
