@@ -448,10 +448,12 @@ bulk_reads_digest=$(
   cd "$source_root"
   chezmoi -S "$source_root" execute-template '{{ include ".chezmoitemplates/bulk-github-reads.tmpl" | sha256sum }}'
 )
-[[ $bulk_reads_digest == fc08bea867e9bed83aa16a3537e3dd9c4a723d0c74e8a31d189d7da0df5b89b2 ]] ||
+[[ $bulk_reads_digest == d9c36f393c9deb86c5f376cb98e022ded8a0d4fbcb7545fbcc134ccfe18601e5 ]] ||
   fail "bulk GitHub reads partial differs from the approved rule text"
 bulk_reads=$(<"$bulk_reads_partial")
 assert_partial_carried_once "$bulk_reads" "bulk GitHub reads rule" "$template" "$claude_bulk_reads_template"
+[[ $(grep -Fo -- 'Stop if it is below 1,000.' "$rendered" | wc -l) -eq 1 ]] ||
+  fail "Codex policy must carry the bulk GitHub reads stop instruction exactly once"
 jq -ne --rawfile section "$pr_policy" --arg rule "$bulk_reads" \
   '$section | sub("\\s+\\z"; "") | endswith("\n\n" + $rule)' > /dev/null ||
   fail "Codex Pull Requests And Issues must end with a blank line followed by the shared bulk GitHub reads rule"
