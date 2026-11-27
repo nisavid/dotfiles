@@ -32,8 +32,6 @@ def source_id(value):
 
 
 def captured_entries(data):
-    if data.get("has_more") is not False or data.get("degraded") is not False:
-        raise ValueError("capture is incomplete or degraded")
     if "plugins" in data or "fields" in data:
         raise ValueError("ambiguous page capture format")
     rows = data["rows"]
@@ -52,10 +50,18 @@ def captured_entries(data):
     return entries
 
 
-def page_entries(data):
-    if isinstance(data, dict) and "rows" in data:
+def page_entries(data, *, replay=False):
+    if not isinstance(data, dict):
+        raise ValueError("expected a page object")
+    native = "rows" in data
+    if native or replay:
+        # Native captures require both flags. Earlier formats may omit them.
+        default = None if native else False
+        if any(data.get(flag, default) is not False for flag in ("has_more", "degraded")):
+            raise ValueError("capture is incomplete or degraded")
+    if native:
         return captured_entries(data)
-    if not isinstance(data, dict) or not isinstance(data.get("plugins"), list):
+    if not isinstance(data.get("plugins"), list):
         raise ValueError("page needs a plugins array")
     rows = data["plugins"]
     if "fields" in data:
@@ -168,7 +174,7 @@ def compare(page, cli):
 
 def run(args):
     if args.read_cli is not None:
-        page = page_entries(read_json(args.page))
+        page = page_entries(read_json(args.page), replay=True)
         cli = cli_entries(read_json(args.read_cli))
         write_report(args.output, compare(page, cli))
         return

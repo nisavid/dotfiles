@@ -14,7 +14,7 @@ To replay a saved pair offline, pass the existing CLI capture as an input. This 
 plugin-sync probe --page page.json --read-cli listing.json --output replay.json
 ```
 
-A saved page can supply a `rows` array containing `name`, `marketplace`, and a boolean `enabled` flag for each observed listing. This format requires both `has_more` and `degraded` to be false. A capture from an enabled-only listing covers the rows visible there; it cannot establish which other entries are installed but disabled.
+A saved page can supply a `rows` array containing `name`, `marketplace`, and a boolean `enabled` flag for each observed listing. This format requires both `has_more` and `degraded` to be false. Offline replay also checks these flags on portable and positional pages when supplied. A capture from an enabled-only listing covers the rows visible there; it cannot establish which other entries are installed but disabled.
 
 A portable page read declares `row_count` and a `plugins` array. Each row supplies `name` (the plugin identifier before its source suffix), `source`, `layer`, and `state`. The comparison selects the `page` layer and requires at least one such row. It compares the exact identifier, including case, with CLI rows whose scope is `synced` and whose identifier ends in `@synced`. CLI `enabled` supplies the account-layer state. Duplicate rows retain their counts. A successful empty CLI array leaves all page rows unmatched.
 

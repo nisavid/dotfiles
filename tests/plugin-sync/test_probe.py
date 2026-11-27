@@ -87,6 +87,32 @@ class ProbeTests(unittest.TestCase):
                 self.assertNotEqual(result.returncode, 0)
                 self.assertEqual(result.stdout, "")
 
+    def test_offline_replay_respects_completeness_markers_on_legacy_pages(self):
+        cmd = Path(os.environ["PLUGIN_SYNC_TEST_PREFIX"]) / "bin" / "plugin-sync"
+        output = self.root / "report.json"
+        args = [sys.executable, cmd, "probe", "--page", self.page, "--read-cli", self.raw,
+                "--output", output]
+        self.raw.write_text(json.dumps([cli_row("reed")]))
+        formats = [
+            ({"plugins": [page_row("reed")], "row_count": 1}, "match"),
+            ({"fields": ["name@marketplace", "display_name", "authored_version"],
+              "plugins": [["reed@brook", "Reed", "a"]]}, "inconclusive"),
+        ]
+        for page, expected in formats:
+            for flags in ({}, {"has_more": False, "degraded": False}):
+                self.page.write_text(json.dumps({**page, **flags}))
+                result = subprocess.run(args, capture_output=True, text=True)
+                self.assertEqual(result.returncode, 0, result.stderr)
+                self.assertEqual(json.loads(output.read_bytes())["status"], expected)
+                output.unlink()
+            for flags in ({"has_more": True}, {"degraded": True}, {"has_more": 0}):
+                with self.subTest(expected=expected, flags=flags):
+                    self.page.write_text(json.dumps({**page, **flags}))
+                    result = subprocess.run(args, capture_output=True, text=True)
+                    self.assertNotEqual(result.returncode, 0)
+                    self.assertEqual(result.stdout, "")
+                    self.assertFalse(output.exists())
+
     def test_matching_synced_states_and_original_cli_bytes(self):
         rows = [page_row("sprig", "disabled"), page_row("reed", layer="desktop")]
         cli = [cli_row("sprig", False), cli_row("moss", scope="user")]

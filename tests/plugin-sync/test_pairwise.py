@@ -61,6 +61,25 @@ class PairwiseDiff(unittest.TestCase):
         self.assertEqual(report["version_not_observed"], ["Pin"])
         self.assertEqual(report["version_differences"], [])
 
+    def test_portable_pair_requires_presence_states_and_valid_declared_layers(self):
+        rows = [{"name": "Pin", "source": "wax", "layer": "inventory", "state": state}
+                for state in ("installed", "enabled", "disabled")]
+        valid = {"plugins": rows, "row_count": len(rows)}
+        self.baseline.write_text(json.dumps(valid))
+        self.read.write_text(json.dumps({**valid, "layers": ["inventory"]}))
+        result = self.run_diff()
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.output.unlink()
+        for side in (self.baseline, self.read):
+            for change in ({"layers": None}, {"plugins": [dict(row, state="absent") for row in rows]}):
+                with self.subTest(side=side.name, change=change):
+                    side.write_text(json.dumps({**valid, **change}))
+                    result = self.run_diff()
+                    self.assertNotEqual(result.returncode, 0)
+                    self.assertEqual(result.stdout, "")
+                    self.assertFalse(self.output.exists())
+                    side.write_text(json.dumps(valid))
+
     def test_both_counts_and_rule_free_mode_are_enforced_before_publication(self):
         self.baseline.write_text('{"plugins":[]}')
         self.read.write_text('{"plugins":[]}')

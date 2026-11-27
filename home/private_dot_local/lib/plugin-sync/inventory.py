@@ -9,6 +9,9 @@ from archive_compare import compare_archive, relative_path
 from output import write_report
 
 
+PRESENCE_STATES = ("enabled", "disabled", "installed")
+
+
 def require(condition, message):
     if not condition:
         raise ValueError(message)
@@ -157,6 +160,8 @@ def observations(data, bounds):
         require(type(data["row_count"]) is int and data["row_count"] == len(rows),
                 "saved row count does not match rows")
         layers = data.get("layers")
+        if "layers" in data:
+            text_list(layers)
     for row in rows:
         fields(row, ["name", "source", "layer", "state"], ["version", "skills", "installed", "sha256"])
         for key in ("name", "source", "layer", "state"):
@@ -173,7 +178,6 @@ def observations(data, bounds):
                 require(type(enabled) is bool, "expected observed boolean skill setting")
     counts = Counter(row["layer"] for row in rows)
     if layers is not None:
-        text_list(layers)
         require(set(layers) == set(bounds) and counts.keys() <= set(layers),
                 "observed layers do not match policy")
     else:
@@ -197,6 +201,7 @@ def pairwise_input(path, bounds):
     saved = path.read_bytes()
     grouped = defaultdict(list)
     for row in observations(parse_json(saved), {"inventory": bounds}):
+        require(row["state"] in PRESENCE_STATES, "read contains an unknown state")
         grouped[row["name"]].append(row.get("version"))
     return grouped, hashlib.sha256(saved).hexdigest()
 
@@ -254,7 +259,7 @@ def compare(args):
         if matches:
             obs["name"] = matches[0]["name"]
         other_states = matches[0].get("allowed_states", []) if matches else []
-        require(obs["state"] in ("enabled", "disabled", "installed") or obs["state"] in other_states,
+        require(obs["state"] in PRESENCE_STATES or obs["state"] in other_states,
                 "read contains an unknown state")
         if obs["state"] == "enabled" and obs["layer"] in ("synced", "desktop"):
             enabled_layers[obs["name"]].add(obs["layer"])
