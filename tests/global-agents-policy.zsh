@@ -466,9 +466,9 @@ for sentence in re.split(r"(?<=\.) ", rule):
     if any(sentence in wrapper for wrapper in wrappers):
         sys.exit(f"Wrapper copies a bulk GitHub reads sentence: {sentence}")
 PY
-jq -ne --rawfile section "$pr_policy" --arg rule "$bulk_reads" \
-  '$section | sub("\\s+\\z"; "") | endswith("\n\n" + $rule)' > /dev/null ||
-  fail "Codex Pull Requests And Issues must end with a blank line followed by the shared bulk GitHub reads rule"
+jq -ne --rawfile section "$pr_policy" --arg preflight "$preflight" --arg rule "$bulk_reads" \
+  '$section | sub("\\s+\\z"; "") | endswith($preflight + "\n\n" + $rule)' > /dev/null ||
+  fail "Codex Pull Requests And Issues must end with the tracker preflight, one blank line, and the bulk GitHub reads rule"
 jq -e --rawfile partial "$bulk_reads_partial" \
   '.[".claude/rules/bulk-github-reads.md"] | .perm == 420 and .contents == ("# Bulk GitHub Reads\n\n" + $partial)' \
   "$claude_state" > /dev/null || fail "Claude bulk GitHub reads rule must carry the shared partial with mode 0644"
