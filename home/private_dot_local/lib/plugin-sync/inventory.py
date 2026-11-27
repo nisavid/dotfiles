@@ -75,8 +75,7 @@ def validate_rule(row, layers):
             text_list(names)
             require(row["name"] not in names, "alias repeats the rule name")
     if "allowed_states" in row:
-        require(row["want"] in ("enabled", "disabled", "installed"), "incompatible allowed states")
-        require(not set(row["allowed_states"]) & {"enabled", "disabled", "installed"},
+        require(not set(row["allowed_states"]).intersection(PRESENCE_STATES),
                 "allowed_states accepts distinct observed states only")
     if "skills" in row:
         skills = row["skills"]
@@ -252,26 +251,29 @@ def compare(args):
                   read_sha256=hashlib.sha256(saved).hexdigest())
     bindings = read_json(args.installations) if args.installations else {}
     require(isinstance(bindings, dict), "expected a map of installed copies")
-    used_trees = set()
+    used_installations = set()
     enabled_layers = defaultdict(set)
     required_sources = defaultdict(set)
     excluded_sources = defaultdict(set)
     known_names = {rule["name"] for rule in policy["rules"]}
     for obs in rows:
-        matches = [r for r in policy["rules"] if selected(r, obs)]
-        if matches:
-            obs["name"] = matches[0]["name"]
-        other_states = matches[0].get("allowed_states", []) if matches else []
-        require(obs["state"] in PRESENCE_STATES or obs["state"] in other_states,
-                "read contains an unknown state")
-        if obs["state"] == "enabled" and obs["layer"] in ("synced", "desktop"):
+        rule = next((rule for rule in policy["rules"] if selected(rule, obs)), None)
+        state = obs["state"]
+        if rule is not None:
+            if state not in PRESENCE_STATES and state not in rule.get("allowed_states", ()):
+                raise ValueError(f"read contains an unknown state {state!r} for {obs['name']!r} "
+                                 f"from {obs['source']!r} in layer {obs['layer']!r}")
+            obs["name"] = rule["name"]
+        if state == "enabled" and obs["layer"] in ("synced", "desktop"):
             enabled_layers[obs["name"]].add(obs["layer"])
-        if not matches:
-            category = "extra" if obs["name"] in known_names else "unclassified"
-            report[category].append(identity(obs))
-        elif matches[0]["want"] == "absent":
+        if rule is None:
+            if obs["name"] in known_names:
+                report["extra"].append(identity(obs))
+            else:
+                report["unclassified"].append(dict(identity(obs), state=state))
+        elif rule["want"] == "absent":
             excluded_sources[obs["name"], obs["layer"]].add(obs["source"])
-        elif matches[0]["want"] != "optional":
+        elif rule["want"] != "optional":
             required_sources[obs["name"], obs["layer"]].add(obs["source"])
     for name, layers in sorted(enabled_layers.items()):
         if len(layers) > 1:
@@ -324,10 +326,8 @@ def compare(args):
                 key = obs.get("installed")
                 require(args.store and key in bindings, "archive check lacks store or installed copy")
                 tree = args.installations.parent / label(bindings[key])
-                location = tree.resolve(strict=True)
-                require(location not in used_trees, "installed copy reused for distinct rows")
-                used_trees.add(location)
-                changes = compare_archive(args.store, rule["archive"], tree)
+                changes = compare_archive(args.store, rule["archive"], tree,
+                                          used_installations=used_installations)
                 report["checks"].append(dict(item, check="archive", installed=key,
                                              ok=not changes, differences=changes))
     write_report(args.output, report)

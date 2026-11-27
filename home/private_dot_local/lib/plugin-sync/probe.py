@@ -50,15 +50,14 @@ def captured_entries(data):
     return entries
 
 
-def page_entries(data, *, replay=False):
+def page_entries(data):
     if not isinstance(data, dict):
         raise ValueError("expected a page object")
     native = "rows" in data
-    if native or replay:
-        # Native captures require both flags. Earlier formats may omit them.
-        default = None if native else False
-        if any(data.get(flag, default) is not False for flag in ("has_more", "degraded")):
-            raise ValueError("capture is incomplete or degraded")
+    # Native captures require both flags. Earlier formats may omit them.
+    default = None if native else False
+    if any(data.get(flag, default) is not False for flag in ("has_more", "degraded")):
+        raise ValueError("capture is incomplete or degraded")
     if native:
         return captured_entries(data)
     if not isinstance(data.get("plugins"), list):
@@ -93,7 +92,7 @@ def page_entries(data, *, replay=False):
         state = text(row.get("state"), "page plugin state")
         if layer == "page":
             entries.append((name, source, state))
-    if replay and "layers" in data:
+    if "layers" in data:
         observed_layers(data, (row["layer"] for row in rows))
     if not entries:
         raise ValueError("page contains no page-layer entries")
@@ -175,8 +174,8 @@ def compare(page, cli):
 
 
 def run(args):
+    page = page_entries(read_json(args.page))
     if args.read_cli is not None:
-        page = page_entries(read_json(args.page), replay=True)
         cli = cli_entries(read_json(args.read_cli))
         write_report(args.output, compare(page, cli))
         return
@@ -189,7 +188,6 @@ def run(args):
             raise ValueError("comparison requires a separate new output file")
         if not args.output.parent.is_dir():
             raise ValueError("comparison output directory does not exist")
-    page = page_entries(read_json(args.page))
     try:
         result = subprocess.run(
             ["claude", "plugin", "list", "--json"], stdin=subprocess.DEVNULL,

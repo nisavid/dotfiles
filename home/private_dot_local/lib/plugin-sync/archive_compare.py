@@ -39,6 +39,8 @@ def archive_files(bundle):
         declared.add(name)
         directories.update(name.parents)
         if member.is_dir():
+            if member.file_size != 0:
+                raise ValueError(f"ZIP directory declares file content: {name}")
             directories.add(name)
             continue
         if name in directories:
@@ -85,11 +87,11 @@ def installed_files(parent, prefix=PurePosixPath(".")):
             raise ValueError(f"unsupported installed entry: {path}")
 
 
-def compare_archive(store: Path, archive: str, installed: Path) -> dict:
-    """Return changed, extra, and missing file names, omitting empty groups."""
+def compare_archive(store: Path, archive: str, installed: Path, *, used_installations=None) -> dict:
+    """Return file differences, refusing reused roots when given a shared set."""
     path = relative_path(archive)
     with ExitStack() as stack:
-        parent = stack.enter_context(directory(store))
+        parent = stack.enter_context(directory(store.resolve(strict=True)))
         for part in path.parts[:-1]:
             parent = stack.enter_context(directory(part, parent))
         stream = stack.enter_context(regular_file(path.name, parent))
@@ -99,6 +101,12 @@ def compare_archive(store: Path, archive: str, installed: Path) -> dict:
         except (zipfile.BadZipFile, RuntimeError, EOFError, zlib.error) as error:
             raise ValueError("cannot read ZIP contents") from error
     with directory(installed) as root:
+        if used_installations is not None:
+            directory_stat = os.fstat(root)
+            identity = (directory_stat.st_dev, directory_stat.st_ino)
+            if identity in used_installations:
+                raise ValueError("installed copy reused for distinct rows")
+            used_installations.add(identity)
         actual = dict(installed_files(root))
     extras = (PurePosixPath(name) for name in actual.keys() - expected.keys())
     groups = {

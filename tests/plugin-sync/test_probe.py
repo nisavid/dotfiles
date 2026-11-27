@@ -26,6 +26,7 @@ class ProbeTests(unittest.TestCase):
             f"#!{sys.executable}\n"
             "from pathlib import Path\n"
             "import sys\n"
+            "Path('cli-started').touch()\n"
             "assert sys.argv[1:] == ['plugin', 'list', '--json']\n"
             "sys.stdout.buffer.write(Path('fixture.json').read_bytes())\n"
         )
@@ -234,6 +235,20 @@ class ProbeTests(unittest.TestCase):
                 self.assertNotEqual(result.returncode, 0)
                 self.assertEqual(result.stdout, "")
                 self.assertFalse(self.raw.exists())
+
+    def test_capture_rejects_incomplete_pages_before_starting_the_cli(self):
+        page = {"plugins": [page_row("reed")], "row_count": 1}
+        positional = {"fields": ["name@marketplace", "display_name", "authored_version"],
+                      "plugins": [["reed@brook", "Reed", "a"]]}
+        for capture in (dict(page, has_more=True), dict(page, degraded=True),
+                        dict(positional, has_more=True), dict(positional, degraded=True),
+                        dict(page, layers=["desktop"])):
+            with self.subTest(capture=capture):
+                result, _ = self.probe(capture, [cli_row("reed")])
+                self.assertNotEqual(result.returncode, 0)
+                self.assertFalse((self.root / "cli-started").exists())
+                self.assertFalse(self.raw.exists())
+                self.assertEqual(result.stdout, "")
 
     def test_existing_cli_evidence_is_preserved(self):
         self.raw.write_bytes(b"earlier capture")

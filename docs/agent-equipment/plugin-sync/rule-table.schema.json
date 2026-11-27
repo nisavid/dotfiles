@@ -88,21 +88,29 @@
         }
       },
       "dependentRequired": {"aliases": ["sources"]},
-      "allOf": [
+      "if": {"properties": {"want": {"const": "absent"}}},
+      "then": {
+        "properties": {
+          "archive": false,
+          "skills": false,
+          "single_entry": false,
+          "forbidden_versions": false
+        }
+      },
+      "examples": [
         {
-          "if": {"properties": {"want": {"enum": ["absent", "optional"]}}},
-          "then": {"properties": {"allowed_states": false}}
+          "name": "Paper dial",
+          "want": "optional",
+          "versions": "follow-listing",
+          "cite": {"line": 1, "text": "The paper dial may appear while awaiting a link."},
+          "allowed_states": ["awaiting-link"]
         },
         {
-          "if": {"properties": {"want": {"const": "absent"}}},
-          "then": {
-            "properties": {
-              "archive": false,
-              "skills": false,
-              "single_entry": false,
-              "forbidden_versions": false
-            }
-          }
+          "name": "Gauging card",
+          "want": "absent",
+          "versions": "follow-listing",
+          "cite": {"line": 2, "text": "Flag every gauging card, including one awaiting a link."},
+          "allowed_states": ["awaiting-link"]
         }
       ]
     }

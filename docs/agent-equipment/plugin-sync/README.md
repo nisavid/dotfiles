@@ -29,7 +29,7 @@ Each rule has the following fields.
 | `want` | `enabled`, `disabled`, `installed` (presence alone), `absent` (report every copy as extra), or `optional` (allow absence). |
 | `versions` | `follow-listing`. An ordinary version change produces no difference. |
 | `cite` | Object with `line` and `text`. |
-| `allowed_states` | Optional observed states acceptable for this rule, such as an installation awaiting a connection. |
+| `allowed_states` | Additional states accepted as evidence by the matching rule, such as `awaiting-link`. Every `want` accepts this field. An `absent` rule still reports an entry in a listed state as extra. |
 | `skills` | Optional object mapping each controlled skill name to its required boolean setting. Other skills are outside the comparison. |
 | `single_entry` | When true, count every matched entry, including disabled ones. Use a layer selector for a layer-specific count. |
 | `forbidden_versions` | Optional list of exact labels to flag on any matched entry. Requires observed versions. |
@@ -45,7 +45,9 @@ For an archive check, also pass `--store DIRECTORY --installations FILE`. The JS
 
 A saved Desktop object has a `plugins` array with `id`, `name`, `enabled`, and `installPath` on each row. The command derives the source from the qualified ID and never opens the path in the read. These rows normally supply the `desktop` layer. To compare individual snapshots from different readers under a common policy, declare `inventory` as the table’s only layer. A Desktop snapshot then supplies presence and enablement in that layer. A portable read for the same comparison must label its rows `inventory` and report the state its reader observed. The row-count bounds apply to each read.
 
-`missing` lists unsatisfied presence rules. `extra` lists excluded entries, known names outside their allowed sources or layers, and copies beyond the first in one matched layer. `state_mismatch` lists observed plugin or skill settings that differ. `unclassified` preserves unfamiliar names for the operator. `checks` reports each single-entry count, excluded-version observation, and archive comparison with its own `ok` value.
+For a row selected by a rule, the comparison recognizes the built-in state labels `enabled`, `disabled`, and `installed` and any custom labels in that rule's `allowed_states`. An unlisted custom label stops the comparison and the error identifies the observed name, source, layer, and state. A known name outside its rule's sources or layers still appears in `extra`, whatever state the read reports.
+
+`missing` lists unsatisfied presence rules. `extra` lists excluded entries, known names outside their allowed sources or layers, and copies beyond the first in one matched layer. `state_mismatch` lists observed plugin or skill settings that differ. `unclassified` preserves unfamiliar names with their observed states, including custom labels. `checks` reports each single-entry count, excluded-version observation, and archive comparison with its own `ok` value.
 
 `duplicate` identifies names enabled in both the `synced` CLI layer and `desktop` by listing the two `layers`. Within a single layer, it reports the canonical `name`, the `layer`, and the observed `sources` in two cases. A required copy and an explicitly excluded copy of the same name produce one finding per source pair, even if either copy is disabled. An excluded copy seen alone is still extra. A `single_entry` rule that matches copies from multiple sources in one layer produces one finding listing those sources.
 

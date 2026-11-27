@@ -82,6 +82,19 @@ def sync_directory(path):
         os.close(directory)
 
 
+def read_private_record_file(path, size=-1):
+    flags = os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK
+    fd = os.open(path, flags)
+    try:
+        info = os.fstat(fd)
+        if not stat.S_ISREG(info.st_mode) or info.st_uid != os.geteuid() or info.st_mode & 0o077:
+            raise ValueError("existing record output must be an owner-only regular file")
+        with os.fdopen(fd, "rb", closefd=False) as stream:
+            return stream.read(size)
+    finally:
+        os.close(fd)
+
+
 def publish(path, data, replace_mode=None):
     # Each published name always refers to a complete file, even during a retry.
     with staged_record_file(path, data, replace_mode) as temporary:
@@ -89,7 +102,7 @@ def publish(path, data, replace_mode=None):
             try:
                 os.link(temporary, path)
             except FileExistsError:
-                if path.is_symlink() or path.read_bytes() != data:
+                if read_private_record_file(path, len(data) + 1) != data:
                     raise ValueError("record output already exists with different contents") from None
         else:
             temporary.replace(path)
@@ -142,6 +155,10 @@ def validate_result(group, row):
     elif group == "extra" and "copies_over_one" in row:
         fields(row, ["name", "layer", "copies_over_one"], ["sources"])
         require(type(row["copies_over_one"]) is int and row["copies_over_one"] > 0, "invalid copy count")
+    elif group == "unclassified":
+        fields(row, identity, ["state"])
+        if "state" in row:
+            label(row["state"])
     elif group == "state_mismatch":
         fields(row, [*identity, "expected", "observed"], ["skill"])
         if "skill" in row:
@@ -214,16 +231,6 @@ def mapped_section(args, report):
     return ("\n".join(lines).rstrip() + "\n").encode()
 
 
-def check_saved_baseline_digest(path, data):
-    flags = os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK
-    with os.fdopen(os.open(path, flags), "rb") as stream:
-        info = os.fstat(stream.fileno())
-        if not stat.S_ISREG(info.st_mode) or info.st_uid != os.geteuid() or info.st_mode & 0o077:
-            raise ValueError("existing baseline digest must be an owner-only regular file")
-        if stream.read(len(data) + 1) != data:
-            raise ValueError("baseline digest destination already exists with a conflicting record")
-
-
 @contextmanager
 def stage_baseline_digest(path, result, replay):
     if path is None:
@@ -231,9 +238,8 @@ def stage_baseline_digest(path, result, replay):
         return
     data = (result + "\n").encode()
     if path.exists():
-        if not replay:
+        if not replay or read_private_record_file(path, len(data) + 1) != data:
             raise ValueError("baseline digest destination already exists with a conflicting record")
-        check_saved_baseline_digest(path, data)
         yield
     else:
         with staged_record_file(path, data) as stage:
@@ -245,7 +251,7 @@ def record_locked(args):
     current = args.baseline.read_bytes()
     current.decode("utf-8")
     before = current
-    existing = args.evidence.read_bytes() if args.evidence.exists() else None
+    existing = read_private_record_file(args.evidence) if args.evidence.exists() else None
     if existing is not None:
         saved = json.loads(existing)
         size = saved.get("baseline_before_bytes") if isinstance(saved, dict) else None
@@ -270,7 +276,7 @@ def record_locked(args):
         raise ValueError("existing evidence belongs to a different record")
     if current != before and not current.startswith(after):
         raise ValueError("baseline changed after this report")
-    existing_sum = args.checksum.read_bytes() if args.checksum.exists() else None
+    existing_sum = read_private_record_file(args.checksum, len(checksum) + 1) if args.checksum.exists() else None
     if existing_sum is not None and existing_sum != checksum:
         raise ValueError("existing checksum belongs to a different record")
     result = digest(after if before == current else current)
@@ -281,7 +287,8 @@ def record_locked(args):
             publish(args.checksum, checksum)
         # Newly published files can expose aliases on a case-insensitive filesystem.
         check_paths(args)
-        if args.evidence.read_bytes() != data or args.checksum.read_bytes() != checksum:
+        if (read_private_record_file(args.evidence, len(data) + 1) != data
+                or read_private_record_file(args.checksum, len(checksum) + 1) != checksum):
             raise ValueError("record evidence or checksum changed before the append")
         if staged_digest is not None:
             os.link(staged_digest, args.output)

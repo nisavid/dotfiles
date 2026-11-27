@@ -154,6 +154,105 @@ runpy.run_path(sys.argv[0], run_name='__main__')
         self.assertEqual(self.evidence.read_bytes(), evidence)
         self.assertEqual(self.checksum.read_bytes(), checksum)
 
+    def test_retry_rejects_matching_evidence_or_checksum_with_group_or_other_access(self):
+        original = self.baseline.read_bytes()
+        first = self.invoke()
+        self.assertEqual(first.returncode, 0, first.stderr)
+        self.baseline.write_bytes(original)
+        output = self.root / "baseline.sha256"
+
+        for path in (self.evidence, self.checksum):
+            with self.subTest(destination=path.name):
+                contents = path.read_bytes()
+                self.baseline.write_bytes(original)
+                output.unlink(missing_ok=True)
+                path.chmod(0o644)
+                try:
+                    result = self.invoke("--output", output)
+                    self.assertNotEqual(result.returncode, 0)
+                    self.assertEqual(result.stdout, "")
+                    self.assertEqual(self.baseline.read_bytes(), original)
+                    self.assertFalse(output.exists())
+                    self.assertEqual(path.stat().st_mode & 0o777, 0o644)
+                    self.assertEqual(path.read_bytes(), contents)
+                finally:
+                    path.chmod(0o600)
+
+    def test_retry_rejects_matching_evidence_or_checksum_owned_by_another_user(self):
+        original = self.baseline.read_bytes()
+        first = self.invoke()
+        self.assertEqual(first.returncode, 0, first.stderr)
+        # Simulate a different effective UID without requiring privileged chown.
+        different_user = """
+import os, runpy, sys
+
+other_user = os.geteuid() + 1
+os.geteuid = lambda: other_user
+sys.argv = sys.argv[1:]
+runpy.run_path(sys.argv[0], run_name='__main__')
+"""
+        saved = {path: path.read_bytes() for path in (self.evidence, self.checksum)}
+        for path, contents in saved.items():
+            with self.subTest(destination=path.name):
+                self.baseline.write_bytes(original)
+                self.evidence.unlink(missing_ok=True)
+                self.checksum.unlink(missing_ok=True)
+                path.write_bytes(contents)
+                path.chmod(0o600)
+                result = subprocess.run([sys.executable, "-I", "-B", "-c", different_user,
+                                         *self.command()], capture_output=True, text=True)
+                self.assertNotEqual(result.returncode, 0)
+                self.assertEqual(result.stdout, "")
+                self.assertEqual(self.baseline.read_bytes(), original)
+                self.assertEqual(path.read_bytes(), contents)
+                self.assertEqual(path.stat().st_mode & 0o777, 0o600)
+
+    def test_publication_reuses_only_private_evidence_or_checksum_from_a_competing_writer(self):
+        inject_collision = """
+import os, runpy, sys
+from pathlib import Path
+
+target = Path(sys.argv.pop(1))
+mode = int(sys.argv.pop(1), 8)
+foreign_owner = sys.argv.pop(1) == 'True'
+link = os.link
+
+def publish(source, destination):
+    if Path(destination) == target:
+        with target.open('xb') as competing:
+            competing.write(Path(source).read_bytes())
+        target.chmod(mode)
+        if foreign_owner:
+            other_user = os.geteuid() + 1
+            os.geteuid = lambda: other_user
+    link(source, destination)
+
+os.link = publish
+sys.argv = sys.argv[1:]
+runpy.run_path(sys.argv[0], run_name='__main__')
+"""
+        original = self.baseline.read_bytes()
+        appended = b"# Inventory\n\n## Sample\n\nChecked the sample.\n"
+        for path in (self.evidence, self.checksum):
+            for mode, foreign_owner in (("600", False), ("644", False), ("600", True)):
+                with self.subTest(destination=path.name, mode=mode, foreign_owner=foreign_owner):
+                    self.baseline.write_bytes(original)
+                    self.evidence.unlink(missing_ok=True)
+                    self.checksum.unlink(missing_ok=True)
+                    result = subprocess.run([sys.executable, "-I", "-B", "-c", inject_collision,
+                                             str(path), mode, str(foreign_owner), *self.command()],
+                                            capture_output=True, text=True, timeout=10)
+                    if mode == "600" and not foreign_owner:
+                        self.assertEqual(result.returncode, 0, result.stderr)
+                        self.assertEqual(self.baseline.read_bytes(), appended)
+                    else:
+                        self.assertNotEqual(result.returncode, 0)
+                        self.assertEqual(result.stdout, "")
+                        self.assertEqual(self.baseline.read_bytes(), original)
+                        if path == self.evidence:
+                            self.assertFalse(self.checksum.exists())
+                    self.assertEqual(path.stat().st_mode & 0o777, int(mode, 8))
+
     def test_existing_unrelated_checksum_is_preserved_and_nothing_is_appended(self):
         self.checksum.write_bytes(b"prior contents\n")
         result = self.invoke()
@@ -263,6 +362,21 @@ runpy.run_path(sys.argv[0], run_name='__main__')
         self.assertIn('Paper lantern', baseline)
         self.assertIn('Checks (1 failed of 1)', baseline)
         self.assertEqual(json.loads(self.evidence.read_bytes())["report"], json.loads(report))
+
+    def test_account_map_records_unclassified_rows_with_or_without_an_observed_state(self):
+        self.prepare_map()
+        row = {"name": "Paper lantern", "source": "ink", "layer": "page"}
+        for entry in (row, row | {"state": "queued"}):
+            with self.subTest(entry=entry):
+                self.baseline.write_bytes(b"# Inventory\n")
+                self.evidence.unlink(missing_ok=True)
+                self.checksum.unlink(missing_ok=True)
+                self.report_data["unclassified"] = [entry]
+                self.report.write_text(json.dumps(self.report_data))
+                result = subprocess.run(self.mapped_command(), capture_output=True, text=True)
+                self.assertEqual(result.returncode, 0, result.stderr)
+                self.assertIn("    " + json.dumps(entry, sort_keys=True) + "\n", self.baseline.read_text())
+                self.assertEqual(json.loads(self.evidence.read_bytes())["report"]["unclassified"], [entry])
 
     def test_account_map_records_the_filenames_from_an_archive_diff(self):
         self.prepare_map()

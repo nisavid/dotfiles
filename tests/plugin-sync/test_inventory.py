@@ -40,6 +40,8 @@ class InventoryCommands(unittest.TestCase):
         for update in ({"want": "maybe"}, {"want": 1}, {"versions": "frozen"},
                        {"typo": True}, {"sources": []}, {"layer": "absent"},
                        {"single_entry": 1}, {"skills": {"fold": "off"}},
+                       {"want": "optional", "allowed_states": ["enabled"]},
+                       {"want": "absent", "allowed_states": ["awaiting-link"], "skills": {"fold": False}},
                        {"forbidden_versions": ["v", "v"]}, {"archive": "../parcel.zip"}):
             with self.subTest(update=update):
                 self.rules["rules"] = [self.row | update]
@@ -112,6 +114,19 @@ class InventoryCommands(unittest.TestCase):
             self.assertEqual([item["name"] for item in report[key]], names)
         self.assertEqual(report["baseline_sha256"], hashlib.sha256(self.baseline.read_bytes()).hexdigest())
 
+    def test_optional_and_absent_rules_allow_listed_states(self):
+        self.rules["rules"] = [
+            self.row | {"sources": ["ink"], "want": "optional", "allowed_states": ["awaiting-link"]},
+            self.row | {"sources": ["chalk"], "want": "absent", "allowed_states": ["awaiting-link"]},
+        ]
+        waiting = dict(name="Paper dial", source="ink", layer="page", state="awaiting-link")
+        result = self.diff({"row_count": 2, "plugins": [waiting, waiting | {"source": "chalk"}]})
+        self.assertEqual(result.returncode, 0, result.stderr)
+        report = json.loads(result.stdout)
+        self.assertEqual(report["extra"], [{"name": "Paper dial", "source": "chalk", "layer": "page"}])
+        for group in ("missing", "state_mismatch", "unclassified", "duplicate"):
+            self.assertEqual(report[group], [])
+
     def test_inventory_checks_include_disabled_entries_and_read_archive_bytes(self):
         import zipfile
         self.rules["rules"][0] |= {"single_entry": True, "forbidden_versions": ["x.7"],
@@ -159,13 +174,41 @@ class InventoryCommands(unittest.TestCase):
                 self.assertNotIn("Traceback", result.stderr)
 
     def test_known_name_from_an_unlisted_source_is_extra(self):
-        result = self.diff({"plugins": [dict(name="Paper dial", layer="page", state="enabled",
-                                             source="wax")], "row_count": 1})
+        self.row["allowed_states"] = ["awaiting-link"]
+        for state in ("enabled", "awaiting-link", "unrecognized"):
+            with self.subTest(state=state):
+                row = dict(name="Paper dial", layer="page", state=state, source="wax")
+                result = self.diff({"plugins": [row], "row_count": 1})
+                self.assertEqual(result.returncode, 0, result.stderr)
+                report = json.loads(result.stdout)
+                self.assertEqual(report["extra"], [{"name": "Paper dial", "source": "wax", "layer": "page"}])
+                self.assertEqual(report["unclassified"], [])
+                self.assertEqual(len(report["missing"]), 1)
+
+    def test_unfamiliar_name_preserves_the_observed_state(self):
+        unknown = dict(name="Bell", source="paint", layer="page", state="awaiting-link")
+        result = self.diff({"row_count": 1, "plugins": [unknown]})
         self.assertEqual(result.returncode, 0, result.stderr)
         report = json.loads(result.stdout)
-        self.assertEqual([o["source"] for o in report["extra"]], ["wax"])
-        self.assertEqual(report["unclassified"], [])
-        self.assertEqual(len(report["missing"]), 1)
+        self.assertEqual(report["unclassified"], [unknown])
+        self.assertEqual(report["missing"], [{"name": "Paper dial", "sources": ["ink", "chalk"]}])
+
+    def test_unallowed_state_identifies_the_selected_listing_row_without_a_report(self):
+        report = self.root / "report.json"
+        waiting = dict(name="Paper dial", source="chalk", layer="page", state="awaiting-link")
+        unexpected = waiting | {"name": "dial-legacy", "source": "ink"}
+        selected_rule = self.row | {"sources": ["ink"], "aliases": {"ink": ["dial-legacy"]}}
+        other_rule = self.row | {"sources": ["chalk"], "want": "optional", "allowed_states": ["awaiting-link"]}
+        for want in ("enabled", "disabled", "installed", "optional", "absent"):
+            with self.subTest(want=want):
+                self.rules["rules"] = [selected_rule | {"want": want}, other_rule]
+                result = self.diff({"row_count": 2, "plugins": [waiting, unexpected]}, "--output", report)
+                self.assertNotEqual(result.returncode, 0)
+                self.assertEqual(result.stdout, "")
+                self.assertFalse(report.exists())
+                self.assertIn("unknown state", result.stderr)
+                for value in unexpected.values():
+                    self.assertIn(value, result.stderr)
 
     def test_excluded_copy_alongside_a_required_copy_identifies_both_sources(self):
         self.rules["counts"] = {"page": [1, 5], "desktop": [0, 1]}
@@ -213,8 +256,8 @@ class InventoryCommands(unittest.TestCase):
             {"name": "Paper dial", "layers": ["desktop", "synced"]},
             {"name": "Paper dial", "layer": "desktop", "sources": ["chalk", "ink"]}])
         self.assertEqual(report["unclassified"], [
-            {"name": "wheel-34", "source": "clay", "layer": "synced"},
-            {"name": "wheel-27", "source": "chalk", "layer": "page"}])
+            {"name": "wheel-34", "source": "clay", "layer": "synced", "state": "enabled"},
+            {"name": "wheel-27", "source": "chalk", "layer": "page", "state": "enabled"}])
 
     def test_aliases_must_select_an_unambiguous_name_source_and_layer(self):
         first = self.row | {"aliases": {"ink": ["wheel-34"]}, "layer": "page"}

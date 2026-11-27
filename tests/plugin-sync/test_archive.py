@@ -1,12 +1,16 @@
+import json
 import os
 import sys
 import tempfile
 import unittest
 import zipfile
 from pathlib import Path
+from types import SimpleNamespace
+from unittest.mock import patch
 
 sys.path.insert(0, str(Path(os.environ["PLUGIN_SYNC_TEST_PREFIX"]) / "lib" / "plugin-sync"))
 from archive_compare import compare_archive
+from inventory import compare
 
 
 class ArchiveComparisonTests(unittest.TestCase):
@@ -35,10 +39,63 @@ class ArchiveComparisonTests(unittest.TestCase):
 
     def test_compares_files_under_the_packaged_plugin_root(self):
         files = [(".claude-plugin/plugin.json", b"{}"), ("code/sample", b"demo")]
-        self.make_archive([("bundle/" + name, content) for name, content in files])
+        self.make_archive([("bundle/empty/", b""),
+                           *(("bundle/" + name, content) for name, content in files)])
         for name, content in files:
             self.write_local(name, content)
         self.assertEqual(self.compare(), {})
+
+    def test_zip_directory_declaring_content_fails_the_comparison(self):
+        self.make_archive([("directory/", b"hidden"), ("payload", b"abc")])
+        self.write_local("payload", b"abc")
+        with self.assertRaisesRegex(ValueError, "ZIP directory declares file content"):
+            self.compare()
+
+    def test_store_root_can_be_supplied_through_a_symlink(self):
+        self.make_archive([("payload", b"abc")])
+        self.write_local("payload", b"abc")
+        shortcut = self.root / "shortcut"
+        shortcut.symlink_to(self.store, target_is_directory=True)
+        self.assertEqual(compare_archive(shortcut, "example.zip", self.installed), {})
+
+    def test_inventory_archive_checks_require_distinct_opened_installation_roots(self):
+        self.make_archive([("payload", b"abc")])
+        self.write_local("payload", b"abc")
+        other_installation = self.root / "other-installation"
+        other_installation.mkdir()
+        (other_installation / "payload").write_bytes(b"abc")
+        args = SimpleNamespace(pairwise=False, store=self.store, baseline=self.root / "baseline.md",
+                               table=self.root / "table.json", read=self.root / "read.json",
+                               installations=self.root / "installations.json",
+                               output=self.root / "report.json")
+        args.baseline.write_text("# Policy\n")
+        args.table.write_text(json.dumps({"format": 1, "counts": {"page": [2, 2]}, "rules": [
+            dict(name="Paper dial", want="installed", versions="follow-listing",
+                 archive=self.bundle.name, cite={"line": 1, "text": "# Policy"}),
+        ]}))
+        args.read.write_text(json.dumps({"row_count": 2, "plugins": [
+            dict(name="Paper dial", source=source, layer="page", state="installed", installed=key)
+            for source, key in [("ink", "first"), ("chalk", "second")]
+        ]}))
+        args.installations.write_text(json.dumps({"first": self.installed.name,
+                                                  "second": other_installation.name}))
+        compare(args)
+        report = json.loads(args.output.read_text())
+        self.assertEqual([item["ok"] for item in report["checks"]], [True, True])
+
+        args.output = self.root / "rejected.json"
+        real_open = os.open
+
+        def open_with_alias(path, flags, mode=0o777, *, dir_fd=None):
+            # Model a second pathname opening the same directory, as with a bind mount.
+            if dir_fd is None and Path(path) == other_installation:
+                path = self.installed
+            return real_open(path, flags, mode, dir_fd=dir_fd)
+
+        with patch("os.open", new=open_with_alias):
+            with self.assertRaisesRegex(ValueError, "installed copy reused for distinct rows"):
+                compare(args)
+        self.assertFalse(args.output.exists())
 
     def test_only_extra_bytecode_in_a_cache_directory_is_ignored(self):
         self.make_archive([
