@@ -12,7 +12,7 @@ import stat
 from string import punctuation
 from tempfile import mkstemp
 
-from inventory import (CROSS_LAYER_DUPLICATE_LAYERS, fields, label, read_json, require,
+from inventory import (CROSS_LAYER_DUPLICATE_LAYERS, fields, label, overlap, read_json, require,
                        row_context, row_location, sha256_value, text_list)
 
 
@@ -301,50 +301,96 @@ def copy_evidence_count(rows):
     return copies
 
 
-def validate_report_evidence(report):
-    by_identity = defaultdict(list)
-    counts = []
-    for row in [*report["checks"], *report["state_mismatch"]]:
-        if row.get("check") == "single_entry":
-            counts.append((row, row["count"]))
-        else:
-            by_identity[row["name"], row["layer"], row["source"]].append(row)
-    observed = {}
-    for identity, rows in by_identity.items():
-        with row_context(f"copy evidence for {identity!r}"):
-            observed[identity] = copy_evidence_count(rows)
+def report_counts(missing, single_entries, overflows):
+    """Collect complete rule selectors and their per-layer overflow projections."""
+    counts = {}
+    full = {}
+    for rows, field in ((missing, None), (single_entries, "count"), (overflows, "copies_over_one")):
+        seen = set()
+        for row in rows:
+            key = selector_key(row)
+            require(key not in seen, "duplicate count for the same selector")
+            seen.add(key)
+            count = row[field] if field else 0
+            if field == "copies_over_one":
+                count += 1
+            else:
+                # Only a missing rule and its zero single-entry count can share a selector.
+                require(all(key == old or not overlap(row, previous) for old, previous in full.items()),
+                        "overlapping rule selectors in reported counts")
+                full[key] = row
+            if key in counts:
+                require(counts[key][1] == count, "conflicting counts for the same selector")
+            counts[key] = row, count
+    return counts.values()
 
-    overflows = [row for row in report["extra"] if "copies_over_one" in row]
-    counts.extend((row, row["copies_over_one"] + 1) for row in overflows)
-    counts.extend((row, 0) for row in report["missing"])
-    declared = {}
+
+def validate_named_evidence(groups):
+    checks = groups["checks"]
+    single_entries = [r for r in checks if r["check"] == "single_entry"]
+    overflows = [r for r in groups["extra"] if "copies_over_one" in r]
+    excluded = {(r["layer"], r["source"]) for r in groups["extra"] if "source" in r}
+    source_duplicates = [r for r in groups["duplicate"] if "sources" in r]
+    cross_duplicate = any("layers" in r for r in groups["duplicate"])
+
+    # Cross-layer duplicates may report a raw spelling. The other groups identify rules.
+    known = checks or groups["missing"] or groups["extra"] or groups["state_mismatch"] or source_duplicates
+    require(not (known and groups["unclassified"]), "known rule name also appears as unclassified")
+
+    evidence = defaultdict(list)
+    for row in [*checks, *groups["state_mismatch"]]:
+        if row.get("check") != "single_entry":
+            identity = row["layer"], row["source"]
+            require(identity not in excluded, "excluded copy also has a policy check or state mismatch")
+            evidence[identity].append(row)
+    observed = {}
+    for identity, rows in evidence.items():
+        with row_context(f"layer {identity[0]!r}, source {identity[1]!r}"):
+            observed[identity] = copy_evidence_count(rows)
+    for duplicate in source_duplicates:
+        for source in duplicate["sources"]:
+            observed.setdefault((duplicate["layer"], source), 1)
+
+    counts = report_counts(groups["missing"], single_entries, overflows)
+    # All-source rules cannot declare aliases. If they cover both layers,
+    # a cross-layer finding for this name proves a selected copy in each.
+    unaliased = {row.get("layer") for row, count in counts if "sources" not in row}
+    both_layers = None in unaliased or CROSS_LAYER_DUPLICATE_LAYERS <= unaliased
     for selector, count in counts:
-        scope = selector_key(selector)
-        name, layer, sources = scope
-        with row_context(f"copy count for {name!r}"):
-            require(declared.setdefault(scope, count) == count, "conflicting counts for the same selector")
-            minimum = Counter()
-            selected = []
-            for identity, rows in by_identity.items():
-                other_name, other_layer, source = identity
-                if other_name != name or (layer is not None and layer != other_layer):
-                    continue
-                if not sources or source in sources:
-                    minimum[other_layer] += observed[identity]
-                    selected.extend(rows)
-            for overflow in overflows:
-                other_name, other_layer, other_sources = selector_key(overflow)
-                if other_name != name or (layer is not None and layer != other_layer):
-                    continue
-                if sources and other_sources and sources.isdisjoint(other_sources):
-                    continue
-                # An overflow carries its rule's complete source selector.
-                require(sources == other_sources, "overlapping copy counts have different source selectors")
+        name, layer, sources = selector_key(selector)
+        minimum = Counter()
+        selected = []
+        for (other_layer, source), copies in observed.items():
+            if (layer is None or layer == other_layer) and (not sources or source in sources):
+                minimum[other_layer] += copies
+                selected.extend(evidence.get((other_layer, source), ()))
+        require(not any((layer is None or layer == other_layer) and (not sources or source in sources)
+                        for other_layer, source in excluded),
+                "excluded copy falls within a non-absent rule selector")
+        for overflow in overflows:
+            if overlap(selector, overflow):
+                require(sources == frozenset(overflow.get("sources", ())),
+                        "overlapping copy counts have different source selectors")
+                other_layer = overflow["layer"]
                 minimum[other_layer] = max(minimum[other_layer], overflow["copies_over_one"] + 1)
-            require(count >= sum(minimum.values()), "reported count is lower than the observed copies")
-            established = copy_evidence_count(selected)
-            if any("check" in row for row in selected):
-                require(count == established, "reported count differs from the per-copy checks")
+        if cross_duplicate and both_layers and not sources:
+            for other_layer in CROSS_LAYER_DUPLICATE_LAYERS:
+                if layer is None or layer == other_layer:
+                    minimum[other_layer] = max(minimum[other_layer], 1)
+        require(count >= sum(minimum.values()), "reported count is lower than the observed copies")
+        established = copy_evidence_count(selected)
+        if any("check" in row for row in selected):
+            require(count == established, "reported count differs from the per-copy checks")
+
+
+def validate_report_evidence(report):
+    by_name = defaultdict(lambda: defaultdict(list))
+    for group in RESULT_GROUPS:
+        for row in report[group]:
+            by_name[row["name"]][group].append(row)
+    for name, groups in by_name.items():
+        with row_context(f"report evidence for {name!r}"):
+            validate_named_evidence(groups)
 
 
 def validate_policy_report(report, *, retry):

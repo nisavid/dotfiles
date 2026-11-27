@@ -681,7 +681,26 @@ runpy.run_path(sys.argv[0], run_name='__main__')
         missing = {"name": "Dial", "sources": ["ink", "chalk"]}
         overflow = {"name": "Dial", "layer": "page", "sources": ["chalk", "ink"], "copies_over_one": 1}
         mismatch = dict(identity, expected="disabled", observed="enabled")
+        layer_pair = {"name": "Dial", "layers": ["desktop", "synced"]}
+        source_pair = {"name": "Dial", "layer": "page", "sources": ["ink", "chalk"]}
+        wildcard = {"name": "Dial", "check": "single_entry", "count": 1, "ok": True}
+        other_scope = dict(single, layer="page", sources=["ink"])
         cases = [
+            dict(checks=[single, other_scope]),
+            dict(checks=[dict(single, sources=["ink", "paint"]), dict(single, sources=["paint", "chalk"])]),
+            dict(checks=[single], missing=[{"name": "Dial", "sources": ["ink"]}]),
+            dict(checks=[version], extra=[identity]),
+            dict(checks=[single], extra=[identity]),
+            dict(extra=[overflow, identity]),
+            dict(missing=[missing], extra=[identity]),
+            dict(checks=[version], unclassified=[dict(identity, source="chalk")]),
+            dict(extra=[identity], unclassified=[dict(identity, layer="sheet")]),
+            dict(checks=[wildcard], duplicate=[layer_pair]),
+            dict(missing=[{"name": "Dial"}], duplicate=[layer_pair]),
+            dict(checks=[dict(wildcard, layer="desktop")], missing=[{"name": "Dial", "layer": "synced"}],
+                 duplicate=[layer_pair]),
+            dict(checks=[single], duplicate=[source_pair]),
+            dict(checks=[dict(single, count=0, ok=True, allow_zero=True)], duplicate=[source_pair]),
             dict(missing=[missing], checks=[version]),
             dict(missing=[missing], state_mismatch=[mismatch]),
             dict(missing=[missing], extra=[overflow]),
@@ -716,7 +735,8 @@ runpy.run_path(sys.argv[0], run_name='__main__')
                     self.baseline.write_bytes(b"# Inventory\n")
                     self.evidence.unlink(missing_ok=True)
                     self.checksum.unlink(missing_ok=True)
-                    report = self.report_data | dict(missing=[], extra=[], checks=[], state_mismatch=[]) | overrides
+                    report = self.report_data | dict(missing=[], extra=[], checks=[], state_mismatch=[],
+                                                     duplicate=[], unclassified=[]) | overrides
                     self.report.write_text(json.dumps(report))
                     result = subprocess.run(command, capture_output=True, text=True)
                     self.assertNotEqual(result.returncode, 0)
@@ -765,7 +785,7 @@ runpy.run_path(sys.argv[0], run_name='__main__')
 
     def test_account_map_records_unclassified_rows_with_or_without_an_observed_state(self):
         self.prepare_map()
-        row = {"name": "Paper lantern", "source": "ink", "layer": "page"}
+        row = {"name": "Loose leaf", "source": "ink", "layer": "page"}
         for entry in (row, row | {"state": "queued"}):
             with self.subTest(entry=entry):
                 self.baseline.write_bytes(b"# Inventory\n")
@@ -777,6 +797,33 @@ runpy.run_path(sys.argv[0], run_name='__main__')
                 self.assertEqual(result.returncode, 0, result.stderr)
                 self.assertIn("    " + json.dumps(entry, sort_keys=True) + "\n", self.baseline.read_text())
                 self.assertEqual(json.loads(self.evidence.read_bytes())["report"]["unclassified"], [entry])
+
+    def test_record_distinguishes_duplicate_spellings_and_excluded_copies_from_checked_copies(self):
+        self.prepare_map()
+        rule = {"want": "enabled", "versions": "follow-listing", "single_entry": True,
+                "expected_version": "v1", "cite": {"line": 1, "text": "# Inventory"}}
+        table = self.root / "table.json"
+        table.write_text(json.dumps({"format": 1, "counts": {"desktop": [4, 4], "synced": [2, 2]}, "rules": [
+            dict(rule, name="Dial", sources=["ink"], aliases={"ink": ["Pointer"]}),
+            dict(rule, name="Card", sources=["ink"]),
+            {"name": "Card", "want": "absent", "sources": ["chalk"], "versions": "follow-listing",
+             "cite": rule["cite"]},
+        ]}))
+        row = {"source": "ink", "layer": "desktop", "state": "enabled", "version": "v1"}
+        rows = [dict(row, name="Pointer"), dict(row, name="Pointer", source="wax", layer="synced"),
+                dict(row, name="Card"), dict(row, name="Card", source="chalk"),
+                dict(row, name="Scrap"), dict(row, name="Scrap", layer="synced")]
+        read = self.root / "rows.json"
+        read.write_text(json.dumps({"plugins": rows, "row_count": len(rows)}))
+        self.report.write_bytes(subprocess.check_output([CLI, "diff", "--table", table, "--baseline",
+                                                        self.baseline, "--read", read]))
+        report = json.loads(self.report.read_bytes())
+        self.assertCountEqual([r["name"] for r in report["duplicate"]], ["Dial", "Card", "Scrap"])
+        self.assertEqual(report["extra"], [{"name": "Card", "source": "chalk", "layer": "desktop"}])
+        self.assertCountEqual([r["name"] for r in report["unclassified"]], ["Pointer", "Scrap", "Scrap"])
+        result = subprocess.run(self.mapped_command(), capture_output=True, text=True)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(json.loads(self.evidence.read_bytes())["report"], report)
 
     def test_account_map_records_the_filenames_from_an_archive_diff(self):
         self.prepare_map()
@@ -827,7 +874,7 @@ runpy.run_path(sys.argv[0], run_name='__main__')
 
     def test_account_section_records_distinct_sources_for_a_duplicate(self):
         self.prepare_map()
-        row = {"name": "Paper lantern", "layer": "page", "sources": ["chalk", "ink"]}
+        row = {"name": "Folded card", "layer": "page", "sources": ["chalk", "ink"]}
         for sources in (["ink"], ["ink", "ink"], row["sources"]):
             with self.subTest(sources=sources):
                 self.report_data["duplicate"] = [row | {"sources": sources}]
