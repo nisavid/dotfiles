@@ -448,7 +448,7 @@ bulk_reads_digest=$(
   cd "$source_root"
   chezmoi -S "$source_root" execute-template '{{ include ".chezmoitemplates/bulk-github-reads.tmpl" | sha256sum }}'
 )
-[[ $bulk_reads_digest == 983a627b81577322ee0211daab7d5d8585e862cfa909fec7cc328fc90ca4803f ]] ||
+[[ $bulk_reads_digest == fc08bea867e9bed83aa16a3537e3dd9c4a723d0c74e8a31d189d7da0df5b89b2 ]] ||
   fail "bulk GitHub reads partial differs from the approved rule text"
 bulk_reads=$(<"$bulk_reads_partial")
 assert_partial_carried_once "$bulk_reads" "bulk GitHub reads rule" "$template" "$claude_bulk_reads_template"
