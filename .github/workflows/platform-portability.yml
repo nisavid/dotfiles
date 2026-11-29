@@ -1,6 +1,10 @@
 name: Platform portability
 
-# Check both required gates on pull requests and main. Manual runs exercise portability.
+# A push run attaches only to the commit pushed to main, where Cocogitto checks
+# the whole history. A feature branch gets its first automatic checks from this
+# workflow when a pull request opens. Manual runs exercise portability only.
+# Every portability group runs on macOS and Linux. Separate aggregates keep a
+# passing macOS result from satisfying the Linux check.
 on:
   pull_request:
     types: [opened, synchronize, reopened, edited]
@@ -10,7 +14,8 @@ on:
   workflow_dispatch:
 
 # A shared group has only one pending slot, even when running jobs are protected.
-# Give each main push and each metadata-only PR edit its own slot.
+# Give each main push and metadata-only PR edit its own group so an edit
+# cannot cancel or displace the pull request's matrix.
 concurrency:
   group: ${{ github.workflow }}-${{ github.event_name }}-${{ github.ref }}-${{ (github.event_name == 'push' || (github.event.action == 'edited' && !github.event.changes.base)) && github.run_id || 'shared' }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
