@@ -71,8 +71,9 @@ manual_commit_name="\${{ github.event_name == 'workflow_dispatch' && 'Convention
 grep -Fxq -- "    name: $manual_commit_name" "$workflow" ||
   fail 'manual dispatch must identify the omitted commit check'
 
-# The two required job names belong to the entry workflow alone. The
-# conventional gate has a separate display name on a portability-only dispatch.
+# Branch protection matches the two required checks by job name. Those names
+# belong to the entry workflow alone. The conventional gate has a separate
+# display name on a portability-only dispatch.
 other_workflows=("$repo_root"/.github/workflows/*.(yml|yaml)(N))
 other_workflows=(${other_workflows:#$workflow})
 for gate_name in 'Conventional commits gate' 'Platform portability gate' 'All gates'; do

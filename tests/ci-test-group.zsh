@@ -6,8 +6,10 @@
 # Both CI definitions are pinned. The Buildkite pin omits comments and blank lines.
 # YAML can spell a skip, a condition, a soft fail, a block step, a container
 # override or a different checkout many ways, so a pin is the one check that
-# sees them all. After reviewing a definition change, update the Buildkite pin
-# here or the Actions blob ID in tests/helpers/check-required-ci-workflow.zsh.
+# sees them all. Before updating a pin, review the change and preserve every
+# invariant listed in that pin's comments. The Buildkite pin (expected_pipeline)
+# and the Actions concurrency pin (expected_concurrency) are in this file.
+# The Actions workflow blob ID is in tests/helpers/check-required-ci-workflow.zsh.
 #
 # These checks catch accidental and "temporary" changes, not deliberate evasion
 # of the checks themselves, which review has to catch.
@@ -48,8 +50,8 @@ bash "$script" no-such-group >/dev/null 2>&1 && fail 'an unknown group must fail
 workflow_groups=${(F)${(@)groups/#/          - }}
 pipeline_groups=$workflow_groups
 
-# YAML also ends lines at CR, NEL, LS and PS,
-# so such a character could hide live content inside a comment. The Buildkite
+# The Buildkite pin and concurrency pin ignore comment lines. YAML also ends
+# lines at CR, NEL, LS and PS, so a comment could hide live content. The Buildkite
 # pipeline must be printable ASCII. The workflow may hold other UTF-8, such as
 # the job name's middle dot, but no control characters or line breaks other
 # than LF. Offending lines are printed with cat -v, so the bytes show.
@@ -78,10 +80,11 @@ actual_concurrency=$(awk '
   block && NF && !/^[[:space:]]*#/ { print }
 ' "$portability")
 [[ $actual_concurrency == "$expected_concurrency" ]] ||
-  fail 'the entry workflow must replace whole PR runs and isolate metadata edits and main pushes'
+  fail 'the entry workflow differs from the expected_concurrency pin in tests/ci-test-group.zsh: preserve whole PR run replacement and isolate metadata edits and main pushes'
 
-# GitHub Actions pin. Invariants: each platform matrix lists every group with
-# no exclude, include or condition; the checkout is the pull request's own,
+# Portability invariants to preserve when refreshing the Actions workflow blob:
+# each matrix lists every group with no exclude, include or condition;
+# the checkout is the pull request's own,
 # tested in place; the Run test group step runs bash scripts/ci-test-group with
 # GROUP from matrix.group, under shell: bash with no BASH_ENV or defaults; no
 # step continues on error; each named platform aggregate needs only its own
@@ -100,7 +103,8 @@ for matrix_job in verify verify-linux; do
   [[ $matrix_groups == "$workflow_groups" ]] ||
     fail "$matrix_job must run every group from scripts/ci-test-group --list"
 done
-# Each aggregate check name must belong to exactly one job in this workflow.
+# Branch protection matches checks by name. Each aggregate name must belong
+# to exactly one job in this workflow and to no job in any other workflow.
 for aggregate_name in 'platform portability' 'linux portability'; do
   (( $(grep -cF -- "$aggregate_name" "$portability") == 1 )) ||
     fail "the entry workflow must use '$aggregate_name' exactly once"
