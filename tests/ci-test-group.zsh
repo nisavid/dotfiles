@@ -6,8 +6,8 @@
 # Both CI definitions are pinned. The Buildkite pin omits comments and blank lines.
 # YAML can spell a skip, a condition, a soft fail, a block step, a container
 # override or a different checkout many ways, so a pin is the one check that
-# sees them all. When a CI definition changes on purpose, update its pin here
-# and keep every invariant the pin's comment lists.
+# sees them all. After reviewing a definition change, update the Buildkite pin
+# here or the Actions blob ID in tests/helpers/check-required-ci-workflow.zsh.
 #
 # These checks catch accidental and "temporary" changes, not deliberate evasion
 # of the checks themselves, which review has to catch.
@@ -100,8 +100,11 @@ for matrix_job in verify verify-linux; do
   [[ $matrix_groups == "$workflow_groups" ]] ||
     fail "$matrix_job must run every group from scripts/ci-test-group --list"
 done
-# Branch protection matches the check by job name, so no job in another
-# workflow may carry it.
+# Each aggregate check name must belong to exactly one job in this workflow.
+for aggregate_name in 'platform portability' 'linux portability'; do
+  (( $(grep -cF -- "$aggregate_name" "$portability") == 1 )) ||
+    fail "the entry workflow must use '$aggregate_name' exactly once"
+done
 workflows=("$repo_root"/.github/workflows/*.(yml|yaml)(N))
 others=(${workflows:#$portability})
 if (( ${#others} )); then

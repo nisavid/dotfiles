@@ -79,6 +79,8 @@ for gate_name in 'Conventional commits gate' 'Platform portability gate' 'All ga
   display_name=$gate_name
   if [[ $gate_name == 'Conventional commits gate' ]]; then
     display_name="\${{ github.event_name == 'workflow_dispatch' && 'Portability-only dispatch' || 'Conventional commits gate' }}"
+    (( $(grep -cF -- "$gate_name" "$workflow") == 1 )) ||
+      fail "the entry workflow must use '$gate_name' exactly once"
   fi
   (( $(grep -cFx -- "    name: $display_name" "$workflow" || true) == 1 )) ||
     fail "the entry workflow must name one '$gate_name' job"
