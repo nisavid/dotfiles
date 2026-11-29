@@ -44,6 +44,10 @@ for group in "${groups[@]}"; do
     fail "group $group has no function"
 done
 bash "$script" no-such-group >/dev/null 2>&1 && fail 'an unknown group must fail'
+discover_calls=$(bash -ec 'source "$1"; python3() { printf "%s\n" "$*"; }; group_discover' bash "$script")
+grep -Fqx -- '-B tests/plugin-sync/run.py' <<<"$discover_calls" ||
+  fail 'the discovery group must run plugin-sync tests against the installed command'
+
 # Matrix lines for the pins: one list item per group, in order.
 workflow_groups=${(F)${(@)groups/#/          - }}
 pipeline_groups=$workflow_groups

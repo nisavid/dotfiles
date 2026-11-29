@@ -1,0 +1,133 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "Plugin inventory rule table (version 1)",
+  "type": "object",
+  "required": ["format", "counts", "rules"],
+  "additionalProperties": false,
+  "properties": {
+    "format": {"const": 1},
+    "counts": {
+      "type": "object",
+      "minProperties": 1,
+      "propertyNames": {"$ref": "#/$defs/label"},
+      "additionalProperties": {
+        "type": "array",
+        "minItems": 2,
+        "maxItems": 2,
+        "items": {"type": "integer", "minimum": 0}
+      }
+    },
+    "rules": {
+      "type": "array",
+      "items": {"$ref": "#/$defs/rule"}
+    }
+  },
+  "if": {"properties": {"rules": {"maxItems": 0}}},
+  "then": {"properties": {"counts": {
+    "required": ["baseline", "read"],
+    "maxProperties": 2
+  }}},
+  "$defs": {
+    "label": {
+      "type": "string",
+      "minLength": 1,
+      "description": "A nonempty name or label with no leading or trailing whitespace.",
+      "not": {
+        "pattern": "^[\u0009-\u000d\u001c-\u0020\u0085\u00a0\u1680\u2000-\u200a\u2028\u2029\u202f\u205f\u3000]|[\u0009-\u000d\u001c-\u0020\u0085\u00a0\u1680\u2000-\u200a\u2028\u2029\u202f\u205f\u3000]$"
+      }
+    },
+    "labels": {
+      "type": "array",
+      "minItems": 1,
+      "uniqueItems": true,
+      "items": {"$ref": "#/$defs/label"}
+    },
+    "citation": {
+      "type": "object",
+      "required": ["line", "text"],
+      "additionalProperties": false,
+      "properties": {
+        "line": {"type": "integer", "minimum": 1},
+        "text": {
+          "type": "string",
+          "description": "The complete text of a nonblank Markdown line without its line ending.",
+          "pattern": "[^\u0009-\u000d\u001c-\u0020\u0085\u00a0\u1680\u2000-\u200a\u2028\u2029\u202f\u205f\u3000]",
+          "not": {"pattern": "[\\r\\n]"}
+        }
+      }
+    },
+    "rule": {
+      "type": "object",
+      "required": ["name", "want", "versions", "cite"],
+      "additionalProperties": false,
+      "properties": {
+        "name": {"$ref": "#/$defs/label"},
+        "sources": {"$ref": "#/$defs/labels"},
+        "aliases": {
+          "type": "object",
+          "minProperties": 1,
+          "propertyNames": {"$ref": "#/$defs/label"},
+          "additionalProperties": {"$ref": "#/$defs/labels"}
+        },
+        "layer": {"$ref": "#/$defs/label"},
+        "want": {"enum": ["enabled", "disabled", "installed", "absent", "optional"]},
+        "versions": {"const": "follow-listing"},
+        "expected_version": {"$ref": "#/$defs/label"},
+        "expected_sha256": {
+          "type": "string",
+          "minLength": 64,
+          "maxLength": 64,
+          "pattern": "^[0-9a-f]{64}$",
+          "not": {"const": "0000000000000000000000000000000000000000000000000000000000000000"}
+        },
+        "cite": {"$ref": "#/$defs/citation"},
+        "allowed_states": {
+          "$ref": "#/$defs/labels",
+          "items": {"not": {"enum": ["enabled", "disabled", "installed"]}}
+        },
+        "skills": {
+          "type": "object",
+          "minProperties": 1,
+          "propertyNames": {"$ref": "#/$defs/label"},
+          "additionalProperties": {"type": "boolean"}
+        },
+        "single_entry": {"type": "boolean"},
+        "forbidden_versions": {"$ref": "#/$defs/labels"},
+        "archive": {
+          "$ref": "#/$defs/label",
+          "description": "A relative POSIX path with no drive, backslash, NUL, empty, dot or parent component.",
+          "$comment": "A drive prefix starts with one code point, including a surrogate pair in UTF-16 regex engines.",
+          "not": {"pattern": "^(?:[\\uD800-\\uDBFF][\\uDC00-\\uDFFF]|[\\s\\S]):|\\\\|\u0000|(^|/)(\\.{1,2})?(/|$)"}
+        }
+      },
+      "dependentRequired": {"aliases": ["sources"]},
+      "if": {"properties": {"want": {"const": "absent"}}},
+      "then": {
+        "properties": {
+          "archive": false,
+          "skills": false,
+          "single_entry": false,
+          "expected_version": false,
+          "expected_sha256": false,
+          "forbidden_versions": false
+        }
+      },
+      "examples": [
+        {
+          "name": "Paper dial",
+          "want": "optional",
+          "versions": "follow-listing",
+          "cite": {"line": 1, "text": "The paper dial may appear while awaiting a link."},
+          "allowed_states": ["awaiting-link"]
+        },
+        {
+          "name": "Gauging card",
+          "want": "absent",
+          "versions": "follow-listing",
+          "cite": {"line": 2, "text": "Flag every gauging card, including one awaiting a link."},
+          "allowed_states": ["awaiting-link"]
+        }
+      ]
+    }
+  }
+}

@@ -668,6 +668,9 @@ touch \
   "$fixture_source/dot_config/claude-display2-sway/config" \
   "$fixture_source/private_dot_local/bin/executable_claude-display2-link" \
   "$fixture_source/run_onchange_after_enable-claude-display2-sway.sh.tmpl"
+mkdir -p "$fixture_source/private_dot_local/lib"
+cp "$repo_root/home/private_dot_local/bin/executable_plugin-sync" "$fixture_source/private_dot_local/bin/"
+cp -R "$repo_root/home/private_dot_local/lib/plugin-sync" "$fixture_source/private_dot_local/lib/"
 touch "$fixture_config"
 
 managed=$(
@@ -727,6 +730,12 @@ darwin_managed=$(
   HOME=$fixture_home chezmoi -S "$fixture_source" -D "$fixture_home" \
     --config "$fixture_config" managed
 )
+for plugin_target in .local/bin/plugin-sync .local/lib/plugin-sync/{archive_compare,inventory,output,probe,record}.py; do
+  for listing in "$managed" "$darwin_managed"; do
+    grep -Fqx -- "$plugin_target" <<<"$listing" ||
+      fail "plugin-sync target missing from a portable install: $plugin_target"
+  done
+done
 ! print -r -- "$darwin_managed" | grep -Fqx -- ".config/$open_terminal_dropin" ||
   fail 'Darwin manages the open-terminal service drop-in'
 for target in $display2_targets $drkonqi_targets; do

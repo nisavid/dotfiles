@@ -19,7 +19,7 @@ Usage: ci-test-group GROUP
 Groups:
   shell-bindings    CI group check, shell syntax, zsh bindings, privacy scan, skills
   proton-pass       Proton Pass startup and session behavior tests
-  discover          agent-equipment unittest discovery suite
+  discover          agent-equipment and installed plugin-sync test suites
   python-checks     pyrefly, agent-equipment and remaining unittests, JSON Schema
   age-admission     age admission, recovery, procedure and envelope unittests
   age-provisioning  age admission provisioning unittests
@@ -139,6 +139,7 @@ group_proton_pass() {
 
 group_discover() {
   python3 -m unittest discover -s tests/agent_equipment -t . -p 'test_*.py'
+  python3 -B tests/plugin-sync/run.py
 }
 
 group_python_checks() {
@@ -179,7 +180,11 @@ group_python_checks() {
     docs/agent-equipment/captured-state-v1.schema.json \
     docs/agent-equipment/execution-authority-v1.schema.json \
     docs/agent-equipment/plan-action-set-v1.schema.json \
+    docs/agent-equipment/plugin-sync/rule-table.schema.json \
     docs/agent-equipment/provingkit-export.schema.json
+  uvx --from check-jsonschema==0.35.0 check-jsonschema \
+    --schemafile docs/agent-equipment/plugin-sync/rule-table.schema.json \
+    docs/agent-equipment/plugin-sync/example-table.json
   uvx --from check-jsonschema==0.35.0 check-jsonschema \
     --base-uri "file://$PWD/docs/agent-equipment/adapter-contract-v1.schema.json" \
     --schemafile docs/agent-equipment/adapter-contract-v1.schema.json \
