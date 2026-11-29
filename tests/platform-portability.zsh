@@ -66,6 +66,11 @@ workflow_step_run() {
 
 zsh -f "$repo_root/tests/helpers/check-required-ci-workflow.zsh" "$workflow"
 
+# Dispatch skips both checkout and Cocogitto. Its no-op needs a truthful check name.
+manual_commit_name="\${{ github.event_name == 'workflow_dispatch' && 'Conventional commit check omitted' || 'check conventional commit compliance' }}"
+grep -Fxq -- "    name: $manual_commit_name" "$workflow" ||
+  fail 'manual dispatch must identify the omitted commit check'
+
 # The two required job names belong to the entry workflow alone. The
 # conventional gate has a separate display name on a portability-only dispatch.
 other_workflows=("$repo_root"/.github/workflows/*.(yml|yaml)(N))

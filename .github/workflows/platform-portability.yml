@@ -309,7 +309,7 @@ jobs:
     permissions:
       contents: read
     runs-on: ubuntu-latest
-    name: check conventional commit compliance
+    name: ${{ github.event_name == 'workflow_dispatch' && 'Conventional commit check omitted' || 'check conventional commit compliance' }}
     steps:
       - name: Portability-only dispatch
         if: github.event_name == 'workflow_dispatch'
