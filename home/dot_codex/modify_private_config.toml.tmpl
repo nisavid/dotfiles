@@ -11,6 +11,7 @@
 #   - top-level project_doc_max_bytes             (instruction-size budget)
 #   - [tui] theme, [desktop] git-branch-prefix   (portable prefs)
 #   - [desktop.open-in-target-preferences] global (parametrized editor target)
+#   - [features] daemon_auto_start = false        (no auto-started app-server daemon)
 #   - process-scoped Firecrawl and GitHub MCP launchers
 #   - Context7's remote server, its key printed as a header by a helper that
 #     runs under secret-exec (dotfiles#522)
@@ -94,6 +95,9 @@ ensure_table(doc, "tui")["theme"] = "catppuccin-mocha"
 desk = ensure_table(doc, "desktop")
 desk["git-branch-prefix"] = os.environ["GIT_BRANCH_PREFIX"]
 ensure_table(desk, "open-in-target-preferences")["global"] = editor
+# A managed app-server daemon keeps the sign-in it started with, and nothing
+# here uses it; Codex can still start one on demand.
+ensure_table(doc, "features")["daemon_auto_start"] = False
 
 def rebuilt_table(parent, key):
     # Rebuild parent[key] as one plain table from its values and remove the old
