@@ -97,17 +97,14 @@ def read_private_record_file(path, size=-1):
         os.close(fd)
 
 
-def publish(path, data, replace_mode=None):
+def publish(path, data):
     # Each published name always refers to a complete file, even during a retry.
-    with staged_record_file(path, data, replace_mode) as temporary:
-        if replace_mode is None:
-            try:
-                os.link(temporary, path)
-            except FileExistsError:
-                if read_private_record_file(path, len(data) + 1) != data:
-                    raise ValueError("record output already exists with different contents") from None
-        else:
-            temporary.replace(path)
+    with staged_record_file(path, data) as temporary:
+        try:
+            os.link(temporary, path)
+        except FileExistsError:
+            if read_private_record_file(path, len(data) + 1) != data:
+                raise ValueError("record output already exists with different contents") from None
 
 
 def append_section(before, section, recorded_digest=None):
@@ -537,7 +534,11 @@ def record_locked(args):
         if args.output is not None:
             sync_directory(args.output.parent)
     if before == current:
-        publish(args.baseline, after, stat.S_IMODE(args.baseline.stat().st_mode))
+        mode = stat.S_IMODE(args.baseline.stat().st_mode)
+        with staged_record_file(args.baseline, after, mode) as temporary:
+            if args.baseline.read_bytes() != current:
+                raise ValueError("baseline changed before the append")
+            temporary.replace(args.baseline)
     sync_directory(args.baseline.parent)
     return result
 

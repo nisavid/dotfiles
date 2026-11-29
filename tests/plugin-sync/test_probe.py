@@ -34,13 +34,13 @@ class ProbeTests(unittest.TestCase):
         self.page = self.root / "page.json"
         self.raw = self.root / "cli.json"
 
-    def probe(self, page, cli, *options):
+    def probe(self, page, cli, *options, interpreter_args=()):
         self.page.write_text(json.dumps(page))
         fixture = cli if isinstance(cli, bytes) else json.dumps(cli, indent=2).encode() + b"\n"
         (self.root / "fixture.json").write_bytes(fixture)
         cmd = Path(os.environ["PLUGIN_SYNC_TEST_PREFIX"]) / "bin" / "plugin-sync"
         result = subprocess.run(
-            [sys.executable, cmd, "probe", "--page", self.page, "--save-cli", self.raw, *options],
+            [sys.executable, *interpreter_args, cmd, "probe", "--page", self.page, "--save-cli", self.raw, *options],
             env={**os.environ, "PATH": str(self.root)},
             cwd=self.root, capture_output=True, text=True,
         )
@@ -65,6 +65,33 @@ class ProbeTests(unittest.TestCase):
         self.assertEqual(json.loads(output.read_bytes())["status"], "match")
         self.assertEqual(output.stat().st_mode & 0o777, 0o600)
         self.assertEqual(self.raw.read_bytes(), fixture)
+
+    def test_capture_compares_cli_bytes_if_saved_path_is_replaced(self):
+        page = {"row_count": 1, "plugins": [page_row("reed")]}
+        replacement = self.root / "replacement.json"
+        replacement.write_bytes(b"[]")
+        replace_capture = """
+import os
+from pathlib import Path
+import runpy
+import sys
+
+capture, replacement = map(Path, sys.argv[1:3])
+link = os.link
+def publish_then_replace(source, destination):
+    link(source, destination)
+    if destination == capture:
+        replacement.replace(capture)
+
+os.link = publish_then_replace
+sys.argv = sys.argv[3:]
+runpy.run_path(sys.argv[0], run_name="__main__")
+"""
+        result, _ = self.probe(page, [cli_row("reed")], interpreter_args=(
+            "-I", "-B", "-c", replace_capture, self.raw, replacement))
+        self.assertEqual(self.raw.read_bytes(), b"[]")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(json.loads(result.stdout)["status"], "match")
 
     def test_replays_two_saved_listings_without_starting_the_cli(self):
         cmd = Path(os.environ["PLUGIN_SYNC_TEST_PREFIX"]) / "bin" / "plugin-sync"

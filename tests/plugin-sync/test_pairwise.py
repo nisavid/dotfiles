@@ -93,13 +93,19 @@ class PairwiseDiff(unittest.TestCase):
                 ({"baseline": [0, 0], "read": [1, 2]}, []),
                 ({"baseline": [0, 0]}, []),
                 ({"baseline": [0, 0], "read": [0, 0]}, [{}]),
-                ({"baseline": [0, 0], "read": [True, 2]}, [])):
+                ({"baseline": [0, 0], "read": [False, 2]}, [])):
             with self.subTest(counts=counts, rules=rules):
                 self.table.write_text(json.dumps({"format": 1, "counts": counts, "rules": rules}))
                 result = self.run_diff()
                 self.assertNotEqual(result.returncode, 0)
                 self.assertEqual(result.stdout, "")
                 self.assertFalse(self.output.exists())
+        self.table.write_text(json.dumps({"format": 1, "counts": {"baseline": [0, 0], "read": [0, 2]},
+                                          "rules": []}))
+        result = self.run_diff()
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(json.loads(self.output.read_bytes())["row_counts"], {"baseline": 0, "read": 0})
+        self.output.unlink()
         self.table.write_text(json.dumps(self.descriptor))
         result = subprocess.run([COMMAND, "diff", "--baseline", self.baseline, "--read", self.read,
                                  "--table", self.table, "--output", self.output], capture_output=True)

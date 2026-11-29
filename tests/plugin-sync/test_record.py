@@ -359,9 +359,43 @@ runpy.run_path(sys.argv[0], run_name='__main__')
         self.assertFalse(self.checksum.exists())
         self.assertEqual(self.baseline.read_bytes(), b"# Edited inventory\n")
 
+    def test_outside_edit_during_record_is_preserved(self):
+        edit_after_checksum = """
+import os
+from pathlib import Path
+import runpy
+import sys
+
+baseline, checksum = map(Path, sys.argv[1:3])
+link = os.link
+def publish_then_edit(source, destination):
+    link(source, destination)
+    if destination == checksum:
+        baseline.write_text("# Outside edit")
+
+os.link = publish_then_edit
+sys.argv = sys.argv[3:]
+runpy.run_path(sys.argv[0], run_name="__main__")
+"""
+        result = subprocess.run([sys.executable, "-I", "-B", "-c", edit_after_checksum,
+                                 self.baseline, self.checksum, *self.command()],
+                                capture_output=True, text=True, timeout=10)
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("baseline changed before the append", result.stderr)
+        self.assertEqual(result.stdout, "")
+        self.assertEqual(self.baseline.read_bytes(), b"# Outside edit")
+
     def test_concurrent_retries_append_once(self):
-        callers = [subprocess.Popen(self.command(), stdout=subprocess.PIPE, stderr=subprocess.PIPE)
-                   for _ in range(3)]
+        def stop_and_drain(caller):
+            if caller.poll() is None:
+                caller.kill()
+            caller.communicate()
+
+        callers = []
+        for _ in range(3):
+            caller = subprocess.Popen(self.command(), stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+            self.addCleanup(stop_and_drain, caller)
+            callers.append(caller)
         results = [caller.communicate(timeout=10) for caller in callers]
         self.assertEqual([caller.returncode for caller in callers], [0, 0, 0], results)
         self.assertEqual(len({out for out, err in results}), 1)
@@ -385,12 +419,15 @@ runpy.run_path(sys.argv[0], run_name='__main__')
         self.assertEqual(self.baseline.read_bytes().count(b"## Sample"), 1)
 
     def test_ambiguous_report_is_rejected_before_writing(self):
-        self.report.write_text('{"missing": ["one"], "missing": [], "baseline_sha256": "' +
-                               self.report_data["baseline_sha256"] + '"}')
+        report = json.dumps(self.report_data)
+        self.report.write_text(report[:-1] + ', "missing": []}')
         result = self.invoke()
         self.assertNotEqual(result.returncode, 0)
+        self.assertIn("duplicate JSON key: missing", result.stderr)
+        self.assertEqual(result.stdout, "")
         self.assertEqual(self.baseline.read_bytes(), b"# Inventory\n")
         self.assertFalse(self.evidence.exists())
+        self.assertFalse(self.checksum.exists())
 
     def test_retry_after_a_later_append_preserves_both_records(self):
         first = self.invoke()
@@ -1012,6 +1049,8 @@ runpy.run_path(sys.argv[0], run_name='__main__')
                 self.report.write_text(json.dumps(self.report_data))
                 result = subprocess.run(command, capture_output=True, text=True)
                 self.assertNotEqual(result.returncode, 0)
+                if failure == "duplicate key":
+                    self.assertIn("duplicate JSON key: slot-7", result.stderr)
                 self.assertEqual(result.stdout, "")
                 self.assertFalse(self.evidence.exists())
                 self.assertEqual(self.baseline.read_bytes(), b"# Inventory\n")

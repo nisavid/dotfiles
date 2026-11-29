@@ -4,7 +4,7 @@ from collections import Counter, defaultdict
 from pathlib import Path
 import subprocess
 
-from inventory import (declared_layers, label, observation_location, read_json, row_context,
+from inventory import (declared_layers, label, observation_location, parse_json, read_json, row_context,
                        row_location, validate_observation)
 from output import save_new, write_report
 
@@ -190,5 +190,5 @@ def run(args):
     except subprocess.SubprocessError as error:
         raise ValueError("CLI listing failed") from error
     save_new(args.save_cli, result.stdout)
-    cli = cli_entries(read_json(args.save_cli))
+    cli = cli_entries(parse_json(result.stdout))
     write_report(args.output, compare(page, cli))
