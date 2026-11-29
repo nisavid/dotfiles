@@ -9,20 +9,21 @@ on:
       - main
   workflow_dispatch:
 
+# A shared group has only one pending slot, even when running jobs are protected.
+# Give each main push and each metadata-only PR edit its own slot.
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event_name }}-${{ github.ref }}-${{ (github.event_name == 'push' || (github.event.action == 'edited' && !github.event.changes.base)) && github.run_id || 'shared' }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
 permissions: {}
 
 jobs:
-  # Give each matrix cell and aggregate its own cancellation group. A metadata
-  # edit gets a fresh group so it cannot evict the run testing the same code.
   verify:
     permissions:
       contents: read
     env: &portability-env
       AGE_VERSION: "1.3.1"
       CHEZMOI_VERSION: "2.71.0"
-    concurrency:
-      group: portability-verify-${{ matrix.group }}-${{ github.event.action == 'edited' && !github.event.changes.base && github.run_id || github.ref }}
-      cancel-in-progress: true
     name: macos-15 · ${{ matrix.group }}
     runs-on: macos-15
     timeout-minutes: 45
@@ -128,9 +129,6 @@ jobs:
     permissions:
       contents: read
     env: *portability-env
-    concurrency:
-      group: portability-verify-linux-${{ matrix.group }}-${{ github.event.action == 'edited' && !github.event.changes.base && github.run_id || github.ref }}
-      cancel-in-progress: true
     name: ubuntu-24.04 · ${{ matrix.group }}
     runs-on: ubuntu-24.04
     timeout-minutes: 45
@@ -252,9 +250,6 @@ jobs:
     permissions:
       contents: read
     env: *portability-env
-    concurrency:
-      group: portability-linux-aggregate-${{ github.event.action == 'edited' && !github.event.changes.base && github.run_id || github.ref }}
-      cancel-in-progress: true
     name: linux portability
     if: always()
     needs:
@@ -272,9 +267,6 @@ jobs:
     permissions:
       contents: read
     env: *portability-env
-    concurrency:
-      group: portability-aggregate-${{ github.event.action == 'edited' && !github.event.changes.base && github.run_id || github.ref }}
-      cancel-in-progress: true
     name: platform portability
     if: always()
     needs:
@@ -289,9 +281,6 @@ jobs:
 
   portability:
     env: *portability-env
-    concurrency:
-      group: portability-portability-${{ github.event.action == 'edited' && !github.event.changes.base && github.run_id || github.ref }}
-      cancel-in-progress: true
     name: Platform portability gate
     needs: [verify, verify-linux, aggregate, linux-aggregate]
     if: ${{ always() }}

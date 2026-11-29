@@ -64,6 +64,22 @@ hidden=$(LC_ALL=C grep -anE $'[\x01-\x09\x0b-\x1f\x7f]|\xc2\x85|\xe2\x80[\xa8\xa
 [[ -z $hidden ]] ||
   fail "${portability#$repo_root/} must not hold control characters or line breaks other than LF:"$'\n'"$hidden"
 
+# Pin workflow-level admission separately so a blob refresh cannot hide a
+# change to which events share the running and pending slots.
+expected_concurrency=$(cat <<'PIN'
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event_name }}-${{ github.ref }}-${{ (github.event_name == 'push' || (github.event.action == 'edited' && !github.event.changes.base)) && github.run_id || 'shared' }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+PIN
+)
+actual_concurrency=$(awk '
+  /^concurrency:$/ { block = 1 }
+  block && !/^concurrency:$/ && /^[^[:space:]]/ { exit }
+  block && NF && !/^[[:space:]]*#/ { print }
+' "$portability")
+[[ $actual_concurrency == "$expected_concurrency" ]] ||
+  fail 'the entry workflow must replace whole PR runs and isolate metadata edits and main pushes'
+
 # GitHub Actions pin. Invariants: each platform matrix lists every group with
 # no exclude, include or condition; the checkout is the pull request's own,
 # tested in place; the Run test group step runs bash scripts/ci-test-group with
