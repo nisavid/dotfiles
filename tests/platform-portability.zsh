@@ -83,15 +83,15 @@ for gate_name in 'Conventional commits gate' 'Platform portability gate' 'All ga
   fi
   (( $(grep -cFx -- "    name: $display_name" "$workflow" || true) == 1 )) ||
     fail "the entry workflow must name one '$gate_name' job"
-  if grep -Fn -- "$gate_name" "${other_workflows[@]}" /dev/null; then
-    fail "only the entry workflow may use the check name '$gate_name'"
-  fi
 done
 # Reserve each branch-required name even when a second job quotes it or
 # embeds it in a display-name expression.
 for gate_name in 'Conventional commits gate' 'Platform portability gate'; do
   (( $(grep -cF -- "$gate_name" "$workflow") == 1 )) ||
     fail "the entry workflow must use '$gate_name' exactly once"
+  if grep -Fn -- "$gate_name" "${other_workflows[@]}" /dev/null; then
+    fail "only the entry workflow may use the check name '$gate_name'"
+  fi
 done
 if grep -En '^[[:space:]]+gate-passed:' "${other_workflows[@]}" /dev/null; then
   fail 'only the entry workflow may post the gate-passed comment'
