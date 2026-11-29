@@ -56,8 +56,8 @@ class MergeMethodsTests(unittest.TestCase):
     def tree(self, ref):
         return self.git("rev-parse", f"{ref}^{{tree}}")
 
-    def files(self):
-        return set(self.git("ls-tree", "--name-only", "HEAD").splitlines())
+    def files(self, ref="HEAD"):
+        return set(self.git("ls-tree", "--name-only", ref).splitlines())
 
     def repair(self, target, through):
         # Each trial starts from the same target, including no-op trials
@@ -130,6 +130,8 @@ class MergeMethodsTests(unittest.TestCase):
         self.remove_file("retired")
         self.git("checkout", "main")
         self.add_file("latest")
+        self.assertNotIn("retired", self.files("develop"))
+        self.assertIn("hotfix", self.files("main"))
 
         # Freeze the entire history before any trial adds its own commits.
         candidates = self.git("rev-list", "--all").splitlines()
