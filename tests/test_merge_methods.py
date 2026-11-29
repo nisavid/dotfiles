@@ -59,9 +59,9 @@ class MergeMethodsTests(unittest.TestCase):
     def files(self, ref="HEAD"):
         return set(self.git("ls-tree", "--name-only", ref).splitlines())
 
-    def repair(self, target, through):
-        # Each trial starts from the same target, including no-op trials
-        # through commits the target already contains.
+    def repair(self, target, through, allow_no_op=False):
+        # Each trial starts from the same target. Only the exhaustive trial
+        # allows a no-op through a commit the target already contains.
         self.git("checkout", "-B", "trial", target)
         self.git("checkout", "-B", "repair", "trial")
         self.git("merge", "-s", "ours", "-m", "Record source ancestry", through)
@@ -72,6 +72,8 @@ class MergeMethodsTests(unittest.TestCase):
         self.assertEqual(self.tree("trial"), self.tree(target))
         target_tip = self.git("rev-parse", target)
         repair_tip = self.git("rev-parse", "repair")
+        if not allow_no_op:
+            self.assertNotEqual(repair_tip, target_tip)
         if repair_tip != target_tip:
             self.assertEqual(self.git("show", "-s", "--format=%P", "repair"), f"{target_tip} {through}")
             self.assertEqual(self.git("show", "-s", "--format=%P", "trial"), f"{target_tip} {repair_tip}")
@@ -139,7 +141,7 @@ class MergeMethodsTests(unittest.TestCase):
         self.assertIn(self.git("rev-parse", "main"), candidates)
         for commit in candidates:
             with self.subTest(through=commit):
-                self.repair("develop", commit)
+                self.repair("develop", commit, allow_no_op=True)
                 self.hop("main")
                 self.git("merge-base", "--is-ancestor", hotfix, "HEAD")
                 files = self.files()
@@ -148,7 +150,7 @@ class MergeMethodsTests(unittest.TestCase):
     def test_plain_hop_restores_a_file_from_a_squashed_local_pull_request(self):
         self.git("branch", "source")
         self.git("checkout", "-b", "feature")
-        self.add_file("feature-file")
+        feature = self.add_file("feature-file")
         self.git("checkout", "main")
         self.squash("feature")
         self.git("checkout", "source")
@@ -156,6 +158,7 @@ class MergeMethodsTests(unittest.TestCase):
         self.git("checkout", "main")
         self.remove_file("feature-file")
         self.assertNotIn("feature-file", self.files())
+        self.git("merge-base", "--is-ancestor", feature, "source")
         self.hop("source")
         self.assertEqual(self.git("ls-tree", "HEAD", "feature-file"), self.git("ls-tree", "feature", "feature-file"))
 
