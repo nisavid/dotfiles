@@ -41,8 +41,8 @@ The shipped file's SHA-256 is
 `19ead8482bf5603931d97c1058db6f928dbc314fdade31560d908636e08a1d86`. It differs
 from the reviewed design candidate
 (`52a2f8254d81db8214d55664f88063bc91d683ef5f64f688d816347195f36570`) only in
-its first comment line; the parsed plugins table is unchanged, and a test pins
-that table.
+its first comment line. A test pins that the parsed plugins table is unchanged
+and pins the reworded first line; it does not check other comment lines.
 
 The main config template (`modify_private_config.toml.tmpl`) gains no profile
 selector and no plugin entries. The profile is a sibling file.
@@ -194,10 +194,11 @@ The receipt must also show both of these:
   blocking defect, and the profile goes back for review again.
 - **How `-c plugins=<table>` merges.** Show the effective state of at least two
   plugins that the profile does not list but the main config sets explicitly to
-  `enabled = false` (any plugin outside the bridge set). Both must still be off
-  under the overlay. If Codex replaces the whole `plugins` table instead of
-  merging it, the run fails, and the profile or the converter changes before
-  any review is released.
+  `enabled = false` (any plugin outside the bridge set). If either plugin is
+  not off under the overlay, or fewer than two such plugins exist so the
+  receipt cannot show two, the run fails and the profile or converter changes
+  before any review is released. One example cause is Codex replacing the
+  whole `plugins` table instead of merging it.
 
 ## Known limits
 
