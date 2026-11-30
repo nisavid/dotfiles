@@ -442,6 +442,61 @@ class ConverterTests(unittest.TestCase):
                 ok = self.run_converter("--profile", NAME, *self.preflight(version=version))
                 self.assertEqual(ok.returncode, 0, ok.stderr)
 
+    # Codex 0.172.0 builds one session layer by inserting each override in
+    # turn, so a later whole-table plugins value would replace the profile's
+    # table. This is a source-reading conclusion, not an executed result.
+    REFUSED_CALLER_OVERRIDES = {
+        'plugins={"x@m" = {enabled = true}}': "a caller override sets 'plugins'",
+        "plugins.x.enabled=true": "a caller override sets 'plugins.x.enabled'",
+        ' "plugins" . "x@m" . enabled = true': "which the profile owns",
+        "plugins . x=1": "which the profile owns",
+        "'plugins'.x=1": "which the profile owns",
+        'profile="other"': "a caller override sets 'profile'",
+        "profiles.other.model=\"x\"": "a caller override sets 'profiles.other.model'",
+        "no-equals-sign": "is not one KEY=VALUE",
+        "=1": "is not one KEY=VALUE",
+        "x=1\nplugins={}": "is not one KEY=VALUE",
+        'a"b=1': "is not a TOML dotted key",
+    }
+    REFUSED_SESSION_CONFIGS = {
+        '{"plugins": {"x@m": {"enabled": true}}}': "sets 'plugins', which the profile owns",
+        '{"plugins.x.enabled": true}': "sets 'plugins.x.enabled', which the profile owns",
+        '{" plugins .x": true}': "which the profile owns",
+        '{"\\"plugins\\".x": true}': "which the profile owns",
+        '{"profiles.other.model": "x"}': "which the profile owns",
+    }
+
+    def test_preflight_refuses_competing_plugins_overrides(self) -> None:
+        self.install_profile()
+        self.write_main()
+        self.make_packages()
+        for override, message in self.REFUSED_CALLER_OVERRIDES.items():
+            with self.subTest(caller_override=override):
+                result = self.run_converter("--profile", NAME, *self.preflight(), "--caller-override", "model=\"x\"",
+                                            "--caller-override", override)
+                self.assert_fails(result, message)
+        for session, message in self.REFUSED_SESSION_CONFIGS.items():
+            with self.subTest(session_config=session):
+                self.assert_fails(self.run_converter("--profile", NAME, *self.preflight(session=session)), message)
+
+    def test_preflight_accepts_unrelated_overrides_and_emits_one_table(self) -> None:
+        self.install_profile()
+        self.write_main()
+        self.make_packages()
+        plain = self.run_converter("--profile", NAME)
+        overrides = ('model="x"', "model_reasoning_effort=high", "pluginsx.enabled=true", "tui.theme='dark'")
+        result = self.run_converter("--profile", NAME, "--format", "evidence-json", *self.preflight(),
+                                    *[part for override in overrides for part in ("--caller-override", override)])
+        self.assertEqual(result.returncode, 0, result.stderr)
+        evidence = json.loads(result.stdout)
+        self.assertEqual(evidence["argv"], json.loads(plain.stdout))
+        self.assertEqual(evidence["argv"][0], "-c")
+        self.assertEqual(sum(part == "-c" for part in evidence["argv"]), 1)
+        self.assertEqual(evidence["launch_preflight"]["caller_override_keys"],
+                         ["model", "model_reasoning_effort", "pluginsx.enabled", "tui.theme"])
+        self.assert_fails(self.run_converter("--profile", NAME, "--caller-override", 'model="x"'),
+                          "--caller-override requires the launch preflight options", 2)
+
     def test_preflight_options_go_together(self) -> None:
         self.install_profile()
         options = self.preflight()

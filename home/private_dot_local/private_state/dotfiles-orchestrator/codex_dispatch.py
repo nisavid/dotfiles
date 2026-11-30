@@ -33,6 +33,10 @@ cwd, brief_path, log_path, model, effort = arguments
 brief = open(brief_path, encoding="utf-8").read()
 log = open(log_path, "a", encoding="utf-8", buffering=1)
 thread_config = {"model": model, "model_reasoning_effort": effort}
+# The driver passes no -c overrides of its own and accepts none from its caller.
+# Any it ever sends must also go to the converter as --caller-override, because
+# a later plugins override in the same session layer would replace the profile's.
+caller_overrides = []
 
 overlay = []
 if profile_source is not None:
@@ -45,7 +49,8 @@ if profile_source is not None:
             sys.exit(3)
         converter = subprocess.run(
             ["codex-worker-profile", *profile_source, "--format", "evidence-json", "--verify-cwd", cwd,
-             "--codex-version", version.stdout.strip(), "--session-config", json.dumps(thread_config)],
+             "--codex-version", version.stdout.strip(), "--session-config", json.dumps(thread_config),
+             *[part for override in caller_overrides for part in ("--caller-override", override)]],
             capture_output=True, text=True)
     except OSError as error:
         log.write(f"REFUSED worker profile: {type(error).__name__}: {error}\n")
@@ -64,7 +69,8 @@ if profile_source is not None:
         sys.exit(3)
     log.write(f"PROFILE {json.dumps(evidence)}\n")
 
-proc = subprocess.Popen(["codex", *overlay, "app-server"], stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+proc = subprocess.Popen(["codex", *overlay, *[part for override in caller_overrides for part in ("-c", override)],
+                         "app-server"], stdin=subprocess.PIPE, stdout=subprocess.PIPE,
                         text=True, bufsize=1)
 next_id = 0
 

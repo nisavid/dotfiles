@@ -6,8 +6,9 @@ Usage:
   codex-worker-profile --profile-file FILE --expected-sha256 DIGEST
                        [--format argv-json|evidence-json]
 
-  Launch preflight (all three together, with either input):
+  Launch preflight (the first three together, with either input):
     --verify-cwd DIR --codex-version VERSION --session-config JSON
+    [--caller-override KEY=VALUE]...
 
 The installed profile is $CODEX_HOME/NAME.config.toml (normally
 ~/.codex/NAME.config.toml). A candidate file is read only when its SHA-256
@@ -18,7 +19,11 @@ Codex subcommand. evidence-json also records the file and converter digests.
 
 The launch preflight reads, and never writes, the main Codex config, the
 project config layers above DIR, and the plugin cache. It fails when the
-selection would not hold for a worker started in DIR.
+selection would not hold for a worker started in DIR. A later whole-table
+plugins override in the same session layer would replace this one, so the
+preflight also refuses any launcher override (each `-c` value it will pass,
+given as --caller-override) or session config key (the thread/start config,
+given as --session-config) that names plugins, profile, or profiles.
 
 This command starts nothing, selects no credentials, model, or permissions,
 writes no config, and never falls back to the main config's settings.
@@ -203,7 +208,29 @@ def check_codex_version(raw):
     return ".".join(map(str, release)) + (match.group(4) or "") + (match.group(5) or "")
 
 
-def check_session_config(raw):
+# The converter's one plugins table must be the only plugins setting in the
+# session layer: Codex builds that layer by inserting each override in turn,
+# so a later whole-table plugins value replaces the profile's table.
+OWNED_ROOTS = ("plugins", "profile", "profiles")
+
+
+def key_roots(tomlkit, key):
+    """Return the roots a config key path could name, and whether it is TOML.
+
+    Codex splits an override key on "." as written; a TOML reader would trim
+    whitespace and unquote segments. Both readings are checked.
+    """
+    literal = key.split(".", 1)[0]
+    roots = {literal, literal.strip(), literal.strip().strip("\"'")}
+    try:
+        document = tomlkit.parse(key + " = 0").unwrap()
+    except Exception:  # TOMLKit raises several unrelated types.
+        return roots, False
+    roots.update(document)
+    return roots, len(document) == 1
+
+
+def check_session_config(tomlkit, raw):
     try:
         config = json.loads(raw)
     except ValueError:
@@ -211,10 +238,25 @@ def check_session_config(raw):
     if not isinstance(config, dict):
         raise ProfileError("the session config is not a JSON object")
     for key in config:
-        root = key.split(".", 1)[0]
-        if root in ("plugins", "profile", "profiles"):
+        if key_roots(tomlkit, key)[0] & set(OWNED_ROOTS):
             raise ProfileError(f"the session config sets {key!r}, which the profile owns")
     return sorted(config)
+
+
+def check_caller_overrides(tomlkit, overrides):
+    """Refuse every launcher -c value that is malformed or names an owned root."""
+    keys = []
+    for override in overrides:
+        key, equals, _ = override.partition("=")
+        if not equals or not key.strip() or has_control_character(override):
+            raise ProfileError("a caller override is not one KEY=VALUE without control characters")
+        roots, is_toml_key = key_roots(tomlkit, key)
+        if not is_toml_key:
+            raise ProfileError(f"the caller override key {key.strip()!r} is not a TOML dotted key")
+        if roots & set(OWNED_ROOTS):
+            raise ProfileError(f"a caller override sets {key.strip()!r}, which the profile owns")
+        keys.append(key.strip())
+    return keys
 
 
 def project_layers(cwd, home):
@@ -323,6 +365,8 @@ def parse_arguments(argv):
     parser.add_argument("--verify-cwd", metavar="DIR", help="launch preflight: the worker's directory")
     parser.add_argument("--codex-version", metavar="VERSION", help="launch preflight: `codex --version` output")
     parser.add_argument("--session-config", metavar="JSON", help="launch preflight: the launcher's session config")
+    parser.add_argument("--caller-override", metavar="KEY=VALUE", action="append", default=[],
+                        help="launch preflight: one -c value the launcher will also pass (repeatable)")
     arguments = parser.parse_args(argv)
     if arguments.profile_file is not None and arguments.expected_sha256 is None:
         parser.error("--profile-file requires --expected-sha256")
@@ -331,6 +375,8 @@ def parse_arguments(argv):
     preflight = (arguments.verify_cwd, arguments.codex_version, arguments.session_config)
     if any(value is not None for value in preflight) and None in preflight:
         parser.error("--verify-cwd, --codex-version, and --session-config go together")
+    if arguments.caller_override and arguments.verify_cwd is None:
+        parser.error("--caller-override requires the launch preflight options")
     return arguments
 
 
@@ -363,9 +409,11 @@ def main(argv):
     environment = None
     if arguments.verify_cwd is not None:
         codex_version = check_codex_version(arguments.codex_version)
-        session_keys = check_session_config(arguments.session_config)
+        session_keys = check_session_config(tomlkit, arguments.session_config)
+        override_keys = check_caller_overrides(tomlkit, arguments.caller_override)
         environment = check_environment(tomlkit, plugins, arguments.verify_cwd, name or CANONICAL_PROFILE)
-        environment = {"codex_version": codex_version, "session_config_keys": session_keys, **environment}
+        environment = {"codex_version": codex_version, "session_config_keys": session_keys,
+                       "caller_override_keys": override_keys, **environment}
 
     if arguments.format == "argv-json":
         output = argv_fragment

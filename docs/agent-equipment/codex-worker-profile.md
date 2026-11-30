@@ -89,12 +89,43 @@ budget, writes no config, and never substitutes the main config's settings for
 a missing profile. A caller that does not select the profile does not run the
 converter and passes no overlay.
 
+### One plugins setting per session
+
+With the profile selected, the session carries exactly one `plugins` setting:
+the converter's single whole-table assignment. Reading the Codex 0.172.0
+source shows why. Codex merges that table into the main config key by key, so
+plugins the profile does not list keep their main-config state, including
+explicit `enabled = false`. But it builds the session layer by inserting each
+override in turn, and app-server adds the thread/start request config to the
+same layer. A later whole-table `plugins` value from a second `-c` or from
+`thread/start` `config.plugins` therefore replaces the profile's table; it can
+drop `_default` and the required providers. This is a conclusion from reading
+the source, not an executed result.
+
+So a launcher that selects the profile:
+
+- emits only the converter's one `-c plugins=<table>` pair;
+- passes each of its own `-c` or `--config` values to the converter as
+  `--caller-override KEY=VALUE`, and the config it will send in `thread/start`
+  as `--session-config JSON`;
+- never forwards another whole-table or dotted `plugins` key, and never merges
+  extra plugin overrides into the profile's table.
+
+The converter refuses, and prints no overlay, when any such override or
+request key is `plugins` or begins `plugins.`, or names `profile` or
+`profiles`. It reads each key both as Codex splits it and as a TOML dotted
+key, so whitespace and quoted segments (`"plugins".x`, `plugins . x`) are
+caught. A malformed override is refused too. Unrelated overrides, such as
+`model="x"`, pass unchanged.
+
 ### Launch preflight
 
-A launcher passes these three options together:
+A launcher passes these three options together, plus one `--caller-override`
+for each `-c` value it will send:
 
 ```text
 --verify-cwd DIR --codex-version "$(codex --version)" --session-config JSON
+[--caller-override KEY=VALUE]...
 ```
 
 With them, the converter reads the main config, each project
@@ -102,8 +133,8 @@ With them, the converter reads the main config, each project
 cache; it writes none of them. It fails when:
 
 - the Codex version is older than 0.172.0;
-- the session config the launcher will send sets `plugins`, `profile` or
-  `profiles`;
+- the session config the launcher will send, or one of its own overrides,
+  sets `plugins`, `profile` or `profiles`, or an override is malformed;
 - the main config selects a legacy profile named `caller-owned-worker` or
   defines `[profiles.caller-owned-worker]`;
 - the main config sets a `plugins._default` other than `enabled = true`
@@ -115,7 +146,7 @@ cache; it writes none of them. It fails when:
   package with a `plugin.json` is installed for it in the plugin cache.
 
 The evidence then also records the Codex version, the session config keys, the
-main config's SHA-256, the project layers read, and the installed package
+caller override keys, the main config's SHA-256, the project layers read, and the installed package
 versions.
 
 ## Launchers
@@ -131,7 +162,9 @@ python3 ~/.local/state/dotfiles-orchestrator/codex_dispatch.py \
 
 With it, the driver runs `codex --version`, runs the converter with the launch
 preflight, logs `PROFILE <evidence>`, and starts `codex -c plugins=… app-server`
-as its own dedicated stdio server. Any failure logs a `REFUSED` line and exits 3
+as its own dedicated stdio server. The driver sends no `-c` values of its own,
+accepts none from its caller, and sends the converter its fixed `thread/start`
+config (model and effort). Any failure logs a `REFUSED` line and exits 3
 before Codex starts. Without the option, the driver runs `codex app-server`
 exactly as before. It still checks the model and effort against the live catalog
 in both cases. `codex_send.py` has no profile option: a message it sends runs

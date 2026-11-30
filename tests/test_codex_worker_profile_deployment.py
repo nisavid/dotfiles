@@ -324,6 +324,13 @@ class DeploymentTests(unittest.TestCase):
             env={"PATH": os.environ["PATH"], "HOME": str(self.destination)},
             capture_output=True, text=True, check=True, timeout=30).stdout)
         self.assertEqual(argvs[1], [*expected_overlay, "app-server"])
+        # Exactly one -c pair reaches app-server: the converter's single table.
+        self.assertEqual(argvs[1].count("-c"), 1)
+        self.assertTrue(argvs[1][1].startswith("plugins="))
+        self.assertEqual(argvs[1][1], expected_overlay[1])
+        thread_start = json.loads(self.expected_messages(work)[3])
+        self.assertEqual(json.loads(received[3]), thread_start)
+        self.assertEqual(sorted(thread_start["params"]["config"]), ["model", "model_reasoning_effort"])
         # The flag changes the command line only; the protocol is the same.
         self.assertEqual(received, self.expected_messages(work))
         log = (work / "log.txt").read_text(encoding="utf-8").splitlines()
@@ -387,6 +394,43 @@ class DeploymentTests(unittest.TestCase):
                 log = (work / "log.txt").read_text(encoding="utf-8")
                 self.assertTrue(log.startswith("REFUSED "), log)
                 self.assertIn(message, log)
+
+    def test_competing_plugins_overrides_are_refused_before_codex_starts(self) -> None:
+        # A launcher hands its own -c values to --caller-override and its
+        # thread/start config to --session-config. A refusal comes before any
+        # server starts; the fake Codex records that it was never asked to.
+        self.prepare_codex_home()
+        work, environment = self.launcher_fixture()
+        converter = self.destination / ".local/bin/codex-worker-profile"
+        session = json.dumps({"model": "fixture-model", "model_reasoning_effort": "high"})
+        cases = [
+            (["--caller-override", 'plugins={"x@m" = {enabled = true}}'], session),
+            (["--caller-override", "plugins.x.enabled=true"], session),
+            (["--caller-override", ' "plugins" . x . enabled = true'], session),
+            ([], json.dumps({"plugins": {"x@m": {"enabled": True}}})),
+            ([], json.dumps({"plugins.x.enabled": True})),
+            (["--caller-override", 'profile="other"'], session),
+            (["--caller-override", "profiles.other.model=\"x\""], session),
+        ]
+        for overrides, session_config in cases:
+            with self.subTest(overrides=overrides, session_config=session_config):
+                result = subprocess.run(
+                    [str(converter), "--profile", NAME, "--verify-cwd", str(work), "--codex-version",
+                     "codex-cli 0.172.0", "--session-config", session_config, *overrides],
+                    env=environment, capture_output=True, text=True, timeout=30,
+                )
+                self.assertEqual(result.returncode, 1, result.stderr)
+                self.assertEqual(result.stdout, "")
+                self.assertIn("which the profile owns", result.stderr)
+                self.assertEqual(self.record(), ([], []))
+        accepted = subprocess.run(
+            [str(converter), "--profile", NAME, "--verify-cwd", str(work), "--codex-version", "codex-cli 0.172.0",
+             "--session-config", session, "--caller-override", 'model="x"'],
+            env=environment, capture_output=True, text=True, timeout=30,
+        )
+        self.assertEqual(accepted.returncode, 0, accepted.stderr)
+        self.assertEqual(json.loads(accepted.stdout)[0], "-c")
+        self.assertEqual(self.record(), ([], []))
 
     def test_driver_flag_refuses_without_the_converter(self) -> None:
         self.prepare_codex_home()
