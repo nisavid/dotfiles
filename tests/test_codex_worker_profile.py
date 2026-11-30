@@ -163,6 +163,27 @@ class ConverterTests(unittest.TestCase):
         expected[CURATED_REMOTE] = {"enabled": False}
         self.assertEqual(document["plugins"], expected)
 
+    def test_shipped_profile_differs_from_the_design_candidate_by_one_comment_line(self) -> None:
+        # Pinned from the reviewed design candidate, file SHA-256
+        # 52a2f8254d81db8214d55664f88063bc91d683ef5f64f688d816347195f36570:
+        # the SHA-256 of its parsed plugins table as compact JSON, once in
+        # document order and once with sorted keys. The candidate itself is not
+        # in this repository.
+        candidate_ordered = "eced95339af5ea5e3d22910644186518322e00c182a0af3bb0406acb10d9723e"
+        candidate_sorted = "b2cc2befbec690acf45ae7812c6fd3e0a23d55b60641ba9fb2eff683d02380d2"
+        plugins = tomllib.loads(PROFILE.read_text(encoding="utf-8"))["plugins"]
+        ordered = json.dumps(plugins, separators=(",", ":"))
+        canonical = json.dumps(plugins, sort_keys=True, separators=(",", ":"))
+        self.assertEqual(hashlib.sha256(ordered.encode()).hexdigest(), candidate_ordered)
+        self.assertEqual(hashlib.sha256(canonical.encode()).hexdigest(), candidate_sorted)
+        # Only the first line, a comment, was reworded for deployment.
+        first, _, _ = PROFILE.read_text(encoding="utf-8").partition("\n")
+        self.assertEqual(
+            first,
+            "# Opt-in profile for caller-owned Codex workers. Plugin selection only;"
+            " see docs/agent-equipment/codex-worker-profile.md.",
+        )
+
     def test_installed_profile_becomes_one_plugins_override(self) -> None:
         self.install_profile()
         plugins = self.overlay(self.run_converter("--profile", NAME))

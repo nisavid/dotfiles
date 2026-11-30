@@ -37,6 +37,13 @@ covered remote identities stay off whether or not their metadata is cached.
 It also makes other inherited `false` plugin entries effective; it does not
 enable a source-disabled package, and marketplace policy still applies.
 
+The shipped file's SHA-256 is
+`19ead8482bf5603931d97c1058db6f928dbc314fdade31560d908636e08a1d86`. It differs
+from the reviewed design candidate
+(`52a2f8254d81db8214d55664f88063bc91d683ef5f64f688d816347195f36570`) only in
+its first comment line; the parsed plugins table is unchanged, and a test pins
+that table.
+
 The main config template (`modify_private_config.toml.tmpl`) gains no profile
 selector and no plugin entries. The profile is a sibling file.
 
@@ -130,6 +137,10 @@ exactly as before. It still checks the model and effort against the live catalog
 in both cases. `codex_send.py` has no profile option: a message it sends runs
 in a new server without the overlay, so it does not carry the selection.
 
+This is a binding condition: the acceptance run, and any review it releases,
+never continues a profile-selected thread through `codex_send.py`. A follow-up
+turn is a new dispatch with the profile option.
+
 To try a candidate before installation, render the converter
 (`chezmoi execute-template < home/private_dot_local/bin/executable_codex-worker-profile.tmpl`)
 into a directory on `PATH` for that run, and use `--worker-profile-file`.
@@ -173,6 +184,34 @@ failed run is diagnosed and is not a reason to raise the skill budget. The
 reviewing session and every critic and adjudicator it starts must carry the
 selected configuration. A changed dependency makes the acceptance stale.
 Evidence from one harness is not evidence for another.
+
+The receipt must also show both of these:
+
+- **Cached copies from other marketplaces.** List
+  `plugins/cache/*/<plugin>` under the Codex home for each covered plugin, and
+  show whether any copy from a marketplace that is not registered, such as
+  `provingkit-local`, appears in the effective catalog. If one loads, that is a
+  blocking defect, and the profile goes back for review again.
+- **How `-c plugins=<table>` merges.** Show the effective state of at least two
+  plugins that the profile does not list but the main config sets explicitly to
+  `enabled = false` (any plugin outside the bridge set). Both must still be off
+  under the overlay. If Codex replaces the whole `plugins` table instead of
+  merging it, the run fails, and the profile or the converter changes before
+  any review is released.
+
+## Known limits
+
+- `codex_send.py` does not carry the selection.
+- The Codex version check has a lower bound but no upper bound.
+- The system config layer (`/etc/codex`) is not read by the preflight.
+- The preflight does not see a same-name copy that sits in the plugin cache
+  with no config entry.
+- The TOMLKit loader and its digest are copied into the converter rather than
+  shared with the main config modifier.
+- The policy tests run a model of the pinned Codex 0.172.0 loader. They are
+  not runtime evidence.
+- That policy model lives in the converter's test file.
+- The plugin names are listed in several tests.
 
 ## Ownership
 

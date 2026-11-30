@@ -1,4 +1,4 @@
-# Design candidate, not installed. Plugin selection only.
+# Opt-in profile for caller-owned Codex workers. Plugin selection only; see docs/agent-equipment/codex-worker-profile.md.
 # _default activates explicit policy after remote-installed metadata is merged.
 [plugins._default]
 enabled = true
