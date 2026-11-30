@@ -1,0 +1,47 @@
+# Design candidate, not installed. Plugin selection only.
+# _default activates explicit policy after remote-installed metadata is merged.
+[plugins._default]
+enabled = true
+
+[plugins."impeccable@api-bridge-collection"]
+enabled = true
+[plugins."artifact-customs@api-bridge-collection"]
+enabled = true
+[plugins."mergecraft@api-bridge-collection"]
+enabled = true
+[plugins."proseweaving@api-bridge-collection"]
+enabled = true
+[plugins."rolecasting@api-bridge-collection"]
+enabled = true
+[plugins."surreal-intercom@api-bridge-collection"]
+enabled = true
+[plugins."tricritical@api-bridge-collection"]
+enabled = true
+[plugins."versionkeeping@api-bridge-collection"]
+enabled = true
+[plugins."real-skills-unleashed@api-bridge-collection"]
+enabled = true
+
+# Eight observed personal remote identities, plus the requested Impeccable guard.
+[plugins."impeccable@created-by-me-remote"]
+enabled = false
+[plugins."artifact-customs@created-by-me-remote"]
+enabled = false
+[plugins."mergecraft@created-by-me-remote"]
+enabled = false
+[plugins."proseweaving@created-by-me-remote"]
+enabled = false
+[plugins."rolecasting@created-by-me-remote"]
+enabled = false
+[plugins."surreal-intercom@created-by-me-remote"]
+enabled = false
+[plugins."tricritical@created-by-me-remote"]
+enabled = false
+[plugins."versionkeeping@created-by-me-remote"]
+enabled = false
+[plugins."real-skills-unleashed@created-by-me-remote"]
+enabled = false
+
+# This is the observed remote Impeccable identity.
+[plugins."impeccable@openai-curated-remote"]
+enabled = false

@@ -2,7 +2,8 @@
 
 The modifier embeds TOMLKit 0.15.2 and verifies SHA-256 before import under
 `python3 -I -S`. No package manager, network, cache, or installed TOMLKit is
-used during apply. Python 3.9+ is required. TOMLKit preserves the comments,
+used during apply. The `codex-worker-profile` converter embeds and verifies
+the same bytes. Python 3.9+ is required. TOMLKit preserves the comments,
 formatting and ordering of the live configuration. This pure-Python wheel has
 no runtime dependencies or native extensions. MIT licensing is retained.
 
@@ -20,9 +21,10 @@ advisory queries returned no published matches. The artifact has no Trusted
 Publishing attestation; admission uses registry digest and source equivalence.
 
 Updates require review of the exact source, artifact, license and dependency
-closure, plus all modifier compatibility tests. Update the archive and the
-modifier digest together. Missing or modified bytes must fail without config
-output; never fall back to dynamic resolution or an installed package. This
-seals an existing dependency and grants no automatic update authority.
-Rollback requires a reviewed safe wheel/digest pair. Retirement requires an
-equivalent comment-preserving implementation and passing compatibility tests.
+closure, plus all modifier compatibility tests. Update the archive, the
+modifier digest and the converter digest together. Missing or modified bytes
+must fail without config output; never fall back to dynamic resolution or an
+installed package. This seals an existing dependency and grants no automatic
+update authority. Rollback requires a reviewed safe wheel/digest pair.
+Retirement requires an equivalent comment-preserving implementation and
+passing compatibility tests.
