@@ -395,10 +395,15 @@ class DeploymentTests(unittest.TestCase):
                 self.assertTrue(log.startswith("REFUSED "), log)
                 self.assertIn(message, log)
 
-    def test_competing_plugins_overrides_are_refused_before_codex_starts(self) -> None:
+    def test_deployed_converter_refuses_competing_plugins_keys(self) -> None:
         # A launcher hands its own -c values to --caller-override and its
-        # thread/start config to --session-config. A refusal comes before any
-        # server starts; the fake Codex records that it was never asked to.
+        # thread/start config to --session-config. This checks only that the
+        # deployed converter exits non-zero with empty stdout for each
+        # competing key, and accepts an unrelated one. The converter never
+        # starts Codex itself. "Refused before Codex starts" holds by
+        # composition with test_driver_flag_refuses_before_codex_starts: any
+        # non-zero converter exit makes the driver log REFUSED and exit 3
+        # before it starts app-server.
         self.prepare_codex_home()
         work, environment = self.launcher_fixture()
         converter = self.destination / ".local/bin/codex-worker-profile"
@@ -422,7 +427,6 @@ class DeploymentTests(unittest.TestCase):
                 self.assertEqual(result.returncode, 1, result.stderr)
                 self.assertEqual(result.stdout, "")
                 self.assertIn("which the profile owns", result.stderr)
-                self.assertEqual(self.record(), ([], []))
         accepted = subprocess.run(
             [str(converter), "--profile", NAME, "--verify-cwd", str(work), "--codex-version", "codex-cli 0.172.0",
              "--session-config", session, "--caller-override", 'model="x"'],
@@ -430,7 +434,6 @@ class DeploymentTests(unittest.TestCase):
         )
         self.assertEqual(accepted.returncode, 0, accepted.stderr)
         self.assertEqual(json.loads(accepted.stdout)[0], "-c")
-        self.assertEqual(self.record(), ([], []))
 
     def test_driver_flag_refuses_without_the_converter(self) -> None:
         self.prepare_codex_home()

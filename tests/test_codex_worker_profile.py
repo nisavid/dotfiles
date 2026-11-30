@@ -479,6 +479,47 @@ class ConverterTests(unittest.TestCase):
             with self.subTest(session_config=session):
                 self.assert_fails(self.run_converter("--profile", NAME, *self.preflight(session=session)), message)
 
+    def test_each_key_reading_catches_spellings_the_other_misses(self) -> None:
+        # key_roots reads a key two ways: as written (split on ".", then
+        # stripped and unquoted) and as a TOML dotted key. Each case below is
+        # caught by exactly one reading, so removing either reading fails it.
+        #
+        # Literal reading only: the TOML reading sees the one quoted segment
+        # "plugins.x", or cannot parse a key with a space inside a segment.
+        # Caller overrides have no literal-only case beyond the quoted one: a
+        # key TOML cannot parse is refused as malformed either way.
+        # TOML reading only: a quoted segment with an escape that TOML decodes
+        # to "plugins".
+        self.install_profile()
+        self.write_main()
+        self.make_packages()
+        cases = {
+            "literal": (
+                ['"plugins.x"=1'],
+                ['{"\\"plugins.x\\"": 1}', '{"plugins.a b": 1}'],
+            ),
+            "toml": (
+                ['"\\u0070lugins".x=1'],
+                ['{"\\"\\\\u0070lugins\\".x": 1}'],
+            ),
+        }
+        for reading, (overrides, sessions) in cases.items():
+            for override in overrides:
+                with self.subTest(reading=reading, caller_override=override):
+                    self.assert_fails(
+                        self.run_converter("--profile", NAME, *self.preflight(), "--caller-override", override),
+                        "a caller override sets",
+                    )
+            for session in sessions:
+                with self.subTest(reading=reading, session_config=session):
+                    self.assert_fails(self.run_converter("--profile", NAME, *self.preflight(session=session)),
+                                      "which the profile owns")
+        # Spellings that both readings catch stay covered too.
+        for session in ('{" plugins": 1}', '{"plugins ": 1}', '{"\\"plugins\\".x": 1}'):
+            with self.subTest(both_readings=session):
+                self.assert_fails(self.run_converter("--profile", NAME, *self.preflight(session=session)),
+                                  "which the profile owns")
+
     def test_preflight_accepts_unrelated_overrides_and_emits_one_table(self) -> None:
         self.install_profile()
         self.write_main()
