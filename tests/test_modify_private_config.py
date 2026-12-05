@@ -325,6 +325,52 @@ class DynamicSkillDisableModifierTests(unittest.TestCase):
         self.assertEqual(without_budget["projects"]["/fixture"], baseline["projects"]["/fixture"])
         self.assertIn("# keep comment", self.apply(config))
 
+    def test_header_lists_the_daemon_autostart_overlay(self) -> None:
+        header = TEMPLATE.read_text().partition("\nset -euo pipefail\n")[0]
+        self.assertRegex(header, r"(?m)^#   - \[features\] daemon_auto_start = false\b")
+
+    def test_disables_app_server_daemon_autostart(self) -> None:
+        # Each [features] layout keeps its other settings once and gains, or
+        # has overridden, exactly one daemon_auto_start = false.
+        inputs = {
+            "empty file": ("", {}),
+            "no features table": ('unrelated = "keep"\n\n[tui]\ntheme = "other"\n', {}),
+            "plain table without the key": ('[features]\nfoo = true # keep comment\n', {"foo": True}),
+            "plain table with the key on": (
+                '[features]\nfoo = "bar"\ndaemon_auto_start = true\n\n[tui]\ntheme = "other"\n',
+                {"foo": "bar"},
+            ),
+            "inline table": ('features = { foo = true, daemon_auto_start = true }\n', {"foo": True}),
+            "top-level dotted keys": (
+                'model = "fixture"\nfeatures.foo = true\nfeatures.daemon_auto_start = true\n\n[tui]\ntheme = "other"\n',
+                {"foo": True},
+            ),
+            "dotted keys inside the table": ('[features]\nfoo.bar = 1\n', {"foo": {"bar": 1}}),
+            "split around another table": (
+                '[features]\nfoo = true\n\n[tui]\ntheme = "other"\n\n[features.sub]\nbar = 2\n',
+                {"foo": True, "sub": {"bar": 2}},
+            ),
+            "sub-table only": ('[features.sub]\nbar = 2\n', {"sub": {"bar": 2}}),
+            "key after a sub-table and another table": (
+                '[features.sub]\nbar = 2\n\n[tui]\ntheme = "other"\n\n'
+                '[features]\ndaemon_auto_start = true\nfoo = 1\n',
+                {"sub": {"bar": 2}, "foo": 1},
+            ),
+        }
+        for name, (config, other_features) in inputs.items():
+            with self.subTest(name):
+                once = self.apply(config)
+                parsed = tomllib.loads(once)
+                self.assertEqual(parsed["features"], {**other_features, "daemon_auto_start": False})
+                self.assertEqual(once.count("daemon_auto_start"), 1)
+                baseline = tomllib.loads(config)
+                for key in ("unrelated", "model"):
+                    if key in baseline:
+                        self.assertEqual(parsed[key], baseline[key])
+                if "# keep comment" in config:
+                    self.assertIn("# keep comment", once)
+                self.assertEqual(self.apply(once), once)
+
     def test_adds_linux_roots_and_explicit_private_paths(self) -> None:
         self.work = base64.b64encode(
             b'writable_roots = ["src/private-project/.git"]\n'
