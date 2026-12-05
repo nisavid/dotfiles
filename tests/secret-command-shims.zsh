@@ -546,12 +546,16 @@ PATH=$full_fixture_path
 # A shim, named or by its own path, relaunches under its own profile and drops
 # the key, so the real executable's absolute path is the bypass. Once enrolled,
 # OPENAI_API_KEY is managed, so every other profile's launch drops it, whether
-# that launch resolves or reuses its own values.
+# that launch resolves or reuses its own values. Another account's OpenAI
+# profile replaces the key with its own.
 unset SECRET_EXEC_INJECTED_PROFILES SECRET_EXEC_FALLBACK_PROFILES
 openai_profile=openai-experiments.fixture-at-example.org
+second_openai_profile=openai-experiments.2
 print -r -- 'OPENAI_API_KEY=pass://fixture-store/openai/password' \
   > "$profile_dir/$openai_profile.env"
-chmod 600 "$profile_dir/$openai_profile.env"
+print -r -- 'OPENAI_API_KEY=pass://1/2/password' \
+  > "$profile_dir/$second_openai_profile.env"
+chmod 600 "$profile_dir/$openai_profile.env" "$profile_dir/$second_openai_profile.env"
 print -r -- 'tool-a=member?' > "$config_dir/commands.env"
 cat > "$real_bin/tool-a" <<'EOF'
 #!/usr/bin/env zsh
@@ -565,6 +569,9 @@ launcher=$fixture_home/.local/bin/secret-exec
 output=$("$launcher" "$openai_profile" -- direct-tool)
 [[ $output == "marker=$openai_profile openai=openai-placeholder member=unset" ]] ||
   fail "the OpenAI profile must inject its key into a direct child: $output"
+output=$("$launcher" "$openai_profile" -- "$launcher" "$second_openai_profile" -- direct-tool)
+[[ $output == "marker=$second_openai_profile openai=second-placeholder member=unset" ]] ||
+  fail 'switching OpenAI experiment profiles must replace the first profile’s key'
 output=$("$launcher" "$openai_profile" -- zsh -fc direct-tool)
 [[ $output == "marker=$openai_profile openai=openai-placeholder member=unset" ]] ||
   fail "the OpenAI key must reach a descendant that bypasses shims: $output"
@@ -584,7 +591,8 @@ output=$(OPENAI_API_KEY=ambient-placeholder SECRET_EXEC_INJECTED_PROFILES=member
   MEMBER_TOKEN=inherited-member "$launcher" member -- direct-tool)
 [[ $output == 'marker=member openai=unset member=inherited-member' ]] ||
   fail "another profile's reuse must drop an inherited OpenAI key: $output"
-rm -- "$profile_dir/$openai_profile.env" "$real_bin/tool-a" "$real_bin/direct-tool"
+rm -- "$profile_dir/$openai_profile.env" "$profile_dir/$second_openai_profile.env" \
+  "$real_bin/tool-a" "$real_bin/direct-tool"
 
 # The Anthropic experiments key follows the OpenAI rules. `claude` is a command
 # shim, so a launch through it, named or by the shim's own path, relaunches under

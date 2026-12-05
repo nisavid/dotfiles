@@ -17,17 +17,26 @@ Both must be syntactically valid.
 
 ### OpenAI experiments
 
-To enroll a destination that has the catalog's age identity, create an empty
-marker in the installed broker directory:
+Each entry in the encrypted catalog's `[[openaiExperiments]]` list defines one
+profile. Its `name` is a unique `openai-experiments.<account>` and its single
+`binding` is `OPENAI_API_KEY=pass://<share-id>/<item-id>/password`. A duplicate
+name or an invalid entry fails the render for the whole list, and so does a
+single `[openaiExperiments]` table in place of the list. To enroll a destination
+that has the catalog's age identity, create an empty marker in the installed
+broker directory:
 
 ```sh
 install -m 600 /dev/null "$HOME/.config/secret-exec/enroll-openai-experiments"
 ```
 
-`chezmoi managed "$HOME/.config/secret-exec/profiles"` lists the account-qualified
-profile as `openai-experiments.<account>.env`. Apply that file, then use its
-name without `.env` in `secret-exec <profile> -- <command>` to give the child
-process `OPENAI_API_KEY`. On unenrolled destinations, chezmoi skips this profile.
+`chezmoi managed "$HOME/.config/secret-exec/profiles"` lists one
+`openai-experiments.<account>.env` file per account. Apply the profiles you
+need. To give the child process `OPENAI_API_KEY` for a particular account, use
+that profile's name without `.env` in `secret-exec <profile> -- <command>`. On
+unenrolled destinations, chezmoi skips all the OpenAI experiment profiles.
+
+Share and item IDs keep the locator usable even when the item's title contains
+a slash, which the provider CLI treats as a path separator.
 
 The key reaches the launched command and the processes it starts, except those
 that pass through a command shim or a `secret-exec` launch of another profile,
@@ -39,8 +48,10 @@ such a command the key, name the real executable's absolute path outside the
 shim directory, for example the entry of `whence -a codex` that is not in the
 shim directory.
 
-On an enrolled destination, `OPENAI_API_KEY` is a managed name: a launch of any
-other profile removes an inherited value, as it does for every managed name.
+On an enrolled destination, `OPENAI_API_KEY` is a managed name. A launch of
+another OpenAI experiment profile replaces an inherited key with the selected
+account's key; a launch of any other profile removes it, as it does for every
+managed name.
 
 ### Anthropic experiments
 
