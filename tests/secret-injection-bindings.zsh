@@ -1017,12 +1017,15 @@ for profile_template in "${profile_templates[@]}"; do
   done < "$rendered_profile"
 done
 
+# Each enrolled OpenAI experiment profile carries its own ID-form locator.
 profile_fixture=$test_dir/account-profile
 peer_profiles=$profile_fixture/source/dot_config/private_secret-exec/private_profiles
 mkdir -p "$profile_fixture/source/.chezmoiexternals" "$profile_fixture/dest" "$peer_profiles"
 print -rn -- 'OTHER_KEY=secret-service://' > "$peer_profiles/private_other.env"
 cp home/.chezmoiexternals/openai-experiments.toml.tmpl "$profile_fixture/source/.chezmoiexternals/"
 sed -E 's/^(\[{1,2})secretExec/\1data.secretExec/' tests/fixtures/secret-exec-public.toml > "$profile_fixture/config.toml"
+openai_fixture_config=$profile_fixture/config.toml.orig
+cp "$profile_fixture/config.toml" "$openai_fixture_config"
 profile_chezmoi=(chezmoi --config "$profile_fixture/config.toml" -S "$profile_fixture/source"
   -D "$profile_fixture/dest" --cache "$profile_fixture/cache" --persistent-state "$profile_fixture/state.boltdb")
 "${profile_chezmoi[@]}" apply
@@ -1032,35 +1035,73 @@ import sys
 from pathlib import Path
 
 profiles = Path(sys.argv[1]) / ".config/secret-exec/profiles"
-target = profiles / "openai-experiments.fixture-at-example.org.env"
-assert {p.name for p in profiles.iterdir()} == {target.name, "other.env"}
+expected = {
+    "openai-experiments.fixture-at-example.org.env": b"OPENAI_API_KEY=pass://fixture-vault/item-j/password",
+    "openai-experiments.2.env": b"OPENAI_API_KEY=pass://1/2/password",
+    "openai-experiments.3.env": b"OPENAI_API_KEY=pass://1/3/password",
+}
+assert {p.name for p in profiles.iterdir()} == expected.keys() | {"other.env"}
 assert stat.S_IMODE(profiles.stat().st_mode) == 0o700
-assert stat.S_IMODE(target.stat().st_mode) == 0o600
-assert target.read_text() == "OPENAI_API_KEY=pass://fixture-vault/item-j/password"
+for name, binding in expected.items():
+    target = profiles / name
+    assert stat.S_IMODE(target.stat().st_mode) == 0o600
+    assert target.read_bytes() == binding
 assert (profiles / "other.env").read_text() == "OTHER_KEY=secret-service://"
 PYEOF
-sed -i.bak 's/openai-experiments.fixture-at-example.org/openai-experiments.bad\/path/' "$profile_fixture/config.toml"
-if "${profile_chezmoi[@]}" apply > /dev/null 2> "$profile_fixture/invalid-name.err"; then
-  fail 'an invalid account-qualified profile name must fail before file creation'
-fi
-grep -Fq 'invalid account-qualified OpenAI profile name' "$profile_fixture/invalid-name.err" ||
-  fail 'the invalid fixture must fail on the profile name'
-openai_fixture_config=$profile_fixture/config.toml.bak
 assert_invalid_openai_fixture() {
   local description=$1 expected=$2 replacement=$3
   sed "$replacement" "$openai_fixture_config" > "$profile_fixture/config.toml"
-  if "${profile_chezmoi[@]}" apply > /dev/null 2> "$profile_fixture/invalid.err"; then
-    fail "$description must fail before file creation"
+  if "${profile_chezmoi[@]}" managed > "$profile_fixture/invalid.out" 2> "$profile_fixture/invalid.err"; then
+    fail "$description must fail the render"
   fi
+  [[ ! -s $profile_fixture/invalid.out ]] || fail "$description must not list partial targets"
   grep -Fq "$expected" "$profile_fixture/invalid.err" ||
     fail "$description must fail with: $expected"
 }
+assert_invalid_openai_fixture 'two entries naming the same profile' \
+  'duplicate OpenAI profile name' \
+  's|"openai-experiments.3"|"openai-experiments.2"|'
+assert_invalid_openai_fixture 'an invalid binding between valid entries' \
+  'invalid OpenAI vault locator' \
+  's|pass://1/2/password|pass://1/2/username|'
+assert_invalid_openai_fixture 'an invalid profile name between valid entries' \
+  'invalid account-qualified OpenAI profile name' \
+  's|"openai-experiments.2"|"openai-experiments.bad/path"|'
+assert_invalid_openai_fixture 'a profile name with a path separator' \
+  'invalid account-qualified OpenAI profile name' \
+  's|openai-experiments.fixture-at-example.org|openai-experiments.bad/path|'
 assert_invalid_openai_fixture 'a profile name without an account' \
   'invalid account-qualified OpenAI profile name' \
   's/"openai-experiments.fixture-at-example.org"/"openai-experiments"/'
 assert_invalid_openai_fixture 'a raw value in place of a vault locator' \
   'invalid OpenAI vault locator' \
   's|"OPENAI_API_KEY=pass://fixture-vault/item-j/password"|"OPENAI_API_KEY=not-a-real-key-placeholder"|'
+# A catalog that still holds the old single-table shape fails rather than
+# rendering one profile, so a stale catalog cannot pass for a one-entry list.
+python3 -I -S - "$openai_fixture_config" "$profile_fixture/config.toml" <<'PYEOF'
+import sys
+from pathlib import Path
+
+header = "[[data.secretExec.openaiExperiments]]\n"
+source = Path(sys.argv[1]).read_text()
+later_entries = "".join(
+    f'{header}name = "openai-experiments.{n}"\n'
+    f'binding = "OPENAI_API_KEY=pass://1/{n}/password"\n\n'
+    for n in (2, 3)
+)
+assert source.count(later_entries) == 1
+source = source.replace(later_entries, "")
+assert source.count(header) == 1
+Path(sys.argv[2]).write_text(source.replace(header, "[data.secretExec.openaiExperiments]\n"))
+PYEOF
+grep -Fxq '[data.secretExec.openaiExperiments]' "$profile_fixture/config.toml" ||
+  fail 'the single-table fixture must hold the old OpenAI table header'
+if "${profile_chezmoi[@]}" managed > "$profile_fixture/invalid.out" 2> "$profile_fixture/invalid.err"; then
+  fail 'a single OpenAI table must fail the render'
+fi
+[[ ! -s $profile_fixture/invalid.out ]] || fail 'a single OpenAI table must not list partial targets'
+grep -Fq 'OpenAI experiment profiles must be a list' "$profile_fixture/invalid.err" ||
+  fail 'a single OpenAI table must fail with the list error'
 
 # Without the public fixture, only an empty regular marker enrolls a
 # destination. This source holds no catalog, so an enrolled apply fails on
@@ -1090,7 +1131,7 @@ for marker_case in absent directory non-empty symlink fifo empty; do
     "${marker_chezmoi[@]}" apply ||
       fail "a $marker_case enrollment marker must leave the destination unenrolled"
     [[ -z $(print -l "$marker_dest"/.config/secret-exec/profiles/openai-experiments*(N)) ]] ||
-      fail "a $marker_case enrollment marker must not create the OpenAI profile"
+      fail "a $marker_case enrollment marker must not create an OpenAI profile"
   fi
   [[ $marker_case != fifo ]] || rm -- "$marker"
 done
