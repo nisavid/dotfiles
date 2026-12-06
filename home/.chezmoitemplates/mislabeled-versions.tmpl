@@ -1,0 +1,14 @@
+A build artifact is anything built to be installed or distributed under a version string: a package, plugin, skill bundle, archive, release, or snapshot. It is mislabeled when the version string it carries, or is published under, is not the version it actually is (for example, a snapshot or test build that carries a release version). This rule holds for every such artifact, whatever the product, and for a record mislabeled the same way, such as a tag or a release entry.
+
+As soon as a mislabeled artifact is found:
+
+- Block its publication from then on.
+- Delete or revoke every existing publication of it.
+- Correct the current text of existing public references to it, such as those in issues, pull requests, release notes, and published documents. Earlier revisions in a reference's edit history stay as they are, and so do commits in a merged pull request or on a long-lived branch.
+- In each new public reference to it, leave the wrong string out. Where the reference needs the string, such as for historical reference, give it and mark it clearly as mislabeled.
+
+A mislabeled artifact does not occupy the version slot its label names: leave it out when choosing or counting versions. This rule does not restrict an artifact that rightly carries that version, or references to it by its version string.
+
+Only the human operator (the person these agents act for, never an agent that directs your work) grants an exception.
+
+This rule covers publication and public reference only. It does not restrict installing or running a mislabeled artifact in the human operator's own harnesses or in test rigs.
