@@ -24,6 +24,8 @@ merge_methods_partial="$source_root/.chezmoitemplates/$merge_methods_partial_nam
 claude_merge_methods_rule_template="$source_root/dot_claude/rules/merge-methods.md.tmpl"
 bulk_reads_partial="$source_root/.chezmoitemplates/bulk-github-reads.tmpl"
 claude_bulk_reads_template="$source_root/dot_claude/rules/bulk-github-reads.md.tmpl"
+mislabeled_versions_partial="$source_root/.chezmoitemplates/mislabeled-versions.tmpl"
+claude_mislabeled_versions_template="$source_root/dot_claude/rules/mislabeled-versions.md.tmpl"
 encryption_doc="$repo_root/docs/ENCRYPTION.md"
 codex_config_modifier="$source_root/dot_codex/modify_private_config.toml.tmpl"
 cold_archive_envelope_name=.private-cold-archive.md.age
@@ -129,7 +131,7 @@ source_git_mode=$(git -C "$repo_root" ls-files --stage -- home/dot_codex/private
 [[ $(mode_of "$claude_rule_template") == 644 ]] || fail "Claude rule template mode must be 0644"
 [[ $(chezmoi -S "$source_root" target-path "$claude_rule_template") == "$HOME/.claude/rules/ticket-tracker-preflight.md" ]] ||
   fail "Claude rule template targets the wrong file"
-for partial in "$identity_partial" "$checkpoint_partial" "$review_partial" "$cross_harness_partial" "$merge_methods_partial" "$question_partial" "$typography_partial"; do
+for partial in "$identity_partial" "$checkpoint_partial" "$review_partial" "$cross_harness_partial" "$merge_methods_partial" "$question_partial" "$typography_partial" "$mislabeled_versions_partial"; do
   [[ -f "$partial" ]] || fail "${partial:t} partial is missing"
   [[ $(mode_of "$partial") == 644 ]] || fail "${partial:t} partial mode must be 0644"
 done
@@ -149,6 +151,10 @@ done
 [[ $(mode_of "$claude_merge_methods_rule_template") == 644 ]] || fail "Claude merge-methods rule source template mode must be 0644"
 [[ $(chezmoi -S "$source_root" target-path "$claude_merge_methods_rule_template") == "$HOME/.claude/rules/merge-methods.md" ]] ||
   fail "Claude merge-methods rule template targets the wrong file"
+[[ -f "$claude_mislabeled_versions_template" ]] || fail "Claude mislabeled-versions rule template is missing"
+[[ $(mode_of "$claude_mislabeled_versions_template") == 644 ]] || fail "Claude mislabeled-versions rule source template mode must be 0644"
+[[ $(chezmoi -S "$source_root" target-path "$claude_mislabeled_versions_template") == "$HOME/.claude/rules/mislabeled-versions.md" ]] ||
+  fail "Claude mislabeled-versions rule template targets the wrong file"
 
 [[ -f "$cold_archive_envelope" ]] || fail "cold-archive envelope is missing"
 [[ -f "$claude_cold_archive_rule_template" ]] || fail "Claude cold-archive rule template is missing"
@@ -254,6 +260,7 @@ if [[ ${GLOBAL_AGENTS_POLICY_PUBLIC_ONLY:-0} == 1 ]]; then
   cp -p -- "$cross_harness_partial" "$render_fixture/.chezmoitemplates/$cross_harness_partial_name"
   cp -p -- "$merge_methods_partial" "$render_fixture/.chezmoitemplates/$merge_methods_partial_name"
   cp -p -- "$bulk_reads_partial" "$render_fixture/.chezmoitemplates/"
+  cp -p -- "$mislabeled_versions_partial" "$render_fixture/.chezmoitemplates/"
   cp -p -- "$question_partial" "$render_fixture/.chezmoitemplates/$question_partial_name"
   cp -p -- "$typography_partial" "$render_fixture/.chezmoitemplates/$typography_partial_name"
   cp -p -- "$source_root/.chezmoitemplates/outcome-reassessment.tmpl" "$render_fixture/.chezmoitemplates/outcome-reassessment.tmpl"
@@ -273,6 +280,7 @@ if [[ ${GLOBAL_AGENTS_POLICY_PUBLIC_ONLY:-0} == 1 ]]; then
   cp -p -- "$claude_cross_harness_rule_template" "$render_claude_cross_harness_rule_template"
   cp -p -- "$claude_merge_methods_rule_template" "$render_fixture/dot_claude/rules/"
   cp -p -- "$claude_bulk_reads_template" "$render_fixture/dot_claude/rules/"
+  cp -p -- "$claude_mislabeled_versions_template" "$render_fixture/dot_claude/rules/"
   cp -p -- "$source_root"/dot_claude/rules/{increment-definition,outcome-reassessment}.md.tmpl "$render_fixture/dot_claude/rules/"
   render_claude_cold_archive_rule_template="$render_fixture/dot_claude/rules/${claude_cold_archive_rule_template:t}"
   grep -Fv -- "$cold_archive_envelope_name" "$claude_cold_archive_rule_template" > "$render_claude_cold_archive_rule_template"
@@ -326,7 +334,7 @@ assert_policy_fits_budget "$policy_bytes" "$policy_budget"
 
 # The pins below read the section under each heading, and awk stops at the
 # next heading, so a repeated heading would hide the second copy.
-for heading in 'Git Checkpoints And Publication' 'Review Before Shipping' 'Cross-Harness Work' 'Git Identity' 'Interaction' 'Pull Requests And Issues' 'Cold Archive' 'Local Artifact Store'; do
+for heading in 'Git Checkpoints And Publication' 'Review Before Shipping' 'Cross-Harness Work' 'Git Identity' 'Interaction' 'Pull Requests And Issues' 'Cold Archive' 'Local Artifact Store' 'Mislabeled Versions'; do
   [[ $(grep -Fxc -- "## $heading" "$rendered") == 1 ]] ||
     fail "Codex policy must have exactly one $heading section"
 done
@@ -494,6 +502,26 @@ jq -ne --rawfile section "$pr_policy" --arg preflight "$preflight" --arg rule "$
 jq -e --rawfile partial "$bulk_reads_partial" \
   '.[".claude/rules/bulk-github-reads.md"] | .perm == 420 and .contents == ("# Bulk GitHub Reads\n\n" + $partial)' \
   "$claude_state" > /dev/null || fail "Claude bulk GitHub reads rule must carry the shared partial with mode 0644"
+
+mislabeled_versions_digest=$(
+  cd "$source_root"
+  chezmoi -S "$source_root" execute-template '{{ include ".chezmoitemplates/mislabeled-versions.tmpl" | sha256sum }}'
+)
+[[ $mislabeled_versions_digest == 2575aa2a87b75cfdb18467e8c583c4be44164b6c396718e011b79b439d8af091 ]] ||
+  fail "mislabeled-versions partial differs from the pinned rule text"
+mislabeled_versions=$(<"$mislabeled_versions_partial")
+# The section carries the shared partial and nothing else, so both harnesses
+# read the same rule.
+[[ $(awk '
+  $0 == "## Mislabeled Versions" { found = 1; next }
+  found && /^## / { exit }
+  found { print }
+' "$rendered") == $'\n'"$mislabeled_versions" ]] ||
+  fail "Codex Mislabeled Versions section is not exactly the shared partial"
+assert_partial_carried_once "$mislabeled_versions" "mislabeled-versions rule" "$template" "$claude_mislabeled_versions_template"
+jq -e --rawfile partial "$mislabeled_versions_partial" \
+  '.[".claude/rules/mislabeled-versions.md"] | .perm == 420 and .contents == ("# Mislabeled Versions\n\n" + $partial)' \
+  "$claude_state" > /dev/null || fail "Claude mislabeled-versions rule must carry the shared partial with mode 0644"
 
 legacy_merge_rule='Prefer squash merging when several merge methods are available'
 ! grep -Fq -- "$legacy_merge_rule" "$rendered" || fail "Codex policy contains the superseded squash rule"
@@ -724,6 +752,7 @@ for phrase in $harness_specific; do
   ! grep -Fiq -- "$phrase" "$review_partial" || fail "review policy names a harness: $phrase"
   ! grep -Fiq -- "$phrase" "$cross_harness_partial" || fail "cross-harness policy names a harness: $phrase"
   ! grep -Fiq -- "$phrase" "$question_partial" || fail "question-tool policy names a harness: $phrase"
+  ! grep -Fiq -- "$phrase" "$mislabeled_versions_partial" || fail "mislabeled-versions policy names a harness: $phrase"
 done
 
 chezmoi -S "$render_source_root" dump --format json "$HOME/.claude/rules/cold-archive.md" > "$claude_state"
