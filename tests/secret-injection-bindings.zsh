@@ -454,26 +454,27 @@ jq 'del(.enabledPlugins["context7@claude-plugins-official", "context7@inline", "
 ' > /dev/null || fail 'a missing official Context7 entry must be written true, with its account copies false'
 
 # Plugin enablement from the explicit lists (dotfiles#479).
-python3 -I -S - home/.chezmoidata/claude-plugins.toml <<'PYEOF' || fail 'accepted and explicitly-off plugin lists must hold 64 and 15 distinct, disjoint names'
+python3 -I -S - home/.chezmoidata/claude-plugins.toml <<'PYEOF' || fail 'accepted and explicitly-off plugin lists must hold 65 and 14 distinct, disjoint names'
 import sys, tomllib
 with open(sys.argv[1], "rb") as data_file:
     plugins = tomllib.load(data_file)["claudePlugins"]
 accepted, off = plugins["accepted"], plugins["explicitlyOff"]
-assert len(accepted) == len(set(accepted)) == 64
-assert len(off) == len(set(off)) == 15
+assert len(accepted) == len(set(accepted)) == 65
+assert len(off) == len(set(off)) == 14
 assert not set(accepted) & set(off)
 assert "real-skills-leashed" in off
 assert "real-skills-unleashed" in accepted
 assert {"investment-banking", "pitch-agent"} <= set(off)
 assert not {"investment-banking", "pitch-agent"} & set(accepted)
 PYEOF
-python3 -I -S - home/.chezmoidata/claude-plugins.toml <<'PYEOF' || fail 'localWins must be exactly cloudflare, skill-creator and context7, all accepted, and off exactly linear@claude-plugins-official, naming no local-wins plugin'
+python3 -I -S - home/.chezmoidata/claude-plugins.toml <<'PYEOF' || fail 'localWins must be exactly cloudflare, skill-creator and context7, all accepted, and off exactly linear@claude-plugins-official and huggingface-skills@claude-plugins-official, naming no local-wins plugin'
 import sys, tomllib
 with open(sys.argv[1], "rb") as data_file:
     plugins = tomllib.load(data_file)["claudePlugins"]
 one_copy = plugins["oneCopyPerSkill"]
 assert one_copy["localWins"] == ["cloudflare", "skill-creator", "context7"]
-assert one_copy["off"] == ["linear@claude-plugins-official"]
+assert one_copy["off"] == ["linear@claude-plugins-official",
+                          "huggingface-skills@claude-plugins-official"]
 assert set(one_copy["localWins"]) <= set(plugins["accepted"])
 assert not any(entry.split("@")[0] in one_copy["localWins"] for entry in one_copy["off"])
 PYEOF
@@ -559,6 +560,7 @@ jq -e --argjson off "$explicitly_off" '
       "real-skills-leashed@fixture-market",
       "remotion@other-market",
       "linear@claude-plugins-official",
+      "huggingface-skills@claude-plugins-official",
       "cloudflare@inline",
       "cloudflare@synced",
       "skill-creator@inline",
@@ -677,6 +679,15 @@ cmp -s "$test_dir/plugins-output.json" "$test_dir/plugins-output-2.json" &&
 print -r -- '{"enabledPlugins": {"html@skills-dir": false}}' |
   "$settings_modifier" | jq -e '.enabledPlugins["html@skills-dir"] == true' > /dev/null ||
   fail 'the html user-skills entry must stay on'
+# huggingface-skills uses its account copy (2026-12-07): the local copy is off,
+# and the account copy's existing false entries, left by #483, turn on.
+print -r -- '{"enabledPlugins": {"huggingface-skills@claude-plugins-official": true, "huggingface-skills@inline": false, "huggingface-skills@synced": false}}' |
+  "$settings_modifier" | jq -e '
+    .enabledPlugins["huggingface-skills@claude-plugins-official"] == false and
+    .enabledPlugins["huggingface-skills@inline"] == true and
+    .enabledPlugins["huggingface-skills@synced"] == true
+  ' > /dev/null ||
+  fail 'huggingface-skills must load its account copy, not its local copy'
 
 # The stale Serena entry is removed even when the registry lists Serena.
 cp -- "$registry" "$test_dir/installed-plugins.json"
