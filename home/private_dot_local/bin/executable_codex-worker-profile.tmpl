@@ -1,0 +1,440 @@
+#!/usr/bin/env python3
+"""Print the session overlay that selects a Codex worker profile.
+
+Usage:
+  codex-worker-profile --profile NAME [--format argv-json|evidence-json]
+  codex-worker-profile --profile-file FILE --expected-sha256 DIGEST
+                       [--format argv-json|evidence-json]
+
+  Launch preflight (the first three together, with either input):
+    --verify-cwd DIR --codex-version VERSION --session-config JSON
+    [--caller-override KEY=VALUE]...
+
+The installed profile is $CODEX_HOME/NAME.config.toml (normally
+~/.codex/NAME.config.toml). A candidate file is read only when its SHA-256
+equals the expected digest. Either way the file is parsed as data with the
+repository's sealed TOMLKit, checked, and printed as a Codex argv fragment:
+["-c", "plugins=<inline table>"]. A launcher inserts that fragment before the
+Codex subcommand. evidence-json also records the file and converter digests.
+
+The launch preflight reads, and never writes, the main Codex config, the
+project config layers above DIR, and the plugin cache. It fails when the
+selection would not hold for a worker started in DIR. A later whole-table
+plugins override in the same session layer would replace this one, so the
+preflight also refuses any launcher override (each `-c` value it will pass,
+given as --caller-override) or session config key (the thread/start config,
+given as --session-config) that names plugins, profile, or profiles.
+
+This command starts nothing, selects no credentials, model, or permissions,
+writes no config, and never falls back to the main config's settings.
+See docs/agent-equipment/codex-worker-profile.md in the dotfiles repository.
+"""
+import sys
+
+# Isolated Python excludes environment overrides, the working directory, user
+# site packages, and site hooks, so only the sealed TOMLKit below can load.
+if not (sys.flags.isolated and sys.flags.no_site):
+    import os
+
+    if not sys.executable:
+        raise SystemExit("codex-worker-profile: cannot locate the Python interpreter")
+    os.execv(sys.executable, [sys.executable, "-I", "-S", os.path.abspath(__file__), *sys.argv[1:]])
+
+import argparse
+import base64
+import binascii
+import hashlib
+import json
+import os
+import re
+import tempfile
+from pathlib import Path
+
+PROG = "codex-worker-profile"
+SUPPORTED_PROFILES = ("caller-owned-worker",)
+# The canonical profile name. A candidate file is checked against it for
+# legacy-name collisions in the main config.
+CANONICAL_PROFILE = SUPPORTED_PROFILES[0]
+PROFILE_NAME = re.compile(r"[A-Za-z0-9_-]+")
+SHA256 = re.compile(r"[0-9a-f]{64}")
+# Codex 0.172.0 is the release whose loader and app-server source this
+# profile was designed against. Older releases are unsupported.
+MINIMUM_CODEX_VERSION = (0, 172, 0)
+CODEX_VERSION = re.compile(
+    r"(?:codex-cli )?(\d+)\.(\d+)\.(\d+)(-[0-9A-Za-z.-]+)?(\+[0-9A-Za-z.-]+)?"
+)
+EVIDENCE_SCHEMA = "codex-worker-profile-evidence-v1"
+TOMLKIT_SHA256 = "05562412163a3037b94497385fb7f9204c637bc605af7a48199e41cf2272f437"
+
+
+class ProfileError(Exception):
+    """A check failed; the message names keys and paths, never values."""
+
+
+def load_tomlkit():
+    # Encode the included file at render time, so even substituted source or
+    # string delimiters stay data. Verify the exact repository-reviewed bytes
+    # before import, and never fall back to another package source.
+    wheel_text = base64.b64decode("{{ include ".chezmoitemplates/vendor/tomlkit-0.15.2.whl.b64" | b64enc }}")
+    try:
+        wheel = base64.b64decode(b"".join(wheel_text.split()), validate=True)
+    except (binascii.Error, ValueError):
+        raise SystemExit(f"{PROG}: bundled TOMLKit integrity check failed")
+    if hashlib.sha256(wheel).hexdigest() != TOMLKIT_SHA256:
+        raise SystemExit(f"{PROG}: bundled TOMLKit integrity check failed")
+    # The directory lives until interpreter shutdown, and holds only public
+    # dependency bytes.
+    global vendor_directory
+    vendor_directory = tempfile.TemporaryDirectory(prefix="codex-worker-profile-tomlkit-")
+    wheel_path = Path(vendor_directory.name) / "tomlkit.whl"
+    wheel_path.write_bytes(wheel)
+    sys.path.insert(0, str(wheel_path))
+    import tomlkit
+
+    return tomlkit
+
+
+def has_control_character(text):
+    return any(ord(c) < 0x20 or 0x7F <= ord(c) <= 0x9F for c in text)
+
+
+def split_identity(key):
+    """Return (plugin, marketplace) for a plugin ID, or raise ProfileError."""
+    plugin, at, marketplace = key.partition("@")
+    if not at or not plugin or not marketplace or "@" in marketplace:
+        raise ProfileError(f"plugin key {key!r} is not one plugin@marketplace ID")
+    if has_control_character(key):
+        raise ProfileError("a plugin key holds a control character")
+    return plugin, marketplace
+
+
+def parse_toml(tomlkit, data, label):
+    try:
+        text = data.decode("utf-8")
+    except UnicodeDecodeError:
+        raise ProfileError(f"{label} is not UTF-8")
+    try:
+        return tomlkit.parse(text).unwrap()
+    except Exception as error:  # TOMLKit raises several unrelated types.
+        raise ProfileError(f"{label} is not valid TOML ({type(error).__name__})")
+
+
+def check_policy(document):
+    """Return the profile's plugins table after checking every rule."""
+    if set(document) != {"plugins"}:
+        extra = sorted(set(document) - {"plugins"})
+        if extra:
+            raise ProfileError(f"the profile sets unsupported keys: {extra}")
+        raise ProfileError("the profile has no plugins table")
+    plugins = document["plugins"]
+    if not isinstance(plugins, dict):
+        raise ProfileError("plugins is not a table")
+    for key, entry in plugins.items():
+        if not isinstance(entry, dict) or set(entry) != {"enabled"}:
+            raise ProfileError(f"plugins.{key!r} must hold exactly one key, enabled")
+        if not isinstance(entry["enabled"], bool):
+            raise ProfileError(f"plugins.{key!r}.enabled is not a boolean")
+        if key != "_default":
+            split_identity(key)
+    # Codex honors explicit plugin entries only while _default exists, and
+    # remote-installed metadata otherwise replaces a same-key false entry.
+    if plugins.get("_default") != {"enabled": True}:
+        raise ProfileError("the profile must set plugins._default.enabled = true")
+    enabled_by_plugin = {}
+    for key, entry in plugins.items():
+        if key != "_default" and entry["enabled"]:
+            plugin, _ = split_identity(key)
+            enabled_by_plugin.setdefault(plugin, []).append(key)
+    for plugin, keys in enabled_by_plugin.items():
+        if len(keys) > 1:
+            raise ProfileError(f"the profile enables {plugin!r} from more than one marketplace")
+    return plugins
+
+
+def overlay_argv(tomlkit, plugins):
+    """Serialize the plugins table as one -c override, and prove it reads back."""
+    table = tomlkit.inline_table()
+    for key, entry in plugins.items():
+        value = tomlkit.inline_table()
+        value["enabled"] = entry["enabled"]
+        table[key] = value
+    text = table.as_string()
+    # Codex parses an override value as TOML, and treats a value that does not
+    # parse as a plain string, so refuse anything that does not read back.
+    if "\n" in text or "\r" in text:
+        raise ProfileError("the serialized plugins table spans more than one line")
+    if tomlkit.parse("plugins = " + text).unwrap() != {"plugins": plugins}:
+        raise ProfileError("the serialized plugins table reads back differently")
+    return ["-c", "plugins=" + text]
+
+
+def codex_home():
+    configured = os.environ.get("CODEX_HOME", "")
+    if configured:
+        if not os.path.isabs(configured):
+            raise ProfileError("CODEX_HOME is not an absolute path")
+        return Path(configured)
+    return Path(os.path.expanduser("~")) / ".codex"
+
+
+def read_regular_file(path, label):
+    if not path.is_file():
+        raise ProfileError(f"{label} {str(path)!r} does not exist or is not a regular file")
+    try:
+        return path.read_bytes()
+    except OSError as error:
+        raise ProfileError(f"{label} {str(path)!r} is unreadable ({type(error).__name__})")
+
+
+def plugins_table(document, label):
+    plugins = document.get("plugins", {})
+    if not isinstance(plugins, dict):
+        raise ProfileError(f"plugins in {label} is not a table")
+    return plugins
+
+
+def entry_enabled(entry):
+    return entry.get("enabled") if isinstance(entry, dict) else None
+
+
+def check_codex_version(raw):
+    match = CODEX_VERSION.fullmatch(raw.strip())
+    if not match:
+        raise ProfileError(f"the Codex version {raw.strip()!r} is not a release version")
+    release = tuple(int(part) for part in match.group(1, 2, 3))
+    if release < MINIMUM_CODEX_VERSION or (release == MINIMUM_CODEX_VERSION and match.group(4)):
+        minimum = ".".join(map(str, MINIMUM_CODEX_VERSION))
+        raise ProfileError(f"Codex {match.group(0)!r} is older than {minimum}, the supported minimum")
+    return ".".join(map(str, release)) + (match.group(4) or "") + (match.group(5) or "")
+
+
+# The converter's one plugins table must be the only plugins setting in the
+# session layer: Codex builds that layer by inserting each override in turn,
+# so a later whole-table plugins value replaces the profile's table.
+OWNED_ROOTS = ("plugins", "profile", "profiles")
+
+
+def key_roots(tomlkit, key):
+    """Return the roots a config key path could name, and whether it is TOML.
+
+    Codex splits an override key on "." as written; a TOML reader would trim
+    whitespace and unquote segments. Both readings are checked.
+    """
+    literal = key.split(".", 1)[0]
+    roots = {literal, literal.strip(), literal.strip().strip("\"'")}
+    try:
+        document = tomlkit.parse(key + " = 0").unwrap()
+    except Exception:  # TOMLKit raises several unrelated types.
+        return roots, False
+    roots.update(document)
+    return roots, len(document) == 1
+
+
+def check_session_config(tomlkit, raw):
+    try:
+        config = json.loads(raw)
+    except ValueError:
+        raise ProfileError("the session config is not JSON")
+    if not isinstance(config, dict):
+        raise ProfileError("the session config is not a JSON object")
+    for key in config:
+        if key_roots(tomlkit, key)[0] & set(OWNED_ROOTS):
+            raise ProfileError(f"the session config sets {key!r}, which the profile owns")
+    return sorted(config)
+
+
+def check_caller_overrides(tomlkit, overrides):
+    """Refuse every launcher -c value that is malformed or names an owned root."""
+    keys = []
+    for override in overrides:
+        key, equals, _ = override.partition("=")
+        if not equals or not key.strip() or has_control_character(override):
+            raise ProfileError("a caller override is not one KEY=VALUE without control characters")
+        roots, is_toml_key = key_roots(tomlkit, key)
+        if not is_toml_key:
+            raise ProfileError(f"the caller override key {key.strip()!r} is not a TOML dotted key")
+        if roots & set(OWNED_ROOTS):
+            raise ProfileError(f"a caller override sets {key.strip()!r}, which the profile owns")
+        keys.append(key.strip())
+    return keys
+
+
+def project_layers(cwd, home):
+    """Return each project config path from the filesystem root down to cwd."""
+    home_resolved = home.resolve()
+    layers = []
+    for directory in [cwd, *cwd.parents]:
+        layer = directory / ".codex"
+        if layer.resolve() == home_resolved:
+            continue  # The main Codex home is the base layer, not a project.
+        if (layer / "config.toml").exists():
+            layers.append(layer / "config.toml")
+    return list(reversed(layers))
+
+
+def check_environment(tomlkit, plugins, cwd_argument, profile_name):
+    """Check that the selection holds for a worker started in cwd."""
+    home = codex_home()
+    cwd = Path(cwd_argument)
+    if not cwd.is_absolute() or not cwd.is_dir():
+        raise ProfileError("the launch directory is not an existing absolute directory")
+    cwd = cwd.resolve()
+
+    base_path = home / "config.toml"
+    base_digest = None
+    base = {}
+    if base_path.exists():
+        data = read_regular_file(base_path, "the main Codex config")
+        base_digest = hashlib.sha256(data).hexdigest()
+        base = parse_toml(tomlkit, data, "the main Codex config")
+
+    # A same-name legacy selector or table makes the Codex loader fail.
+    if base.get("profile") == profile_name:
+        raise ProfileError(f"the main Codex config selects a legacy profile named {profile_name!r}")
+    legacy = base.get("profiles", {})
+    if isinstance(legacy, dict) and profile_name in legacy:
+        raise ProfileError(f"the main Codex config defines a legacy [profiles.{profile_name}] table")
+
+    base_plugins = plugins_table(base, "the main Codex config")
+    if "_default" in base_plugins and entry_enabled(base_plugins["_default"]) is not True:
+        raise ProfileError(
+            "the main Codex config sets a restrictive plugins._default; reconcile it before selecting the profile"
+        )
+
+    layers = []
+    for path in project_layers(cwd, home):
+        label = f"the project config {str(path)!r}"
+        document = parse_toml(tomlkit, read_regular_file(path, "the project config"), label)
+        project_plugins = plugins_table(document, label)
+        for key, entry in project_plugins.items():
+            if key in plugins and entry_enabled(entry) != plugins[key]["enabled"]:
+                raise ProfileError(f"{label} sets plugins.{key!r}, which conflicts with the profile")
+        layers.append((label, project_plugins))
+
+    # Any other enabled identity of a plugin the profile enables would load a
+    # second copy beside it.
+    covered = {split_identity(key)[0] for key, entry in plugins.items() if key != "_default" and entry["enabled"]}
+    for label, layer in [("the main Codex config", base_plugins), *layers]:
+        for key, entry in layer.items():
+            if key == "_default" or key in plugins or "@" not in key:
+                continue
+            plugin = key.partition("@")[0]
+            if plugin in covered and entry_enabled(entry) is True:
+                raise ProfileError(f"{label} enables {key!r}, a second copy of a plugin the profile enables")
+
+    marketplaces = base.get("marketplaces", {})
+    if not isinstance(marketplaces, dict):
+        marketplaces = {}
+    cache = home / "plugins" / "cache"
+    packages = {}
+    for key, entry in plugins.items():
+        if key == "_default" or not entry["enabled"]:
+            continue
+        plugin, marketplace = split_identity(key)
+        if marketplace not in marketplaces:
+            raise ProfileError(f"the marketplace of {key!r} is not registered in the main Codex config")
+        for part in (plugin, marketplace):
+            if part in (".", "..") or "/" in part or "\\" in part:
+                raise ProfileError(f"the package path of {key!r} is not a plain directory name")
+        package = cache / marketplace / plugin
+        versions = sorted(
+            version.name
+            for version in (package.iterdir() if package.is_dir() else ())
+            if (version / "plugin.json").is_file() or (version / ".codex-plugin" / "plugin.json").is_file()
+        )
+        if not versions:
+            raise ProfileError(f"no installed package was found for {key!r}")
+        packages[key] = versions
+
+    return {
+        "codex_home": str(home),
+        "cwd": str(cwd),
+        "main_config_sha256": base_digest,
+        "project_configs": [label for label, _ in layers],
+        "packages": packages,
+    }
+
+
+def parse_arguments(argv):
+    parser = argparse.ArgumentParser(prog=PROG, description="Print the session overlay for a Codex worker profile.")
+    source = parser.add_mutually_exclusive_group(required=True)
+    source.add_argument("--profile", metavar="NAME", help="an installed profile name")
+    source.add_argument("--profile-file", metavar="FILE", help="a candidate profile file")
+    parser.add_argument("--expected-sha256", metavar="DIGEST", help="the reviewed digest of --profile-file")
+    parser.add_argument("--format", choices=("argv-json", "evidence-json"), default="argv-json")
+    parser.add_argument("--verify-cwd", metavar="DIR", help="launch preflight: the worker's directory")
+    parser.add_argument("--codex-version", metavar="VERSION", help="launch preflight: `codex --version` output")
+    parser.add_argument("--session-config", metavar="JSON", help="launch preflight: the launcher's session config")
+    parser.add_argument("--caller-override", metavar="KEY=VALUE", action="append", default=[],
+                        help="launch preflight: one -c value the launcher will also pass (repeatable)")
+    arguments = parser.parse_args(argv)
+    if arguments.profile_file is not None and arguments.expected_sha256 is None:
+        parser.error("--profile-file requires --expected-sha256")
+    if arguments.profile is not None and arguments.expected_sha256 is not None:
+        parser.error("--expected-sha256 applies only to --profile-file")
+    preflight = (arguments.verify_cwd, arguments.codex_version, arguments.session_config)
+    if any(value is not None for value in preflight) and None in preflight:
+        parser.error("--verify-cwd, --codex-version, and --session-config go together")
+    if arguments.caller_override and arguments.verify_cwd is None:
+        parser.error("--caller-override requires the launch preflight options")
+    return arguments
+
+
+def main(argv):
+    arguments = parse_arguments(argv)
+    if arguments.profile is not None:
+        name = arguments.profile
+        if not PROFILE_NAME.fullmatch(name):
+            raise ProfileError("a profile name holds only ASCII letters, digits, '_', and '-'")
+        if name not in SUPPORTED_PROFILES:
+            raise ProfileError(f"{name!r} is not a supported profile: {list(SUPPORTED_PROFILES)}")
+        path = codex_home() / f"{name}.config.toml"
+        mode = "installed-profile"
+        data = read_regular_file(path, "the profile")
+    else:
+        name = None
+        expected = arguments.expected_sha256.lower()
+        if not SHA256.fullmatch(expected):
+            raise ProfileError("--expected-sha256 is not a SHA-256 hex digest")
+        path = Path(arguments.profile_file).absolute()
+        mode = "candidate-file"
+        data = read_regular_file(path, "the candidate file")
+        if hashlib.sha256(data).hexdigest() != expected:
+            raise ProfileError("the candidate file does not match --expected-sha256")
+
+    tomlkit = load_tomlkit()
+    plugins = check_policy(parse_toml(tomlkit, data, "the profile"))
+    argv_fragment = overlay_argv(tomlkit, plugins)
+
+    environment = None
+    if arguments.verify_cwd is not None:
+        codex_version = check_codex_version(arguments.codex_version)
+        session_keys = check_session_config(tomlkit, arguments.session_config)
+        override_keys = check_caller_overrides(tomlkit, arguments.caller_override)
+        environment = check_environment(tomlkit, plugins, arguments.verify_cwd, name or CANONICAL_PROFILE)
+        environment = {"codex_version": codex_version, "session_config_keys": session_keys,
+                       "caller_override_keys": override_keys, **environment}
+
+    if arguments.format == "argv-json":
+        output = argv_fragment
+    else:
+        output = {
+            "schema": EVIDENCE_SCHEMA,
+            "mode": mode,
+            "profile": name,
+            "file": str(path),
+            "file_sha256": hashlib.sha256(data).hexdigest(),
+            "converter_sha256": hashlib.sha256(Path(__file__).read_bytes()).hexdigest(),
+            "argv": argv_fragment,
+            "plugins": plugins,
+            "launch_preflight": environment,
+        }
+    sys.stdout.write(json.dumps(output) + "\n")
+    return 0
+
+
+if __name__ == "__main__":
+    try:
+        sys.exit(main(sys.argv[1:]))
+    except ProfileError as error:
+        raise SystemExit(f"{PROG}: {error}")

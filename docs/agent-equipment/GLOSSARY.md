@@ -9,6 +9,9 @@ installations, use [the maintained installation procedure](provingkit-installati
 For the separate unattended account-delivery design and its enrollment, stop,
 recovery and verification procedure, use [Provingkit delivery](provingkit-delivery.md).
 
+For the opt-in Codex profile that a caller selects for a worker it starts, with
+its converter and launcher contract, use [the Codex worker profile](codex-worker-profile.md).
+
 ## Language
 
 **Equipment identity**:
