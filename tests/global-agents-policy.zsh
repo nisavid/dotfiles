@@ -237,6 +237,28 @@ jq -e --arg target "$claude_auto_fix_target" --rawfile source "$claude_auto_fix_
   '.[$target].contents == $source' "$claude_state" > /dev/null ||
   fail "Claude Auto-fix rule target state differs from the approved text"
 
+# Codex does not load the Loom kit, so its rule is a plain Claude-only file.
+claude_loom_kit_target=.claude/rules/loom-kit.md
+claude_loom_kit_rule="$source_root/dot_claude/rules/loom-kit.md"
+[[ -f "$claude_loom_kit_rule" && ! -L "$claude_loom_kit_rule" ]] ||
+  fail "Claude Loom kit rule is missing or is not a plain file"
+[[ ! -e "$claude_loom_kit_rule.tmpl" ]] || fail "Claude Loom kit rule has a template beside its plain file"
+[[ $(mode_of "$claude_loom_kit_rule") == 644 ]] || fail "Claude Loom kit rule source mode must be 0644"
+[[ $(chezmoi -S "$source_root" target-path "$claude_loom_kit_rule") == "$HOME/$claude_loom_kit_target" ]] ||
+  fail "Claude Loom kit rule targets the wrong file"
+claude_loom_kit_digest=$(
+  cd "$source_root"
+  chezmoi -S "$source_root" execute-template '{{ include "dot_claude/rules/loom-kit.md" | sha256sum }}'
+)
+[[ $claude_loom_kit_digest == d15a6c2a86efa7b8a960d765eb87d6ed0f64a26cdcde0ff0e1ec8e4a301a2024 ]] ||
+  fail "Claude Loom kit rule differs from the approved text"
+chezmoi -S "$source_root" dump --format json "$HOME/$claude_loom_kit_target" > "$claude_state"
+[[ $(jq -r --arg target "$claude_loom_kit_target" '.[$target].perm' "$claude_state") == 420 ]] ||
+  fail "Claude Loom kit rule target mode is not 0644"
+jq -e --arg target "$claude_loom_kit_target" --rawfile source "$claude_loom_kit_rule" \
+  '.[$target].contents == $source' "$claude_state" > /dev/null ||
+  fail "Claude Loom kit rule target state differs from the approved text"
+
 [[ -f "$claude_typography_rule_template" ]] || fail "Claude typography rule template is missing"
 [[ ! -e "${claude_typography_rule_template%.tmpl}" ]] || fail "plain Claude typography rule still exists beside its template"
 [[ $(mode_of "$claude_typography_rule_template") == 644 ]] || fail "Claude typography rule source template mode must be 0644"
