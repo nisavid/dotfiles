@@ -244,13 +244,15 @@ claude_loom_kit_rule="$source_root/dot_claude/rules/loom-kit.md"
   fail "Claude Loom kit rule is missing or is not a plain file"
 [[ ! -e "$claude_loom_kit_rule.tmpl" ]] || fail "Claude Loom kit rule has a template beside its plain file"
 [[ $(mode_of "$claude_loom_kit_rule") == 644 ]] || fail "Claude Loom kit rule source mode must be 0644"
+[[ $(git -C "$repo_root" ls-files --stage -- "${claude_loom_kit_rule#$repo_root/}" | awk '{print $1}') == 100644 ]] ||
+  fail "Claude Loom kit rule Git mode must be 100644"
 [[ $(chezmoi -S "$source_root" target-path "$claude_loom_kit_rule") == "$HOME/$claude_loom_kit_target" ]] ||
   fail "Claude Loom kit rule targets the wrong file"
 claude_loom_kit_digest=$(
   cd "$source_root"
   chezmoi -S "$source_root" execute-template '{{ include "dot_claude/rules/loom-kit.md" | sha256sum }}'
 )
-[[ $claude_loom_kit_digest == d15a6c2a86efa7b8a960d765eb87d6ed0f64a26cdcde0ff0e1ec8e4a301a2024 ]] ||
+[[ $claude_loom_kit_digest == c2d778b8698731d4451a741ba59ef04899c7e0b5fd1ca48fa7bc68f85983f2d9 ]] ||
   fail "Claude Loom kit rule differs from the approved text"
 chezmoi -S "$source_root" dump --format json "$HOME/$claude_loom_kit_target" > "$claude_state"
 [[ $(jq -r --arg target "$claude_loom_kit_target" '.[$target].perm' "$claude_state") == 420 ]] ||
