@@ -237,7 +237,8 @@ jq -e --arg target "$claude_auto_fix_target" --rawfile source "$claude_auto_fix_
   '.[$target].contents == $source' "$claude_state" > /dev/null ||
   fail "Claude Auto-fix rule target state differs from the approved text"
 
-# Codex does not load the Loom kit, so its rule is a plain Claude-only file.
+# Only Claude loads the Loom kit as skills, so its rule is a plain Claude-only
+# file; workers in other harnesses get its terms through the briefs it governs.
 claude_loom_kit_target=.claude/rules/loom-kit.md
 claude_loom_kit_rule="$source_root/dot_claude/rules/loom-kit.md"
 [[ -f "$claude_loom_kit_rule" && ! -L "$claude_loom_kit_rule" ]] ||
@@ -252,7 +253,7 @@ claude_loom_kit_digest=$(
   cd "$source_root"
   chezmoi -S "$source_root" execute-template '{{ include "dot_claude/rules/loom-kit.md" | sha256sum }}'
 )
-[[ $claude_loom_kit_digest == c2d778b8698731d4451a741ba59ef04899c7e0b5fd1ca48fa7bc68f85983f2d9 ]] ||
+[[ $claude_loom_kit_digest == 3a09d08b4726eb6fc454a067cf92e60dca1d7c25a829c04769bdb780cfb34b24 ]] ||
   fail "Claude Loom kit rule differs from the approved text"
 chezmoi -S "$source_root" dump --format json "$HOME/$claude_loom_kit_target" > "$claude_state"
 [[ $(jq -r --arg target "$claude_loom_kit_target" '.[$target].perm' "$claude_state") == 420 ]] ||
