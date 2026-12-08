@@ -77,6 +77,7 @@ accepted = [
   "sentry",
   "reverse-engineering",
   "setup-audit",
+  "huggingface-skills",
 ]
 
 # Off as <name>@inline and <name>@synced, and as each <name>@<marketplace> key
@@ -84,7 +85,6 @@ accepted = [
 # plugin's own .claude-plugin/plugin.json declares, so these are those names.
 explicitlyOff = [
   "mattpocock-skills",
-  "huggingface-skills",
   "supabase",
   "twilio-developer-kit",
   "google-drive",
@@ -121,15 +121,24 @@ localWins = [
   "skill-creator",
   "context7",
 ]
-# Exact enabledPlugins entries that are false. linear is not a second copy of
+# Exact enabledPlugins entries that are false. huggingface-skills: see on below.
+# linear is not a second copy of
 # the account plugin: the local plugin is an MCP server with no skills, and the
 # account plugin is one skill (linear-api) with no MCP server. Whether the local
 # Linear MCP server should be on is not decided here.
 off = [
   "linear@claude-plugins-official",
+  "huggingface-skills@claude-plugins-official",
 ]
 # The ~/.claude/skills/html folder itself, not a second copy: an existing entry
 # is kept true, and a missing one (also on) is left missing.
+# huggingface-skills: the owner chose the account copy on 2026-12-07 and asked
+# to remove the local copy, so the local entry is in off above. Both account
+# entries are here because #483 left them false and an existing entry is
+# otherwise kept. With both on, its account copy loads, as for the eleven
+# above, and its local copy stays off.
 on = [
   "html@skills-dir",
+  "huggingface-skills@inline",
+  "huggingface-skills@synced",
 ]
