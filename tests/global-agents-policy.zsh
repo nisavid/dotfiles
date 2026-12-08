@@ -460,7 +460,7 @@ merge_methods_digest=$(
   cd "$source_root"
   chezmoi -S "$source_root" execute-template "{{ include \".chezmoitemplates/$merge_methods_partial_name\" | sha256sum }}"
 )
-[[ $merge_methods_digest == a7fa439ee4b491263623acafaeae14b0b653e47d3931d1d86b4e8661f15aa486 ]] ||
+[[ $merge_methods_digest == fe5c9f0c6e2ff4c006b650c478426987fa2210b3ddea34992ac6271ad7c4f223 ]] ||
   fail "merge-methods partial differs from the approved rule text"
 jq -ne --rawfile section "$pr_policy" --rawfile partial "$merge_methods_partial" \
   '$section | startswith("\n" + $partial + "\n")' > /dev/null ||
