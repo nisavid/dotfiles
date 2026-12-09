@@ -11,7 +11,9 @@
 # (dotfiles#521), so context7 is in localWins.
 [claudePlugins]
 # The accepted plugins, kept as a record; tests/secret-injection-bindings.zsh
-# checks that it shares no name with explicitlyOff.
+# checks that it shares no name with explicitlyOff. It is also the
+# in-repository record of route and commit for pinned plugins: each pinned
+# entry carries its route and commit in a comment.
 accepted = [
   "tricritical",
   "versionkeeping",
