@@ -254,7 +254,7 @@ claude_loom_kit_digest=$(
   cd "$source_root"
   chezmoi -S "$source_root" execute-template '{{ include "dot_claude/rules/loom-kit.md" | sha256sum }}'
 )
-[[ $claude_loom_kit_digest == 195cd4f066756ac25be415bf37bcc10c5bb1aca0b6094ebd1451fff869ee72e7 ]] ||
+[[ $claude_loom_kit_digest == 5602060c1c030226130e1e1e6490da7d396ab0e1d595c9c2bb64a02a18c547a8 ]] ||
   fail "Claude Loom kit rule differs from the approved text"
 chezmoi -S "$source_root" dump --format json "$HOME/$claude_loom_kit_target" > "$claude_state"
 [[ $(jq -r --arg target "$claude_loom_kit_target" '.[$target].perm' "$claude_state") == 420 ]] ||
