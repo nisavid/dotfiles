@@ -23,17 +23,26 @@ they win. The rules below restate them as they apply to Claude Code data.
 
 1. **Only with the owner's agreement.** Archive or remove only when the owner
    has asked for it or agreed to it, for this run and these kinds.
-2. **Credentials never go in an archive.** Check every candidate file for
-   credentials before packing. Leave out any file that holds one, and tell
-   the owner which files were left out. Name the files; never quote what
-   matched.
+2. **Credentials never go in an archive.** Check for credentials the exact
+   bytes that get packed: copy the candidates into a staging folder, check
+   the copies, and pack only those copies, never the live files, which a
+   resumed session can change after the check. Leave out any file that
+   holds a credential, and tell the owner which files were left out. Name
+   the files; never quote what matched. The staging folder holds copies of
+   private data, and credentials too until the check has removed them, so
+   it is private to the owner, outside every repository and synced folder,
+   and deleted when the run ends, whether the run finished or stopped.
 3. **Cited files stay in place.** A file that a report cites by its path is
    never removed, so the citation still resolves. It may still be packed if
    its kind is archived.
 4. **Verify before removing.** Remove none of the packed files until a copy
    of the tarball read back from the store hashes the same as the local
    tarball. The uploaded `.sha256` file was computed locally, so comparing
-   against it proves nothing. Then remove only files the tarball holds.
+   against it proves nothing. Then remove only files the tarball holds, and
+   of those only a file that belongs to no running session and whose current
+   content still hashes the same as its packed copy. A file that changed
+   after it was staged stays in place and is named in the report, so
+   removal never deletes content the archive does not hold.
 5. **Only material with keeping value is archived.** Unique records that
    cannot be regenerated and that a later reader might need are archived. Of
    the material that would otherwise be archived, data that can be rebuilt
@@ -123,30 +132,44 @@ Each run covers the kinds and the age the owner agreed to.
    notes, agent memory, the owner's repositories, and their issues and pull
    requests) for the candidates' paths and session IDs. Mark each cited file
    as kept in place.
-4. **Check for credentials.** Check every archive candidate with a credential
-   scanner. Each file that holds a credential, and each file the scanner
-   cannot read as text, is left out and listed by path. Never print, quote,
-   or log a matched value.
-5. **Pack.** Pack the remaining archive candidates, with paths relative to
-   the data directory, into one tarball per effort in the README's layout,
-   with its `MANIFEST.md` and `.sha256` file. The manifest says which kinds,
-   which age cutoff, which sessions, and which files were left out and why.
-   Read the tarball's file list back and compare it with the candidate list.
+4. **Stage and check for credentials.** Create a new staging folder that only
+   the owner can read, outside every repository and synced folder. Copy the
+   archive candidates into it, with paths relative to the data directory,
+   and record the SHA-256 of each copy in a hash list kept beside the
+   staging folder, not in it. Check every file in the staging folder with a
+   credential scanner. Each file that holds a credential, and each file the
+   scanner cannot read as text, is deleted from the staging folder, dropped
+   from the hash list, and listed by path. Never print, quote, or log a
+   matched value.
+5. **Pack.** Pack the staging folder, and nothing else, into one tarball per
+   effort in the README's layout, with its `MANIFEST.md` and `.sha256` file.
+   The manifest says which kinds, which age cutoff, which sessions, and which
+   files were left out and why. Read the tarball's file list back and compare
+   it with the hash list: they must name the same files.
 6. **Store.** Store the entry with the README's commands. Entries are
    write-once: a later run makes a new dated tarball.
 7. **Verify.** Read the tarball back from the store into an empty scratch
    folder, by the README's restore command, and require its SHA-256 to equal
    the local tarball's. If it differs or the read-back fails, stop: remove
-   nothing, and report.
-8. **Remove.** Remove the packed files that the verified tarball holds, and
-   the files of the removed kinds that the owner agreed to, except, in both
-   cases, files kept in place by step 3. Remove nothing else.
+   nothing, then clean up and report as step 10 says.
+8. **Remove.** For each file that the verified tarball holds, remove the live
+   file only if it belongs to no running session and its current content
+   hashes the same as the copy recorded in the hash list; otherwise keep it
+   and list it in the report. Remove the files of the removed kinds that the
+   owner agreed to only if each is still older than the agreed age and
+   belongs to no running session. In both cases, keep the files kept in place by
+   step 3. Remove nothing else.
 9. **Leave pointers.** In local notes and agent memory, name the store
    entry. In public text, write "the cold archive" and `<project>/<effort>`
    only.
-10. **Report.** Tell the owner, in a private channel: the entry, what was
-    packed, what was left out and why, what stayed because it is cited, what
-    was removed, and the check's output before and after.
+10. **Clean up and report.** Delete the staging folder and the hash list.
+    Do the same at whatever step a run stops, before reporting: the staging
+    folder holds copies of private data, and a run that stops during step 4
+    can leave files there that hold credentials. Then tell the owner,
+    in a private channel: the entry, what was packed, what was left out and
+    why, what stayed because it is cited, what stayed because it changed
+    after staging or belongs to a running session, what was removed, and the
+    check's output before and after.
 
 ## Open questions for the owner
 
@@ -155,5 +178,10 @@ Each run covers the kinds and the age the owner agreed to.
 - The cold archive `<project>` and `<effort>` names for these entries, for
   example `claude-code-data/<kinds>-through-<YYYY-MM-DD>`.
 - Which credential scanner the run uses.
+- How a run tells that a session is running, for steps 2 and 8 (for
+  example, from the running-session records in `sessions/` in the data
+  directory).
+- Where the staging folder lives: it must be private and local, and it
+  briefly holds a full copy of every candidate, credentials included.
 - Approve the paste cache's precondition: removal waits until a fabricated
   session shows that the transcript keeps the full text of a large paste.

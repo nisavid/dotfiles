@@ -9,12 +9,18 @@ repo_root=${0:A:h:h}
 check=$repo_root/home/private_dot_local/bin/executable_claude-data-disk-check
 test_dir=$(mktemp -d "${TMPDIR:-/tmp}/claude-data-disk-check.XXXXXX")
 test_dir=${test_dir:A}
-trap 'rm -rf -- "$test_dir"' EXIT HUP INT TERM
+# Some cases take permissions away from fixture directories; give them back
+# so that the scratch directory can always be removed.
+cleanup() {
+  chmod -R u+rwx -- "$test_dir" 2>/dev/null || :
+  rm -rf -- "$test_dir"
+}
+trap cleanup EXIT HUP INT TERM
 
 # zsh skips EXIT traps when errexit fires inside a function.
 TRAPZERR() {
   if [[ -o errexit ]] && (( ZSH_SUBSHELL == 0 && ${#funcstack} > 1 )); then
-    rm -rf -- "$test_dir"
+    cleanup
   fi
 }
 
@@ -307,6 +313,16 @@ run_check --bytes --repo $home/linked-src/app
 expect_kind worktrees 5127 3
 [[ $out == *'Worktree roots counted: ~/.claude/worktrees, ~/linked-src/app/.claude/worktrees' ]] ||
   fail "expected the linked repository under ~: $out"
+# A --repo with .. after a link names the directory the system resolves it
+# to, the one the directory check accepted, and shows that one under ~.
+fabricate $home/deep/.claude/worktrees/w/file.txt 31
+mkdir -p -- $home/deep/app
+ln -s -- $home/deep/app $home/to-app
+run_check --bytes --repo $home/to-app/..
+expect_kind worktrees 5081 3
+[[ $out == *'Worktree roots counted: ~/.claude/worktrees, ~/deep/.claude/worktrees' ]] ||
+  fail "expected the resolved repository's worktrees: $out"
+rm -rf -- $home/deep $home/to-app
 
 # A projects directory and a feedback directory that are links are not
 # entered, and neither are the skills or plugins directories.
@@ -394,6 +410,34 @@ run_check --bytes --repo $home/src/outer/.claude/worktrees/w/inner --repo $home/
 expect_kind worktrees 5058 4
 rm -rf -- $home/src/outer
 
+# A directory the check cannot list, or a path it cannot confirm is absent,
+# is exit 3 with no report, never a smaller total. Permissions do not bind
+# root, so these cases run only for other users.
+if (( EUID != 0 )); then
+  home5=$test_dir/home5
+  for f in projects/-p/$session.jsonl projects/-p/$session/subagents/a.jsonl \
+    paste-cache/sub/p.txt plans/sub/plan.md feedback/drafts/d.json \
+    skills/.trash/s/SKILL.md plugins/mcpb/b/f; do
+    fabricate $home5/.claude/$f 1
+  done
+  fabricate $home5/src/locked/.claude/worktrees/w/f 1
+  run_check HOME=$home5 --bytes --repo $home5/src/locked
+  (( code == 0 )) || fail "expected exit 0 before permissions change, got $code: $err"
+  expect_kind total 8 8
+  for spec in 000:.claude/paste-cache/sub 600:.claude/plans/sub \
+    000:.claude/projects 000:.claude/projects/-p 000:.claude/projects/-p/$session \
+    600:.claude/feedback 000:.claude/skills 000:.claude/plugins 600:.claude \
+    600:src/locked/.claude; do
+    locked=$home5/${spec#*:}
+    chmod ${spec%%:*} $locked
+    run_check HOME=$home5 --bytes --repo $home5/src/locked
+    chmod 755 $locked
+    (( code == 3 )) && [[ -z $out && $err == "claude-data-disk-check: cannot read ~/${spec#*:}" ]] ||
+      fail "expected exit 3 for an unreadable ${spec#*:}, got $code: $out$err"
+  done
+  rm -rf -- $home5
+fi
+
 # A missing data directory reports zeros.
 run_check CLAUDE_CONFIG_DIR=$home/no-such-dir --bytes
 (( code == 0 )) || fail "expected exit 0 without a data directory, got $code"
@@ -410,6 +454,20 @@ print -r -- '#!/bin/sh
 echo nonsense' >$fakebin/df
 run_check
 (( code == 3 )) || fail "expected exit 3 when df output has no numbers, got $code"
+# Free space below zero, as df reports it while the blocks reserved for the
+# superuser are in use, is reported, and it is below any threshold.
+cat >$fakebin/df <<'EOF'
+#!/bin/sh
+printf '%s\n' 'Filesystem 1024-blocks Used Available Capacity Mounted on'
+printf '%s\n' 'fixture 1000000 1000005 -5 101% /mnt/fixture'
+EOF
+run_check --bytes
+(( code == 0 )) && [[ $out == 'Home filesystem: -5120 free of 1024000000 (0%)'$'\n'* ]] ||
+  fail "expected negative free space to be reported, got $code: $out$err"
+run_check --min-free 0
+(( code == 1 )) && [[ $out == 'Home filesystem: -5.0 KiB free of 976.6 MiB (0%)'$'\n'* &&
+  $err == 'claude-data-disk-check: warning: -5.0 KiB free on the home filesystem, below the 0 B threshold' ]] ||
+  fail "expected negative free space to be below a zero threshold, got $code: $out$err"
 rm -f -- $fakebin/df
 
 # The platform's own df, against the scratch home.

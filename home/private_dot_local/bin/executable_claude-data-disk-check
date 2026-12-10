@@ -7,8 +7,9 @@
 # It reads file metadata only (names, types and sizes, through stat). It never
 # opens a data file and never prints file contents. Inside the data directory
 # and the worktree roots it does not follow symbolic links; the data directory
-# and each worktree root are read where they resolve. See
-# docs/CLAUDE_CODE_DATA.md in the dotfiles repository.
+# and each worktree root are read where they resolve. A directory it cannot
+# list, or a file it cannot measure, is a failure (exit 3), never a smaller
+# total. See docs/CLAUDE_CODE_DATA.md in the dotfiles repository.
 set -euo pipefail
 
 # Any failure errexit would act on is exit 3, so that exit 1 always means low
@@ -44,8 +45,8 @@ Environment:
 
 Exit status: 0 when free space is at or above the threshold or no threshold
 is set, 1 when it is below, 2 for a usage error, and 3 for any other
-failure, such as free space that cannot be read or a HOME that is not a
-directory.'
+failure, such as free space that cannot be read, a HOME that is not a
+directory, or data that cannot be read.'
 }
 
 # exit, not return, so the status ends the script from any function depth.
@@ -101,9 +102,15 @@ show_arg() {
 show_size() {
   emulate -L zsh -o no_unset
   local -i bytes=$1
+  local sign=
   if (( exact )); then
     print -r -- $bytes
     return
+  fi
+  # df reports negative free space when the reserved blocks are in use.
+  if (( bytes < 0 )); then
+    sign=-
+    bytes=$(( -bytes ))
   fi
   local -a units=(B KiB MiB GiB TiB PiB)
   local -F value=$bytes
@@ -113,9 +120,9 @@ show_size() {
     i=$(( i + 1 ))
   done
   if (( i == 1 )); then
-    print -r -- "$bytes B"
+    print -r -- "$sign$bytes B"
   else
-    printf '%.1f %s\n' $value $units[i]
+    printf '%s%.1f %s\n' "$sign" $value $units[i]
   fi
 }
 
@@ -151,7 +158,8 @@ parse_threshold() {
 # Set fs_total and fs_free, in bytes, for the filesystem that holds $1.
 # df -P is POSIX output, the same on Linux and macOS. The device name and the
 # mount point can hold spaces, so the numbers are found as the three whole
-# numbers just before the capacity column.
+# numbers just before the capacity column. Available space can be negative
+# when blocks reserved for the superuser are in use.
 read_free_space() {
   emulate -L zsh -o no_unset -o extended_glob -o err_return
   local target=$1 output line
@@ -162,7 +170,7 @@ read_free_space() {
   line=${${(f)output}[-1]}
   words=(${=line})
   for (( i = 1; i + 3 <= ${#words}; i++ )); do
-    if [[ $words[i] == <-> && $words[i+1] == <-> && $words[i+2] == <-> &&
+    if [[ $words[i] == <-> && $words[i+1] == <-> && $words[i+2] == (-|)<-> &&
       $words[i+3] == <->% ]]; then
       fs_total=$(( words[i] * 1024 ))
       fs_free=$(( words[i+2] * 1024 ))
@@ -172,14 +180,56 @@ read_free_space() {
   die "cannot parse free space for $(show_path $target)"
 }
 
+# A glob leaves out what it cannot see, so every directory that is listed is
+# checked first, and every path that tests as absent is checked to be absent.
+# Live sessions add and remove files while this runs, so something that is
+# gone by the time it is checked is passed over.
+
+# Exit 3 unless directory $1 can be listed and entered, or is gone.
+check_dir() {
+  emulate -L zsh -o no_unset
+  [[ -r $1 && -x $1 ]] && return 0
+  [[ -e $1 || -L $1 ]] || return 0
+  die "cannot read $(show_path $1)"
+}
+
+# Exit 3 unless a path that tests as absent is known to be: the nearest
+# ancestor that exists must not be a directory that cannot be entered.
+check_absent() {
+  emulate -L zsh -o no_unset
+  local p=$1
+  while [[ ! -e $p && ! -L $p && $p != / ]]; do
+    p=${p:h}
+  done
+  [[ -d $p && ! -x $p ]] && die "cannot read $(show_path $p)"
+  return 0
+}
+
+# Set reply to the arguments that are directories, not links, after checking
+# that each can be listed.
+pick_dirs() {
+  emulate -L zsh -o no_unset -o err_return
+  local p
+  reply=()
+  for p in "$@"; do
+    if [[ -L $p ]]; then
+      continue
+    elif [[ -d $p ]]; then
+      check_dir $p
+      reply+=($p)
+    elif [[ ! -e $p ]]; then
+      check_absent $p
+    fi
+  done
+}
+
 # Add the regular files among the arguments, and those under the directories
 # among them, to kind_bytes and kind_files. Symbolic links are neither counted
-# nor followed. Live sessions add and remove files while this runs; a file
-# that is gone by the time it is measured is left out.
+# nor followed.
 count_paths() {
   emulate -L zsh -o no_unset -o err_return
-  local kind=$1 entry file
-  local -a files sizes one
+  local kind=$1 entry file dir
+  local -a dirs files sizes one
   local -i size bytes=${kind_bytes[$kind]}
   shift
   for entry in "$@"; do
@@ -188,16 +238,31 @@ count_paths() {
     elif [[ -f $entry ]]; then
       files+=($entry)
     elif [[ -d $entry ]]; then
+      # zsh warns about a directory it can list but not enter; check_dir
+      # reports that directory instead.
+      { dirs=($entry $entry/**/*(ND/)) } 2>/dev/null
+      for dir in $dirs; do
+        check_dir $dir
+      done
       files+=($entry/**/*(ND.))
+    elif [[ ! -e $entry ]]; then
+      check_absent $entry
     fi
   done
   (( ${#files} )) || return 0
   if ! zstat -N -A sizes +size -- $files 2>/dev/null; then
-    # A file vanished; measure the rest one at a time.
+    # A file vanished or could not be read; measure them one at a time. A
+    # directory that lost its search permission after it was checked hides
+    # its files from -e as well, so check_absent tells that from a removal.
     sizes=()
     for file in $files; do
-      zstat -N -A one +size -- $file 2>/dev/null || continue
-      sizes+=($one)
+      if zstat -N -A one +size -- $file 2>/dev/null; then
+        sizes+=($one)
+      elif [[ -e $file || -L $file ]]; then
+        die "cannot read $(show_path $file)"
+      else
+        check_absent $file
+      fi
     done
   fi
   for size in $sizes; do
@@ -271,30 +336,41 @@ main() {
   local c=$claude_dir
   # Claude Code puts worktrees in a repository's .claude/worktrees, so they
   # are found by repository, not under the data directory.
-  # Roots keep the path as given (:a), so they show under ~; they are compared
-  # and read where they resolve (:A), so a root that is a symbolic link is
-  # counted, and a root named twice, even through a link, is counted once.
+  # Roots are compared and read where they resolve (:A), so a root that is a
+  # symbolic link is counted, and a root named twice, even through a link, is
+  # counted once. A repository is resolved as the directory check above
+  # resolved it (:P), so .. after a link leads where the link leads; :a and :A
+  # drop .. as text first. Roots are shown as given (:a), so they show under
+  # ~, unless that spelling names another directory; then the resolved path
+  # is shown.
   local root=$home/.claude/worktrees
   local -a worktree_roots=($root) seen=(${root:A})
   for repo in $repos; do
-    root=${repo:a}/.claude/worktrees
+    root=${repo:P}/.claude/worktrees
     (( ${seen[(Ie)${root:A}]} )) && continue
     seen+=(${root:A})
-    worktree_roots+=($root)
+    if [[ ${${repo:a}:P} == ${repo:P} ]]; then
+      worktree_roots+=(${repo:a}/.claude/worktrees)
+    else
+      worktree_roots+=($root)
+    fi
   done
 
   # Session transcripts and set-aside transcripts, and everything else in
   # each session's directory except tool results and MCP task state: subagent
   # transcripts and any other session files. A project's memory directory
   # is not swept, so it is not counted.
-  # (/) and (.) test each entry itself, and count_paths skips links, so a
-  # projects, project, session, or feedback directory that is a symbolic
-  # link is not entered.
+  # (/) and (.) test each entry itself, and pick_dirs and count_paths skip
+  # links, so a projects, project, session, or feedback directory that is a
+  # symbolic link is not entered.
   local -a projects sessions feedback
-  projects=($c/projects(N/))
-  (( ${#projects} )) && projects=($c/projects/*(N/))
-  sessions=(${^projects}/^memory(N/))
-  feedback=($c/feedback(N/))
+  pick_dirs $c/projects
+  (( ${#reply} )) && pick_dirs $c/projects/*(N/)
+  projects=($reply)
+  pick_dirs ${^projects}/^memory(N/)
+  sessions=($reply)
+  pick_dirs $c/feedback
+  feedback=($reply)
   count_paths transcripts \
     ${^projects}/*.jsonl*(N.) \
     ${^sessions}/^(tool-results|mcp-tasks)(ND)
@@ -318,9 +394,12 @@ main() {
   count_paths worktrees $count_roots
   # child-logs stays in ~/.claude even when CLAUDE_CONFIG_DIR moves the rest.
   local -a skills plugins plugin_data
-  skills=($c/skills(N/))
-  plugins=($c/plugins(N/))
-  plugin_data=(${^plugins}/data(N/))
+  pick_dirs $c/skills
+  skills=($reply)
+  pick_dirs $c/plugins
+  plugins=($reply)
+  pick_dirs ${^plugins}/data
+  plugin_data=($reply)
   count_paths other \
     ${^sessions}/mcp-tasks(N/) \
     $home/.claude/child-logs $c/image-cache $c/dev-mods $c/session-env \

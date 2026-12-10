@@ -28,8 +28,11 @@ the output of `df`. It never opens a data file and never prints file
 contents. Inside the data directory and the worktree roots it does not follow
 symbolic links: a link, whether to a file or to a directory at any depth, is
 neither counted nor entered. The data directory and each worktree root are
-read where they resolve. It prints paths under the home directory as `~/…`,
-even when the home directory is reached through a link. It changes nothing.
+read where they resolve. A directory it lacks permission to list, or a file
+it cannot measure, stops the check with exit status `3` rather than leaving
+a smaller total; a file that a running session removes while the check runs
+is left out. It prints paths under the home directory as `~/…`, even when
+the home directory is reached through a link. It changes nothing.
 
 ## Usage
 
@@ -44,7 +47,7 @@ claude-data-disk-check --bytes          # exact byte counts
 | Option | Meaning |
 |---|---|
 | `-m`, `--min-free SIZE` | Warn when free space is below `SIZE`: a whole number of bytes with an optional `K`, `M`, `G`, or `T` suffix (powers of 1024), or a percentage of the filesystem such as `10%`. |
-| `-r`, `--repo DIR` | Also count the worktrees under `DIR/.claude/worktrees`. Repeat for each repository. |
+| `-r`, `--repo DIR` | Also count the worktrees under `DIR/.claude/worktrees`, with `DIR` resolved as the system resolves it, so `..` after a link leads where the link leads. Repeat for each repository. |
 | `-b`, `--bytes` | Print exact byte counts instead of rounded binary units. |
 | `-h`, `--help` | Show help. |
 
@@ -59,7 +62,10 @@ Claude Code itself reads, moves the data directory; the default is
 Exit status: `0` when free space is at or above the threshold or no threshold
 is set, `1` when it is below (with a warning on standard error), `2` for a
 usage error, and `3` for any other failure, such as free space that cannot be
-read, a `HOME` that is not a directory, or output that cannot be written.
+read, a `HOME` that is not a directory, data that cannot be read, or output
+that cannot be written. Free space can be negative when blocks reserved for
+the superuser are in use; it is reported as such, and it is below any
+threshold.
 
 ## Kinds
 
