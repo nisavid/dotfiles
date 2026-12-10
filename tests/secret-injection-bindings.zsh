@@ -454,12 +454,13 @@ jq 'del(.enabledPlugins["context7@claude-plugins-official", "context7@inline", "
 ' > /dev/null || fail 'a missing official Context7 entry must be written true, with its account copies false'
 
 # Plugin enablement from the explicit lists (dotfiles#479).
-python3 -I -S - home/.chezmoidata/claude-plugins.toml <<'PYEOF' || fail 'accepted and explicitly-off plugin lists must hold 65 and 14 distinct, disjoint names'
+python3 -I -S - home/.chezmoidata/claude-plugins.toml <<'PYEOF' || fail 'accepted and explicitly-off plugin lists must hold 66 and 14 distinct, disjoint names, with loom accepted'
 import sys, tomllib
 with open(sys.argv[1], "rb") as data_file:
     plugins = tomllib.load(data_file)["claudePlugins"]
 accepted, off = plugins["accepted"], plugins["explicitlyOff"]
-assert len(accepted) == len(set(accepted)) == 65
+assert len(accepted) == len(set(accepted)) == 66
+assert "loom" in accepted
 assert len(off) == len(set(off)) == 14
 assert not set(accepted) & set(off)
 assert "real-skills-leashed" in off
