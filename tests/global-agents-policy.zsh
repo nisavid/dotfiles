@@ -206,62 +206,55 @@ grep -Fq 'mode-`0600` `~/.claude/rules/artifact-store.md` target' "$encryption_d
 [[ $(chezmoi -S "$source_root" target-path "$claude_question_rule_template") == "$HOME/.claude/rules/decisions-via-question-tool.md" ]] ||
   fail "Claude question-tool rule template targets the wrong file"
 
-# The cards rule includes nothing, so it is a plain file with no template.
-[[ -f "$claude_cards_rule" ]] || fail "Claude question-cards rule is missing"
-[[ ! -e "$claude_cards_rule.tmpl" ]] || fail "Claude question-cards rule has a template beside its plain file"
-[[ $(mode_of "$claude_cards_rule") == 644 ]] || fail "Claude question-cards rule source mode must be 0644"
-[[ $(git -C "$repo_root" ls-files --stage -- "${claude_cards_rule#$repo_root/}" | awk '{print $1}') == 100644 ]] ||
-  fail "Claude question-cards rule Git mode must be 100644"
-[[ $(chezmoi -S "$source_root" target-path "$claude_cards_rule") == "$HOME/.claude/rules/question-cards-stand-alone.md" ]] ||
-  fail "Claude question-cards rule targets the wrong file"
+# A plain Claude-only rule includes nothing, so it is a regular file with no
+# template beside it, mode 0644 on disk and in Git, and a fixed target. The
+# helper also pins the rule's text by its digest and checks that the target
+# carries exactly that text with mode 0644, rendered from the source tree. A
+# digest of - means the caller pins the text and target state itself.
+assert_plain_claude_rule() {
+  (($# == 4)) || fail "${1:-a plain Claude rule} needs a label, source, target, and digest"
+  local label=$1 source_name=$2 target=$3 digest=$4 rule actual
+  [[ -n $digest ]] || fail "$label has no pinned digest"
+  rule="$source_root/$source_name"
+  [[ -f "$rule" && ! -L "$rule" ]] || fail "$label is missing or is not a plain file"
+  [[ ! -e "$rule.tmpl" ]] || fail "$label has a template beside its plain file"
+  [[ $(mode_of "$rule") == 644 ]] || fail "$label source mode must be 0644"
+  [[ $(git -C "$repo_root" ls-files --stage -- "${rule#$repo_root/}" | awk '{print $1}') == 100644 ]] ||
+    fail "$label Git mode must be 100644"
+  [[ $(chezmoi -S "$source_root" target-path "$rule") == "$HOME/$target" ]] ||
+    fail "$label targets the wrong file"
+  [[ $digest != - ]] || return 0
+  actual=$(
+    cd "$source_root"
+    chezmoi -S "$source_root" execute-template "{{ include \"$source_name\" | sha256sum }}"
+  ) || fail "$label could not be rendered"
+  [[ $actual == "$digest" ]] || fail "$label differs from the approved text"
+  chezmoi -S "$source_root" dump --format json "$HOME/$target" > "$claude_state" ||
+    fail "$label target state could not be read"
+  [[ $(jq -r --arg target "$target" '.[$target].perm' "$claude_state") == 420 ]] ||
+    fail "$label target mode is not 0644"
+  jq -e --arg target "$target" --rawfile source "$rule" \
+    '.[$target].contents == $source' "$claude_state" > /dev/null ||
+    fail "$label target state differs from the approved text"
+}
 
-# Auto-fix is a plain Claude-only rule, so render it directly from the source tree.
-claude_auto_fix_target=.claude/rules/auto-fix.md
-claude_auto_fix_rule="$source_root/dot_claude/rules/auto-fix.md"
-[[ -f "$claude_auto_fix_rule" && ! -L "$claude_auto_fix_rule" ]] ||
-  fail "Claude Auto-fix rule is missing or is not a plain file"
-[[ ! -e "$claude_auto_fix_rule.tmpl" ]] || fail "Claude Auto-fix rule has a template beside its plain file"
-[[ $(mode_of "$claude_auto_fix_rule") == 644 ]] || fail "Claude Auto-fix rule source mode must be 0644"
-[[ $(chezmoi -S "$source_root" target-path "$claude_auto_fix_rule") == "$HOME/$claude_auto_fix_target" ]] ||
-  fail "Claude Auto-fix rule targets the wrong file"
-claude_auto_fix_digest=$(
-  cd "$source_root"
-  chezmoi -S "$source_root" execute-template '{{ include "dot_claude/rules/auto-fix.md" | sha256sum }}'
-)
-[[ $claude_auto_fix_digest == 55bbfd17299a70aff8c76615e6877bb65c2ec9cc62de3a8dddc0071547b0ef49 ]] ||
-  fail "Claude Auto-fix rule differs from the approved text"
-chezmoi -S "$source_root" dump --format json "$HOME/$claude_auto_fix_target" > "$claude_state"
-[[ $(jq -r --arg target "$claude_auto_fix_target" '.[$target].perm' "$claude_state") == 420 ]] ||
-  fail "Claude Auto-fix rule target mode is not 0644"
-jq -e --arg target "$claude_auto_fix_target" --rawfile source "$claude_auto_fix_rule" \
-  '.[$target].contents == $source' "$claude_state" > /dev/null ||
-  fail "Claude Auto-fix rule target state differs from the approved text"
+# The cards rule's exact text and target state are pinned further down.
+assert_plain_claude_rule "Claude question-cards rule" \
+  dot_claude/rules/question-cards-stand-alone.md .claude/rules/question-cards-stand-alone.md -
 
-# Only Claude loads the Loom kit as skills, so its rule is a plain Claude-only
-# file. Other harnesses do not carry it; their workers get its terms only from
-# the briefs a Claude agent writes under it.
-claude_loom_kit_target=.claude/rules/loom-kit.md
-claude_loom_kit_rule="$source_root/dot_claude/rules/loom-kit.md"
-[[ -f "$claude_loom_kit_rule" && ! -L "$claude_loom_kit_rule" ]] ||
-  fail "Claude Loom kit rule is missing or is not a plain file"
-[[ ! -e "$claude_loom_kit_rule.tmpl" ]] || fail "Claude Loom kit rule has a template beside its plain file"
-[[ $(mode_of "$claude_loom_kit_rule") == 644 ]] || fail "Claude Loom kit rule source mode must be 0644"
-[[ $(git -C "$repo_root" ls-files --stage -- "${claude_loom_kit_rule#$repo_root/}" | awk '{print $1}') == 100644 ]] ||
-  fail "Claude Loom kit rule Git mode must be 100644"
-[[ $(chezmoi -S "$source_root" target-path "$claude_loom_kit_rule") == "$HOME/$claude_loom_kit_target" ]] ||
-  fail "Claude Loom kit rule targets the wrong file"
-claude_loom_kit_digest=$(
-  cd "$source_root"
-  chezmoi -S "$source_root" execute-template '{{ include "dot_claude/rules/loom-kit.md" | sha256sum }}'
-)
-[[ $claude_loom_kit_digest == 6e6d3c4ef4bf269815a5e17bbf93121e43a899d203ee7a227d1f8cb1ccd1839a ]] ||
-  fail "Claude Loom kit rule differs from the approved text"
-chezmoi -S "$source_root" dump --format json "$HOME/$claude_loom_kit_target" > "$claude_state"
-[[ $(jq -r --arg target "$claude_loom_kit_target" '.[$target].perm' "$claude_state") == 420 ]] ||
-  fail "Claude Loom kit rule target mode is not 0644"
-jq -e --arg target "$claude_loom_kit_target" --rawfile source "$claude_loom_kit_rule" \
-  '.[$target].contents == $source' "$claude_state" > /dev/null ||
-  fail "Claude Loom kit rule target state differs from the approved text"
+assert_plain_claude_rule "Claude Auto-fix rule" \
+  dot_claude/rules/auto-fix.md .claude/rules/auto-fix.md \
+  55bbfd17299a70aff8c76615e6877bb65c2ec9cc62de3a8dddc0071547b0ef49
+
+# Only Claude loads the Loom kit here, as skills, so its rule is a plain
+# Claude-only file, for use of the kit and for work that changes the kit's
+# repository alike. Other harnesses meet its terms only in the briefs a Claude
+# agent writes under it, and those briefs require every further brief to carry
+# them. An agent in another harness that uses the kit or changes its repository
+# without such a brief is not covered; that gap is tracked in #666.
+assert_plain_claude_rule "Claude Loom kit rule" \
+  dot_claude/rules/loom-kit.md .claude/rules/loom-kit.md \
+  6289db9ba6084ec7d82b7205490daa6476bb2559fd1c711bf7b9af677c80910d
 
 [[ -f "$claude_typography_rule_template" ]] || fail "Claude typography rule template is missing"
 [[ ! -e "${claude_typography_rule_template%.tmpl}" ]] || fail "plain Claude typography rule still exists beside its template"
