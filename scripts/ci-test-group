@@ -79,7 +79,9 @@ check_shell_syntax() {
     scripts/private-skill-transaction \
     scripts/private-skill-transaction.d/*.bash || failed=1
   check_each zsh_syntax \
+    home/private_dot_local/bin/executable_claude-data-disk-check \
     home/run_after_sync-global-agent-skills-to-claude.zsh \
+    tests/claude-data-disk-check.zsh \
     tests/claude-display2-sway.zsh \
     tests/claude-skill-sync.zsh \
     tests/codex-firecrawl-axi-rules.zsh \
@@ -106,6 +108,7 @@ check_shell_syntax() {
 group_shell_bindings() {
   zsh -f tests/ci-test-group.zsh
   check_shell_syntax
+  zsh -f tests/claude-data-disk-check.zsh
   zsh -f tests/claude-display2-sway.zsh
   zsh -f tests/claude-skill-sync.zsh
   # The suite runs the skills' Python tests. Bytecode written under the checkout
