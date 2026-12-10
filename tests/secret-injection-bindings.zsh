@@ -452,6 +452,21 @@ jq 'del(.enabledPlugins["context7@claude-plugins-official", "context7@inline", "
   .enabledPlugins["github@claude-plugins-official"] == false and
   .enabledPlugins["greptile@claude-plugins-official"] == false
 ' > /dev/null || fail 'a missing official Context7 entry must be written true, with its account copies false'
+# Transcripts are kept for ten years (dotfiles#650): a missing cleanupPeriodDays
+# is written as 3650, and an existing one is replaced in place, like the forced
+# plugin entries, with every other key kept.
+jq -e '.cleanupPeriodDays == 3650' "$test_dir/settings-output.json" > /dev/null ||
+  fail 'a missing cleanupPeriodDays must be written as 3650'
+print -r -- '{"cleanupPeriodDays": 30, "unrelated": "preserved", "enabledPlugins": {}}' |
+  "$settings_modifier" > "$test_dir/cleanup-output.json"
+jq -e '
+  keys_unsorted == ["cleanupPeriodDays", "unrelated", "enabledPlugins"] and
+  .cleanupPeriodDays == 3650 and
+  .unrelated == "preserved"
+' "$test_dir/cleanup-output.json" > /dev/null ||
+  fail 'an existing cleanupPeriodDays must be replaced with 3650 in place, with other keys kept'
+"$settings_modifier" < "$test_dir/cleanup-output.json" | cmp -s - "$test_dir/cleanup-output.json" ||
+  fail 'the settings modifier must leave cleanupPeriodDays 3650 unchanged'
 
 # Plugin enablement from the explicit lists (dotfiles#479).
 python3 -I -S - home/.chezmoidata/claude-plugins.toml <<'PYEOF' || fail 'accepted and explicitly-off plugin lists must hold 66 and 14 distinct, disjoint names, with loom accepted'
@@ -617,8 +632,8 @@ jq -e '
 ' "$test_dir/local-wins-output.json" > /dev/null ||
   fail 'linear must stay false at the official marketplace, the Firecrawl and unrelated entries must be kept, and no Firecrawl account entry may be written'
 diff <(jq 'del(.enabledPlugins)' "$test_dir/local-wins-input.json") \
-  <(jq 'del(.enabledPlugins)' "$test_dir/local-wins-output.json") > /dev/null ||
-  fail 'settings other than enabledPlugins must be preserved when the local copy wins'
+  <(jq 'del(.enabledPlugins, .cleanupPeriodDays)' "$test_dir/local-wins-output.json") > /dev/null ||
+  fail 'settings other than enabledPlugins and cleanupPeriodDays must be preserved when the local copy wins'
 jq 'del(.enabledPlugins)' "$test_dir/local-wins-output.json" | grep -q '"number": 1.50' ||
   fail 'number literals must be preserved when the local copy wins'
 "$settings_modifier" < "$test_dir/local-wins-output.json" | cmp -s - "$test_dir/local-wins-output.json" ||
@@ -668,8 +683,8 @@ assert not {"unlisted-local", "unlisted-fresh", "supabase-extra", "hand-curated"
     set(plugins["accepted"]) | set(plugins["explicitlyOff"]))
 PYEOF
 diff <(jq 'del(.enabledPlugins)' "$test_dir/plugins-input.json") \
-  <(jq 'del(.enabledPlugins)' "$test_dir/plugins-output.json") > /dev/null ||
-  fail 'settings other than enabledPlugins must be preserved'
+  <(jq 'del(.enabledPlugins, .cleanupPeriodDays)' "$test_dir/plugins-output.json") > /dev/null ||
+  fail 'settings other than enabledPlugins and cleanupPeriodDays must be preserved'
 jq 'del(.enabledPlugins)' "$test_dir/plugins-output.json" | grep -q '"number": 1.50' ||
   fail 'number literals in unrelated settings must be preserved byte for byte'
 "$settings_modifier" < "$test_dir/plugins-output.json" > "$test_dir/plugins-output-2.json"

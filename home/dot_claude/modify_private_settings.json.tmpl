@@ -32,6 +32,12 @@ set -euo pipefail
 # @inline and @synced keys use the name the plugin's own
 # .claude-plugin/plugin.json declares, not its directory name; the
 # explicitlyOff names are those declared names.
+#
+# Outside enabledPlugins, the modifier sets cleanupPeriodDays to 3650, replacing
+# any value already there, and keeps every other key as it is. Claude Code
+# deletes session transcripts and other application data older than that many
+# days (30 when unset), and records cite those transcripts, so they are kept for
+# ten years (dotfiles#650).
 registry={{ joinPath .chezmoi.homeDir ".claude/plugins/installed_plugins.json" | quote }}
 explicitly_off={{ $plugins.explicitlyOff | toJson | squote }}
 local_wins={{ $plugins.oneCopyPerSkill.localWins | toJson | squote }}
@@ -76,5 +82,6 @@ jq \
   reduce $one_copy_on[] as $entry (.;
     if .enabledPlugins | has($entry) then .enabledPlugins[$entry] = true else . end) |
   .enabledPlugins["github@claude-plugins-official"] = false |
-  .enabledPlugins["greptile@claude-plugins-official"] = false
+  .enabledPlugins["greptile@claude-plugins-official"] = false |
+  .cleanupPeriodDays = 3650
 ' < /dev/stdin
