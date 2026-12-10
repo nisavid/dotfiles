@@ -1,0 +1,159 @@
+# Archiving old Claude Code data
+
+> **DRAFT: awaiting the owner's approval.** No archiving or removal under this
+> procedure may run until the owner approves it. Approval of the procedure
+> does not start a run: each run also needs the owner to ask for it or agree
+> to it. Until both, the only permitted step is running
+> `claude-data-disk-check`, which reads metadata and changes nothing.
+
+Claude Code keeps its data for ten years (#650, #662), so old data has to
+leave the home filesystem some other way (#663). This procedure moves the old data worth keeping to the cold archive and removes data that is
+not worth keeping, kind by kind. The kinds, their paths, and the check that
+measures them are in [Claude Code data on disk](../CLAUDE_CODE_DATA.md).
+
+The cold archive's README holds its layout, its rules, and the commands that
+store and restore an entry. Read it before the first run in a task, and take
+every store and restore command from it. This document gives none.
+
+## Rules
+
+The cold archive's rules (the owner's cold-archive rule and the cold
+archive's README) govern every run; where anything here differs from them,
+they win. The rules below restate them as they apply to Claude Code data.
+
+1. **Only with the owner's agreement.** Archive or remove only when the owner
+   has asked for it or agreed to it, for this run and these kinds.
+2. **Credentials never go in an archive.** Check every candidate file for
+   credentials before packing. Leave out any file that holds one, and tell
+   the owner which files were left out. Name the files; never quote what
+   matched.
+3. **Cited files stay in place.** A file that a report cites by its path is
+   never removed, so the citation still resolves. It may still be packed if
+   its kind is archived.
+4. **Verify before removing.** Remove none of the packed files until a copy
+   of the tarball read back from the store hashes the same as the local
+   tarball. The uploaded `.sha256` file was computed locally, so comparing
+   against it proves nothing. Then remove only files the tarball holds.
+5. **Only material with keeping value is archived.** Unique records that
+   cannot be regenerated and that a later reader might need are archived. Of
+   the material that would otherwise be archived, data that can be rebuilt
+   is removed instead, and so are exact duplicates of records that a
+   canonical source still keeps, once the canonical copy is confirmed to
+   exist. This procedure also proposes removing, never packing, some kinds
+   that are no record at all (see the table below); that is its proposal for
+   the owner, not part of the cold archive's rules.
+6. **Public text.** In issues, pull requests, commits, and other public text,
+   call the store "the cold archive" and give only the `<project>/<effort>`
+   path, never the service, the store path, or the mount path.
+
+## Decisions by kind
+
+Each kind has exactly one decision: **Archive**, **Remove** (never packed;
+removed only with the owner's agreement), or **Never pack** (left on disk
+unless the owner says otherwise). These are recommendations for the owner to
+approve or change.
+
+| Kind | Decision | Why |
+|---|---|---|
+| `transcripts` | Archive, a whole session at a time | The primary record of each session. Reports cite transcripts, and nothing can regenerate them. They are plaintext and can hold anything a tool read or printed, credentials included, so rule 2 applies to every file. |
+| `tool-results` | Archive with their session | Part of the session's record: the transcript points to these files, and some hold output the transcript does not repeat. They can hold the same secrets as transcripts. Images and other binary files are handled as described in [Files the credential check cannot read](#files-the-credential-check-cannot-read). |
+| `paste-cache` | Remove | Never packed. Removed only after the transcript copy is confirmed; see [The paste cache](#the-paste-cache). |
+| `uploads` | Archive with their session | The transcript refers to them by path, and the host may hold the only copy. Most are photos or documents, which the credential check cannot read; see [Files the credential check cannot read](#files-the-credential-check-cannot-read). |
+| `file-history` | Remove | Pre-edit copies of files Claude changed, used only to restore a checkpoint in that session. Version control keeps the history of tracked files. Copies of untracked files, such as local configuration, are the likeliest place for a credential and are no record. |
+| `claude-json-backups` | Never pack | Copies of `~/.claude.json`, which holds account details and MCP server configuration that can include tokens. Claude Code keeps only the five newest copies and any it could not parse, so they barely grow. |
+| `debug-logs` | Remove | Diagnostics, written only while debug logging is on. They can hold request details and environment values, and they are no record. |
+| `plans` | Archive | Small, unique records of what a session meant to do, which reports may cite. |
+| `shell-snapshots` | Remove | Never packed. They capture shell functions, aliases, and options, which can embed credentials. Claude Code rebuilds them for each session and removes them on a clean exit, so only crash leftovers remain, and they have no record value. |
+| `worktrees` | Never pack | A worktree is a checkout that version control can rebuild. Its unique work belongs in commits pushed to the repository, not in a tarball, and gitignored files copied into it (`.worktreeinclude`) can hold credentials. Claude Code's own sweep keeps a worktree that still holds changes or unpushed commits. Removing one is a version-control decision for the owner, one worktree at a time, through Git's own worktree removal; it is outside this procedure. |
+| `other` | Never pack | `session-env/` holds environment values that hooks saved, which can include credentials. The rest is task, feedback, and session state, and plugins and skills that Claude Code set aside, with no record value. |
+
+Auto memory (`projects/<project>/memory/`), prompt history, settings,
+credentials, synced skills, and installed plugins (apart from the set-aside,
+trash, and bundle paths in `other`) are outside this procedure: the sweep
+does not govern them, and they are never packed or removed here.
+
+### The paste cache
+
+`paste-cache/` in the data directory holds the full text of large pastes, in
+plaintext. People paste keys, tokens, configuration files, and logs, so this
+is the kind most likely to hold a secret, and the least structured: a
+credential check finds known token formats but cannot clear free text such as
+a password in a pasted note. The documentation does not tie its files to
+sessions, so a cached paste cannot be filed with the record it belongs to.
+
+The documentation says that deleting the cache loses the pasted text in
+recalled prompts (up-arrow and history search), which indicates that the
+transcript keeps what was sent to the model. That has not been verified, and
+removing the cache is right only if it holds. So the removal has a
+precondition: before the first removal, confirm with a fabricated session
+(never real data) that the transcript keeps the full text of a large paste.
+If it does not, the paste cache stays on disk until the owner decides again.
+
+Options:
+
+| Option | Effect |
+|---|---|
+| **Remove old files (recommended)** | Never packed, so no secret in a paste can leak through the archive. Once the precondition holds, the record survives in the transcript, which rule 2 covers. Recalled prompts lose pasted text past the cutoff. |
+| Keep on disk (never pack) | Nothing is lost, and nothing leaves the host. The cache grows for ten years and keeps every pasted secret on disk for as long. |
+| Archive after the credential check | Keeps a second copy of what the transcripts already hold, and moves pastes that the check could not clear into the archive. Not recommended. |
+
+### Files the credential check cannot read
+
+A credential check reads text. It cannot clear an image, a PDF, an archive,
+or another binary file, yet a screenshot or a photographed document can show
+a credential. Such files in an archived kind are not packed by default: the
+run lists them for the owner, who decides per file or per run. Until the
+owner decides, they stay on disk.
+
+## Procedure
+
+Each run covers the kinds and the age the owner agreed to.
+
+1. **Measure.** Run `claude-data-disk-check`, with `--repo` for repositories
+   whose worktrees matter, and keep its output for the run's report. Do not
+   publish the figures.
+2. **Select.** List the candidates: for the archived kinds, whole sessions
+   whose transcript and session files were all last modified before the
+   agreed age, together with that session's `uploads/<session>/`, and plan
+   files older than that age; for the removed kinds, files older than that
+   age. Leave out everything of a session that is still running or was used
+   since the cutoff. The paste cache is a candidate only once its
+   precondition has been met.
+3. **Find citations.** Search the places that cite these files by path (local
+   notes, agent memory, the owner's repositories, and their issues and pull
+   requests) for the candidates' paths and session IDs. Mark each cited file
+   as kept in place.
+4. **Check for credentials.** Check every archive candidate with a credential
+   scanner. Each file that holds a credential, and each file the scanner
+   cannot read as text, is left out and listed by path. Never print, quote,
+   or log a matched value.
+5. **Pack.** Pack the remaining archive candidates, with paths relative to
+   the data directory, into one tarball per effort in the README's layout,
+   with its `MANIFEST.md` and `.sha256` file. The manifest says which kinds,
+   which age cutoff, which sessions, and which files were left out and why.
+   Read the tarball's file list back and compare it with the candidate list.
+6. **Store.** Store the entry with the README's commands. Entries are
+   write-once: a later run makes a new dated tarball.
+7. **Verify.** Read the tarball back from the store into an empty scratch
+   folder, by the README's restore command, and require its SHA-256 to equal
+   the local tarball's. If it differs or the read-back fails, stop: remove
+   nothing, and report.
+8. **Remove.** Remove the packed files that the verified tarball holds, and
+   the files of the removed kinds that the owner agreed to, except, in both
+   cases, files kept in place by step 3. Remove nothing else.
+9. **Leave pointers.** In local notes and agent memory, name the store
+   entry. In public text, write "the cold archive" and `<project>/<effort>`
+   only.
+10. **Report.** Tell the owner, in a private channel: the entry, what was
+    packed, what was left out and why, what stayed because it is cited, what
+    was removed, and the check's output before and after.
+
+## Open questions for the owner
+
+- Approve, or change, the decision for each kind, the paste cache included.
+- The age past which data is archived or removed.
+- The cold archive `<project>` and `<effort>` names for these entries, for
+  example `claude-code-data/<kinds>-through-<YYYY-MM-DD>`.
+- Which credential scanner the run uses.
+- Approve the paste cache's precondition: removal waits until a fabricated
+  session shows that the transcript keeps the full text of a large paste.

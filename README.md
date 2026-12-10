@@ -59,6 +59,13 @@ chezmoi apply
   the coordinated activation step after artifact readback, grant provisioning,
   and launcher binding.
 
+## Checks
+
+- [Claude Code data on disk](docs/CLAUDE_CODE_DATA.md): `claude-data-disk-check`
+  reports free space on the home filesystem and the size of each kind of
+  Claude Code data kept under ten-year retention, and warns below a threshold
+  you set.
+
 ## Optional Codex quota safeguard
 
 The [quota safeguard adapter](docs/CODEX_QUOTA_SAFEGUARD.md) installs a reviewed

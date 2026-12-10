@@ -1,0 +1,373 @@
+#!/usr/bin/env zsh
+# Report free space on the filesystem that holds the home directory, and the
+# size of each kind of Claude Code data that the cleanupPeriodDays retention
+# sweep governs. With the cutoff at ten years, that data stays on disk, so this
+# check shows how much there is and warns when free space runs low.
+#
+# It reads file metadata only (names, types and sizes, through stat). It never
+# opens a data file and never prints file contents. Inside the data directory
+# and the worktree roots it does not follow symbolic links; the data directory
+# and each worktree root are read where they resolve. See
+# docs/CLAUDE_CODE_DATA.md in the dotfiles repository.
+set -euo pipefail
+
+# Any failure errexit would act on is exit 3, so that exit 1 always means low
+# free space. With SIGPIPE ignored, output to a closed pipe is a write error,
+# which is exit 3 too, not a signal death.
+TRAPZERR() { exit 3 }
+trap '' PIPE
+
+zmodload -F zsh/stat b:zstat
+
+readonly program=claude-data-disk-check
+
+usage() {
+  print -r -- 'Usage: claude-data-disk-check [OPTIONS]
+
+Report free space on the home filesystem and the size of each kind of
+Claude Code data that the cleanupPeriodDays retention sweep governs.
+Reads file metadata only; prints no file contents.
+
+Options:
+  -m, --min-free SIZE  Warn when free space is below SIZE: a whole number of
+                       bytes with an optional K, M, G or T suffix (powers of
+                       1024), or a percentage of the filesystem, such as 10%.
+                       Default: $CLAUDE_DATA_MIN_FREE; with neither, no warning.
+  -r, --repo DIR       Also count the worktrees under DIR/.claude/worktrees.
+                       Repeat for each repository.
+  -b, --bytes          Print exact byte counts instead of rounded units.
+  -h, --help           Show this help.
+
+Environment:
+  CLAUDE_CONFIG_DIR     Claude Code data directory (default: ~/.claude).
+  CLAUDE_DATA_MIN_FREE  Default for --min-free.
+
+Exit status: 0 when free space is at or above the threshold or no threshold
+is set, 1 when it is below, 2 for a usage error, and 3 for any other
+failure, such as free space that cannot be read or a HOME that is not a
+directory.'
+}
+
+# exit, not return, so the status ends the script from any function depth.
+die() {
+  print -ru2 -- "$program: $1"
+  exit 3
+}
+
+usage_error() {
+  print -ru2 -- "$program: $1"
+  print -ru2 -- "Try '$program --help'."
+  exit 2
+}
+
+# Print a path with the home directory shown as ~, so pasted output names no
+# account. Its leading parts, after :a, are resolved (:A) one more at a time,
+# and the first that is the home directory, or lies under it, becomes ~; the
+# rest is shown in its :a form, as is a path with no such part. So a path that
+# reaches the home directory by any spelling, through a link or by its
+# resolved form, is shown under ~, and one that leaves it by .. does not
+# name it.
+show_path() {
+  emulate -L zsh -o no_unset
+  local p=$1 h=${HOME:A} lead r
+  local -a parts=(${(s:/:)${p:a}})
+  local -i i
+  for (( i = 0; i <= ${#parts}; i++ )); do
+    lead=/${(j:/:)parts[1,i]}
+    r=${lead:A}
+    if [[ $r == $h || $r == $h/* ]]; then
+      r='~'${r#$h}
+      if (( i < ${#parts} )); then
+        r+=/${(j:/:)parts[i+1,-1]}
+      fi
+      print -r -- $r
+      return
+    fi
+  done
+  print -r -- ${p:a}
+}
+
+# Print a command-line word for a message. A word that is an absolute path,
+# as the shell makes of ~/..., goes through show_path; any other word is
+# shown as given. Arguments are checked before HOME is, so show_path is used
+# only when HOME is a directory.
+show_arg() {
+  emulate -L zsh -o no_unset
+  [[ $1 == /* && -n ${HOME-} && -d $HOME ]] && show_path $1 && return
+  print -r -- $1
+}
+
+# Print a byte count in binary units, or exactly with --bytes.
+show_size() {
+  emulate -L zsh -o no_unset
+  local -i bytes=$1
+  if (( exact )); then
+    print -r -- $bytes
+    return
+  fi
+  local -a units=(B KiB MiB GiB TiB PiB)
+  local -F value=$bytes
+  local -i i=1
+  while (( value >= 1024 && i < ${#units} )); do
+    value=$(( value / 1024 ))
+    i=$(( i + 1 ))
+  done
+  if (( i == 1 )); then
+    print -r -- "$bytes B"
+  else
+    printf '%.1f %s\n' $value $units[i]
+  fi
+}
+
+# Parse a threshold into min_free_bytes or min_free_percent. $1 is the value;
+# $2 names where it came from, for messages.
+parse_threshold() {
+  emulate -L zsh -o no_unset -o extended_glob -o err_return
+  local spec=$1 source=$2 digits
+  local -i scale
+  if [[ $spec == (#b)([0-9]##)% ]]; then
+    digits=${match[1]##0##}
+    (( ${#digits} <= 3 && ${digits:-0} <= 100 )) ||
+      usage_error "$source percentage must be 0-100: $spec"
+    min_free_percent=${digits:-0}
+    return 0
+  fi
+  [[ $spec == (#b)([0-9]##)([KkMmGgTt]|) ]] ||
+    usage_error "$source must be a whole number with an optional K, M, G or T suffix, or a percentage: $(show_arg $spec)"
+  digits=${match[1]##0##}
+  case ${(U)match[2]} in
+    '') scale=1 ;;
+    K) scale=1024 ;;
+    M) scale=1048576 ;;
+    G) scale=1073741824 ;;
+    T) scale=1099511627776 ;;
+  esac
+  # Keep the product inside 63-bit arithmetic.
+  (( ${#digits} <= 18 && ${digits:-0} <= (1 << 62) / scale )) ||
+    usage_error "$source is too large: $spec"
+  min_free_bytes=$(( ${digits:-0} * scale ))
+}
+
+# Set fs_total and fs_free, in bytes, for the filesystem that holds $1.
+# df -P is POSIX output, the same on Linux and macOS. The device name and the
+# mount point can hold spaces, so the numbers are found as the three whole
+# numbers just before the capacity column.
+read_free_space() {
+  emulate -L zsh -o no_unset -o extended_glob -o err_return
+  local target=$1 output line
+  local -a words
+  local -i i
+  output=$(LC_ALL=C df -Pk -- $target 2>/dev/null) ||
+    die "cannot read free space for $(show_path $target)"
+  line=${${(f)output}[-1]}
+  words=(${=line})
+  for (( i = 1; i + 3 <= ${#words}; i++ )); do
+    if [[ $words[i] == <-> && $words[i+1] == <-> && $words[i+2] == <-> &&
+      $words[i+3] == <->% ]]; then
+      fs_total=$(( words[i] * 1024 ))
+      fs_free=$(( words[i+2] * 1024 ))
+      return
+    fi
+  done
+  die "cannot parse free space for $(show_path $target)"
+}
+
+# Add the regular files among the arguments, and those under the directories
+# among them, to kind_bytes and kind_files. Symbolic links are neither counted
+# nor followed. Live sessions add and remove files while this runs; a file
+# that is gone by the time it is measured is left out.
+count_paths() {
+  emulate -L zsh -o no_unset -o err_return
+  local kind=$1 entry file
+  local -a files sizes one
+  local -i size bytes=${kind_bytes[$kind]}
+  shift
+  for entry in "$@"; do
+    if [[ -L $entry ]]; then
+      continue
+    elif [[ -f $entry ]]; then
+      files+=($entry)
+    elif [[ -d $entry ]]; then
+      files+=($entry/**/*(ND.))
+    fi
+  done
+  (( ${#files} )) || return 0
+  if ! zstat -N -A sizes +size -- $files 2>/dev/null; then
+    # A file vanished; measure the rest one at a time.
+    sizes=()
+    for file in $files; do
+      zstat -N -A one +size -- $file 2>/dev/null || continue
+      sizes+=($one)
+    done
+  fi
+  for size in $sizes; do
+    bytes=$(( bytes + size ))
+  done
+  kind_bytes[$kind]=$bytes
+  kind_files[$kind]=$(( ${kind_files[$kind]} + ${#sizes} ))
+}
+
+main() {
+  emulate -L zsh -o no_unset -o extended_glob -o err_return
+  typeset -gi exact=0 min_free_bytes=-1 min_free_percent=-1 fs_total fs_free
+  local -a repos
+  # An empty CLAUDE_DATA_MIN_FREE means no threshold; an empty --min-free is
+  # a usage error, so it cannot silently drop the environment's threshold.
+  local spec=${CLAUDE_DATA_MIN_FREE-} spec_source=CLAUDE_DATA_MIN_FREE
+
+  while (( $# )); do
+    case $1 in
+      -h | --help) usage; exit 0 ;;
+      -b | --bytes) exact=1 ;;
+      -m | --min-free)
+        (( $# >= 2 )) && [[ -n $2 ]] || usage_error "$1 needs a value"
+        spec=$2 spec_source=--min-free
+        shift
+        ;;
+      --min-free=*)
+        [[ -n ${1#*=} ]] || usage_error '--min-free needs a value'
+        spec=${1#*=} spec_source=--min-free
+        ;;
+      -r | --repo)
+        (( $# >= 2 )) || usage_error "$1 needs a value"
+        repos+=($2)
+        shift
+        ;;
+      --repo=*) repos+=(${1#*=}) ;;
+      --) shift; break ;;
+      *) usage_error "unknown argument: $(show_arg "$1")" ;;
+    esac
+    shift
+  done
+  (( $# == 0 )) || usage_error "unexpected argument: $(show_arg "$1")"
+  [[ -n $spec ]] && parse_threshold $spec $spec_source
+
+  [[ -n ${HOME-} && -d $HOME ]] || die 'HOME is not set to a directory'
+  local repo
+  for repo in $repos; do
+    [[ -d $repo ]] || usage_error "--repo is not a directory: $(show_path $repo)"
+  done
+
+  # :a makes the paths absolute and drops doubled or trailing slashes without
+  # resolving symbolic links, so they still show under ~.
+  local home=${HOME:a}
+  local claude_dir=${${CLAUDE_CONFIG_DIR:-$home/.claude}:a}
+
+  read_free_space $home
+
+  # Kinds, in report order. docs/CLAUDE_CODE_DATA.md ("Kinds") owns the
+  # paths and their sources; change both together.
+  local -a kinds=(
+    transcripts tool-results paste-cache uploads file-history
+    claude-json-backups debug-logs plans shell-snapshots worktrees other
+  )
+  typeset -gA kind_bytes kind_files
+  local kind
+  for kind in $kinds; do
+    kind_bytes[$kind]=0
+    kind_files[$kind]=0
+  done
+
+  local c=$claude_dir
+  # Claude Code puts worktrees in a repository's .claude/worktrees, so they
+  # are found by repository, not under the data directory.
+  # Roots keep the path as given (:a), so they show under ~; they are compared
+  # and read where they resolve (:A), so a root that is a symbolic link is
+  # counted, and a root named twice, even through a link, is counted once.
+  local root=$home/.claude/worktrees
+  local -a worktree_roots=($root) seen=(${root:A})
+  for repo in $repos; do
+    root=${repo:a}/.claude/worktrees
+    (( ${seen[(Ie)${root:A}]} )) && continue
+    seen+=(${root:A})
+    worktree_roots+=($root)
+  done
+
+  # Session transcripts and set-aside transcripts, and everything else in
+  # each session's directory except tool results and MCP task state: subagent
+  # transcripts and any other session files. A project's memory directory
+  # is not swept, so it is not counted.
+  # (/) and (.) test each entry itself, and count_paths skips links, so a
+  # projects, project, session, or feedback directory that is a symbolic
+  # link is not entered.
+  local -a projects sessions feedback
+  projects=($c/projects(N/))
+  (( ${#projects} )) && projects=($c/projects/*(N/))
+  sessions=(${^projects}/^memory(N/))
+  feedback=($c/feedback(N/))
+  count_paths transcripts \
+    ${^projects}/*.jsonl*(N.) \
+    ${^sessions}/^(tool-results|mcp-tasks)(ND)
+  count_paths tool-results ${^sessions}/tool-results(N/)
+  count_paths paste-cache $c/paste-cache
+  count_paths uploads $c/uploads
+  count_paths file-history $c/file-history
+  count_paths claude-json-backups $c/backups
+  count_paths debug-logs $c/debug
+  count_paths plans $c/plans
+  count_paths shell-snapshots $c/shell-snapshots
+  # A root that lies inside another is counted with that one.
+  local -a count_roots
+  local r o
+  for r in $seen; do
+    for o in $seen; do
+      [[ $r == $o/* ]] && continue 2
+    done
+    count_roots+=($r)
+  done
+  count_paths worktrees $count_roots
+  # child-logs stays in ~/.claude even when CLAUDE_CONFIG_DIR moves the rest.
+  local -a skills plugins plugin_data
+  skills=($c/skills(N/))
+  plugins=($c/plugins(N/))
+  plugin_data=(${^plugins}/data(N/))
+  count_paths other \
+    ${^sessions}/mcp-tasks(N/) \
+    $home/.claude/child-logs $c/image-cache $c/dev-mods $c/session-env \
+    $c/tasks $c/feedback-bundles ${^feedback}/drafts $c/usage-data \
+    ${^skills}/.trash ${^plugins}/.trash ${^plugins}/mcpb \
+    ${^plugin_data}/.set-aside \
+    ${^plugins}/installed_plugins.set-aside.*.json(N.) \
+    ${^plugins}/installed_plugins.unreadable.*.kept(N.) \
+    $c/todos $c/statsig $c/logs
+
+  local percent
+  (( fs_total > 0 )) && percent=$(( fs_free * 100 / fs_total )) || percent=0
+  print -r -- "Home filesystem: $(show_size $fs_free) free of $(show_size $fs_total) ($percent%)"
+
+  local -i threshold=-1
+  if (( min_free_bytes >= 0 )); then
+    threshold=$min_free_bytes
+    print -r -- "Warning threshold: $(show_size $threshold) free"
+  elif (( min_free_percent >= 0 )); then
+    threshold=$(( fs_total * min_free_percent / 100 ))
+    print -r -- "Warning threshold: $min_free_percent% free ($(show_size $threshold))"
+  else
+    print -r -- 'Warning threshold: not set (use --min-free or CLAUDE_DATA_MIN_FREE)'
+  fi
+
+  if [[ -d $claude_dir ]]; then
+    print -r -- "Claude Code data in $(show_path $claude_dir):"
+  else
+    print -r -- "Claude Code data in $(show_path $claude_dir): directory not found"
+  fi
+  local -i total_bytes=0 total_files=0
+  for kind in $kinds; do
+    printf '  %-20s %12s %10d files\n' $kind "$(show_size ${kind_bytes[$kind]})" ${kind_files[$kind]}
+    total_bytes=$(( total_bytes + ${kind_bytes[$kind]} ))
+    total_files=$(( total_files + ${kind_files[$kind]} ))
+  done
+  printf '  %-20s %12s %10d files\n' total "$(show_size $total_bytes)" $total_files
+  local -a shown_roots
+  for repo in $worktree_roots; do
+    shown_roots+=("$(show_path $repo)")
+  done
+  print -r -- "Worktree roots counted: ${(j:, :)shown_roots}"
+
+  if (( threshold >= 0 && fs_free < threshold )); then
+    print -ru2 -- "$program: warning: $(show_size $fs_free) free on the home filesystem, below the $(show_size $threshold) threshold"
+    exit 1
+  fi
+}
+
+main "$@"
