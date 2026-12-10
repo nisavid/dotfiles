@@ -39,10 +39,12 @@ they win. The rules below restate them as they apply to Claude Code data.
    of the tarball read back from the store hashes the same as the local
    tarball. The uploaded `.sha256` file was computed locally, so comparing
    against it proves nothing. Then remove only files the tarball holds, and
-   of those only a file that belongs to no running session and whose current
-   content still hashes the same as its packed copy. A file that changed
-   after it was staged stays in place and is named in the report, so
-   removal never deletes content the archive does not hold.
+   of those only a file that belongs to no running session and whose content
+   hashes the same as its packed copy. Each file is first renamed aside in
+   its own directory, so no session can write to it under its old name while
+   it is checked, and only the renamed file is deleted. A file that fails a
+   check goes back under its own name, stays in place, and is named in the
+   report, so removal never deletes content the archive does not hold.
 5. **Only material with keeping value is archived.** Unique records that
    cannot be regenerated and that a later reader might need are archived. Of
    the material that would otherwise be archived, data that can be rebuilt
@@ -137,35 +139,52 @@ Each run covers the kinds and the age the owner agreed to.
    archive candidates into it, with paths relative to the data directory,
    and record the SHA-256 of each copy in a hash list kept beside the
    staging folder, not in it. Check every file in the staging folder with a
-   credential scanner. Each file that holds a credential, and each file the
+   credential scanner, which writes nothing into the staging folder: its
+   reports go beside it, and hold paths, never matched values. Each file that holds a credential, and each file the
    scanner cannot read as text, is deleted from the staging folder, dropped
    from the hash list, and listed by path. Never print, quote, or log a
    matched value.
 5. **Pack.** Pack the staging folder, and nothing else, into one tarball per
    effort in the README's layout, with its `MANIFEST.md` and `.sha256` file.
-   The manifest says which kinds, which age cutoff, which sessions, and which
-   files were left out and why. Read the tarball's file list back and compare
-   it with the hash list: they must name the same files.
+   Build them in a folder under the same rule as the staging folder: private
+   to the owner, outside every repository and synced folder. The manifest
+   says which kinds, which age cutoff, which sessions, and which files were
+   left out and why. Read the tarball's file list back and compare it with
+   the hash list: they must name the same files. If they differ, stop: store
+   nothing, remove nothing, then clean up and report as step 10 says.
 6. **Store.** Store the entry with the README's commands. Entries are
    write-once: a later run makes a new dated tarball.
-7. **Verify.** Read the tarball back from the store into an empty scratch
-   folder, by the README's restore command, and require its SHA-256 to equal
-   the local tarball's. If it differs or the read-back fails, stop: remove
-   nothing, then clean up and report as step 10 says.
-8. **Remove.** For each file that the verified tarball holds, remove the live
-   file only if it belongs to no running session and its current content
-   hashes the same as the copy recorded in the hash list; otherwise keep it
-   and list it in the report. Remove the files of the removed kinds that the
-   owner agreed to only if each is still older than the agreed age and
-   belongs to no running session. In both cases, keep the files kept in place by
-   step 3. Remove nothing else.
+7. **Verify.** Read the tarball back from the store into an empty folder
+   under the same rule as the staging folder, by the README's restore
+   command, and require its SHA-256 to equal the local tarball's. Then hash
+   each file in the read-back tarball and compare with the hash list: the
+   tarball must hold exactly the hash list's files, each with its recorded
+   hash. If anything differs or the read-back fails, stop: remove nothing,
+   then clean up and report as step 10 says.
+8. **Remove.** For each file that the verified tarball holds, other than
+   the files kept in place by step 3:
+   1. Rename the live file aside, in its own directory, to a name no session
+      uses. A session that writes to the old name from now on creates a new
+      file instead of changing this one.
+   2. Check the renamed file: it must belong to no running session, and its
+      content must hash the same as the copy recorded in the hash list.
+   3. If both hold, delete the renamed file. Otherwise rename it back; if a
+      new file has taken the old name meanwhile, keep both, the renamed one
+      under its aside name. Name every kept file in the report.
+
+   Remove the files of the removed kinds that the owner agreed to the same
+   way, with the check in item 2 being that each is still older than the
+   agreed age and belongs to no running session. Keep the files kept in
+   place by step 3. Remove nothing else.
 9. **Leave pointers.** In local notes and agent memory, name the store
    entry. In public text, write "the cold archive" and `<project>/<effort>`
    only.
-10. **Clean up and report.** Delete the staging folder and the hash list.
-    Do the same at whatever step a run stops, before reporting: the staging
-    folder holds copies of private data, and a run that stops during step 4
-    can leave files there that hold credentials. Then tell the owner,
+10. **Clean up and report.** Delete the staging folder, the hash list, the
+    scanner's reports, the local tarball with its `MANIFEST.md` and
+    `.sha256` copies, and the read-back folder, unless the cold archive's
+    README says to keep one of them. Do the same at whatever step a run
+    stops, before reporting: these hold copies of private data, and a run
+    that stops during step 4 can leave files that hold credentials. Then tell the owner,
     in a private channel: the entry, what was packed, what was left out and
     why, what stayed because it is cited, what stayed because it changed
     after staging or belongs to a running session, what was removed, and the

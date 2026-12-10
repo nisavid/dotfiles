@@ -28,10 +28,16 @@ the output of `df`. It never opens a data file and never prints file
 contents. Inside the data directory and the worktree roots it does not follow
 symbolic links: a link, whether to a file or to a directory at any depth, is
 neither counted nor entered. The data directory and each worktree root are
-read where they resolve. A directory it lacks permission to list, or a file
-it cannot measure, stops the check with exit status `3` rather than leaving
-a smaller total; a file that a running session removes while the check runs
-is left out. It prints paths under the home directory as `~/…`, even when
+read where they resolve. A directory it lacks permission to list or enter,
+or a file it cannot measure (for example, one whose path is longer than the
+system accepts), stops the check with exit status `3` rather than leaving a
+smaller total. A file is left out only when its name is gone from its
+directory, as when a running session removes it while the check runs. A
+worktree can hold directories that your user cannot read, such as those a
+rootless container created under another user ID; the check then exits `3`
+and names the directory. Fix that directory's permissions (for a rootless
+Podman container, through `podman unshare chmod`), or leave out the `--repo`
+that holds it. It prints paths under the home directory as `~/…`, even when
 the home directory is reached through a link. It changes nothing.
 
 ## Usage

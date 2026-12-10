@@ -426,7 +426,8 @@ if (( EUID != 0 )); then
   expect_kind total 8 8
   for spec in 000:.claude/paste-cache/sub 600:.claude/plans/sub \
     000:.claude/projects 000:.claude/projects/-p 000:.claude/projects/-p/$session \
-    600:.claude/feedback 000:.claude/skills 000:.claude/plugins 600:.claude \
+    600:.claude/feedback 000:.claude/skills 000:.claude/plugins 111:.claude/plugins \
+    600:.claude \
     600:src/locked/.claude; do
     locked=$home5/${spec#*:}
     chmod ${spec%%:*} $locked
@@ -437,6 +438,60 @@ if (( EUID != 0 )); then
   done
   rm -rf -- $home5
 fi
+
+# A file whose path is longer than the system accepts cannot be measured;
+# that is exit 3, not a file passed over as removed. zsh lists such a tree by
+# entering it one directory at a time, which this builds it by too; where the
+# shell cannot list it at all, the case does not apply and is skipped.
+home6=$test_dir/home6
+path_max=$(getconf PATH_MAX / 2>/dev/null) || path_max=4096
+[[ $path_max == <-> ]] || path_max=4096
+segment=
+segment=${(l:200::d:)segment}
+mkdir -p -- $home6/.claude/paste-cache
+(
+  cd -- $home6/.claude/paste-cache
+  repeat $(( path_max / 200 + 2 )); do
+    mkdir $segment && cd $segment
+  done
+  print -rn -- x >deep-file
+)
+deep=($home6/.claude/paste-cache/**/deep-file(ND.))
+if (( ${#deep} == 1 && ${#deep[1]} > path_max )); then
+  # The first directory whose path is too long is the one named.
+  run_check HOME=$home6 --bytes
+  (( code == 3 )) && [[ -z $out && $err == 'claude-data-disk-check: cannot read ~/.claude/paste-cache/'* &&
+    $err != *deep-file* ]] ||
+    fail "expected exit 3 naming a directory whose path is too long, got $code: $out${err[1,200]}"
+fi
+rm -rf -- $home6
+# The same for a file whose own name takes its path past the limit, in a
+# directory whose path is within it.
+home7=$test_dir/home7
+base=$home7/.claude/paste-cache
+name=${(l:40::f:)segment}
+mkdir -p -- $base
+(
+  cd -- $base
+  left=$(( path_max - 20 - ${#base} ))
+  while (( left > 201 )); do
+    mkdir $segment && cd $segment
+    left=$(( left - 201 ))
+  done
+  if (( left > 1 )); then
+    mkdir ${segment[1,left-1]} && cd ${segment[1,left-1]}
+  fi
+  print -rn -- x >$name
+)
+deep=($base/**/$name(ND.))
+deep_dir=${deep[1]-}
+deep_dir=${deep_dir:h}
+if (( ${#deep} == 1 && ${#deep[1]} > path_max && ${#deep_dir} < path_max )); then
+  run_check HOME=$home7 --bytes
+  (( code == 3 )) && [[ -z $out && $err == 'claude-data-disk-check: cannot read ~/.claude/paste-cache/'*/$name ]] ||
+    fail "expected exit 3 naming a file whose path is too long, got $code: $out${err[1,200]}"
+fi
+rm -rf -- $home7
 
 # A missing data directory reports zeros.
 run_check CLAUDE_CONFIG_DIR=$home/no-such-dir --bytes

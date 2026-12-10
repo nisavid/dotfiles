@@ -7,9 +7,10 @@
 # It reads file metadata only (names, types and sizes, through stat). It never
 # opens a data file and never prints file contents. Inside the data directory
 # and the worktree roots it does not follow symbolic links; the data directory
-# and each worktree root are read where they resolve. A directory it cannot
-# list, or a file it cannot measure, is a failure (exit 3), never a smaller
-# total. See docs/CLAUDE_CODE_DATA.md in the dotfiles repository.
+# and each worktree root are read where they resolve. A directory it lacks
+# permission to list or enter, or a file it cannot measure, is a failure
+# (exit 3), never a smaller total. See docs/CLAUDE_CODE_DATA.md in the
+# dotfiles repository.
 set -euo pipefail
 
 # Any failure errexit would act on is exit 3, so that exit 1 always means low
@@ -185,11 +186,28 @@ read_free_space() {
 # Live sessions add and remove files while this runs, so something that is
 # gone by the time it is checked is passed over.
 
+# True when $1 is gone: its name is no longer listed in its directory. A
+# failed stat alone does not show that, since a path too long for the system
+# or an I/O error fails it too, and -e repeats the same stat. Exit 3 when the
+# directory cannot be listed, so that a listing it could not make is never
+# taken for a removal.
+unlisted() {
+  emulate -L zsh -o no_unset
+  local dir=${1:h}
+  local -a left=($dir/*(DN))
+  (( ${left[(Ie)$1]} )) && return 1
+  if [[ ! -d $dir ]]; then
+    check_absent $dir
+    return 0
+  fi
+  [[ -r $dir && -x $dir ]] || die "cannot read $(show_path $dir)"
+}
+
 # Exit 3 unless directory $1 can be listed and entered, or is gone.
 check_dir() {
   emulate -L zsh -o no_unset
   [[ -r $1 && -x $1 ]] && return 0
-  [[ -e $1 || -L $1 ]] || return 0
+  [[ -e $1 || -L $1 ]] || { unlisted $1 && return 0 }
   die "cannot read $(show_path $1)"
 }
 
@@ -251,17 +269,14 @@ count_paths() {
   done
   (( ${#files} )) || return 0
   if ! zstat -N -A sizes +size -- $files 2>/dev/null; then
-    # A file vanished or could not be read; measure them one at a time. A
-    # directory that lost its search permission after it was checked hides
-    # its files from -e as well, so check_absent tells that from a removal.
+    # A file vanished or could not be read; measure them one at a time, and
+    # leave out only a file whose name is gone from its directory.
     sizes=()
     for file in $files; do
       if zstat -N -A one +size -- $file 2>/dev/null; then
         sizes+=($one)
-      elif [[ -e $file || -L $file ]]; then
+      elif [[ -e $file || -L $file ]] || ! unlisted $file; then
         die "cannot read $(show_path $file)"
-      else
-        check_absent $file
       fi
     done
   fi
