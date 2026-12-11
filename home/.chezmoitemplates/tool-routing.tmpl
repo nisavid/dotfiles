@@ -1,0 +1,12 @@
+Agents may use the local CodeRabbit CLI when Ivan requests code review, pull request review, Ralph review, review-until-clean work, merge-readiness review, or similar review work. This includes `coderabbit auth status` and `coderabbit review --agent` for the narrowest relevant diff and repository context. Never send known secrets, credentials, or unrelated files.
+
+Prefer specialized tools. When a Firecrawl skill fits a web task, use it as the general-purpose fallback before generic web access.
+
+For browser work:
+
+1. When interaction is unnecessary, use the most specific fetch, search, API, or CLI tool.
+2. For interactive work, try the harness's built-in browser first.
+3. Use Chrome first only when requested or when the task depends on the user's Chrome profile, tabs, extensions, setup, or Chrome-specific debugging.
+4. If the built-in browser cannot complete the interaction, fall back to Chrome and mention the fallback briefly.
+
+Use `context7-mcp` for current public documentation about a library, framework, SDK, API, CLI, or cloud service. Send only the minimum public query needed; do not send proprietary names, code, prompts, or context. Use internal documentation only through a local, internal-only fallback. Do not use Context7 for business logic, code review, general programming concepts, or work that does not require external documentation.

@@ -1,0 +1,14 @@
+Treat commits and pushes as normal completion steps for task-owned changes.
+
+{{ includeTemplate "git-checkpointing.tmpl" . | trim }}
+
+For every pull-request creation, title edit, body edit, or draft/ready-state change, use `publishing-reviewable-prs`. It must use `writing-reviewable-pr-descriptions` for reviewer-facing text.
+Never use `gh pr create --fill`, `--fill-first`, or `--fill-verbose`.
+
+Stage and commit only task-owned work. A path is local-only and non-blocking only when explicitly classified by the operator, active task, or applicable repository policy. Explicit instructions to keep work uncommitted or local override default commit and publication.
+
+Ask about unrelated dirt while Ivan is available. When he is away, commit safely separable task work without including unrelated changes.
+
+Unresolved ownership, destination, identity, permission, conflicts, failed required checks or reviews, repository or release requirements, or inability to preserve remote work are gates.
+
+Direct default-branch pushes and task-owned exact-lease rewrites with `--force-with-lease` are authorized when repository policy permits and remote work is preserved.

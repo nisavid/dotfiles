@@ -43,7 +43,23 @@ claude_cards_rule="$source_root/dot_claude/rules/question-cards-stand-alone.md"
 typography_partial_name=distinctive-typography.tmpl
 typography_partial="$source_root/.chezmoitemplates/$typography_partial_name"
 claude_typography_rule_template="$source_root/dot_claude/rules/distinctive-typography.md.tmpl"
+# Antigravity reads the rules from three files: the public part of
+# ~/.gemini/GEMINI.md, which a modify template manages beside foreign content,
+# the public ~/.gemini/AGENTS.md, and the private ~/.gemini/config/AGENTS.md.
+antigravity_gemini_modifier="$source_root/dot_gemini/modify_GEMINI.md"
+antigravity_gemini_partial_name=antigravity-gemini-md.tmpl
+antigravity_gemini_partial="$source_root/.chezmoitemplates/$antigravity_gemini_partial_name"
+antigravity_agents_template="$source_root/dot_gemini/AGENTS.md.tmpl"
+antigravity_private_template="$source_root/dot_gemini/config/private_AGENTS.md.tmpl"
+gemini_warning_script="$source_root/run_after_warn-gemini-cli-reads-agent-rules.sh"
+# Sections of the shared policy that both Codex and Antigravity include.
+policy_section_partials=(
+  development-work.tmpl git-publication.tmpl writing.tmpl question-follow-through.tmpl
+  checklists.tmpl delegation.tmpl tool-routing.tmpl captures-and-sites.tmpl general-policy.tmpl
+)
 rendered=$(mktemp "${TMPDIR:-/tmp}/global-agents-policy.XXXXXX")
+antigravity_scratch=$(mktemp -d "${TMPDIR:-/tmp}/global-agents-antigravity.XXXXXX")
+chmod 700 "$antigravity_scratch"
 size_check_stderr=$(mktemp "${TMPDIR:-/tmp}/global-agents-size-check.XXXXXX")
 target_state=$(mktemp "${TMPDIR:-/tmp}/global-agents-state.XXXXXX")
 git_policy=$(mktemp "${TMPDIR:-/tmp}/global-agents-git-policy.XXXXXX")
@@ -75,6 +91,9 @@ render_claude_artifact_store_rule_template=$claude_artifact_store_rule_template
 render_claude_question_rule_template=$claude_question_rule_template
 render_claude_cards_rule=$claude_cards_rule
 render_claude_typography_rule_template=$claude_typography_rule_template
+render_antigravity_gemini_modifier=$antigravity_gemini_modifier
+render_antigravity_agents_template=$antigravity_agents_template
+render_antigravity_private_template=$antigravity_private_template
 render_fixture=
 chmod 600 "$rendered"
 chmod 600 "$target_state"
@@ -84,7 +103,7 @@ chmod 600 "$claude_cold_archive_rule"
 chmod 600 "$cold_archive_policy"
 chmod 600 "$claude_artifact_store_rule"
 chmod 600 "$artifact_store_policy"
-trap 'rm -f "$rendered" "$size_check_stderr" "$target_state" "$git_policy" "$pr_policy" "$claude_rule" "$claude_state" "$claude_git_rule" "$identity_policy" "$claude_review_rule" "$review_policy" "$claude_cross_harness_rule" "$cross_harness_policy" "$claude_cold_archive_rule" "$cold_archive_policy" "$claude_artifact_store_rule" "$artifact_store_policy" "$claude_question_rule" "$question_policy" "$cards_expected" "$claude_typography_rule"; [[ -z $render_fixture ]] || rm -rf "$render_fixture"' EXIT
+trap 'rm -f "$rendered" "$size_check_stderr" "$target_state" "$git_policy" "$pr_policy" "$claude_rule" "$claude_state" "$claude_git_rule" "$identity_policy" "$claude_review_rule" "$review_policy" "$claude_cross_harness_rule" "$cross_harness_policy" "$claude_cold_archive_rule" "$cold_archive_policy" "$claude_artifact_store_rule" "$artifact_store_policy" "$claude_question_rule" "$question_policy" "$cards_expected" "$claude_typography_rule"; rm -rf "$antigravity_scratch"; [[ -z $render_fixture ]] || rm -rf "$render_fixture"' EXIT
 
 fail() {
   print -u2 -- "global AGENTS policy: $1"
@@ -283,6 +302,19 @@ if [[ ${GLOBAL_AGENTS_POLICY_PUBLIC_ONLY:-0} == 1 ]]; then
   cp -p -- "$question_partial" "$render_fixture/.chezmoitemplates/$question_partial_name"
   cp -p -- "$typography_partial" "$render_fixture/.chezmoitemplates/$typography_partial_name"
   cp -p -- "$source_root/.chezmoitemplates/outcome-reassessment.tmpl" "$render_fixture/.chezmoitemplates/outcome-reassessment.tmpl"
+  for partial in $policy_section_partials "$antigravity_gemini_partial_name"; do
+    cp -p -- "$source_root/.chezmoitemplates/$partial" "$render_fixture/.chezmoitemplates/$partial"
+  done
+  mkdir -m 700 "$render_fixture/dot_gemini" "$render_fixture/dot_gemini/config"
+  render_antigravity_gemini_modifier="$render_fixture/dot_gemini/${antigravity_gemini_modifier:t}"
+  cp -p -- "$antigravity_gemini_modifier" "$render_antigravity_gemini_modifier"
+  render_antigravity_agents_template="$render_fixture/dot_gemini/${antigravity_agents_template:t}"
+  cp -p -- "$antigravity_agents_template" "$render_antigravity_agents_template"
+  render_antigravity_private_template="$render_fixture/dot_gemini/config/${antigravity_private_template:t}"
+  awk '
+    !($0 ~ /include[[:space:]]+"\.private-(agents|cold-archive|artifact-store)\.md\.age"[[:space:]]*\|[[:space:]]*decrypt/)
+  ' "$antigravity_private_template" > "$render_antigravity_private_template"
+  chmod 644 "$render_antigravity_private_template"
   cp -p -- "$source_root/.chezmoiignore" "$render_fixture/.chezmoiignore"
   mkdir -m 700 "$render_fixture/.chezmoidata"
   sed 's/^publicFixture = false$/publicFixture = true/' \
@@ -1006,5 +1038,293 @@ done
 
 ! grep -Fq -- 'Installs the complete skill and symlink set' "$encryption_doc" || \
   fail "encryption documentation claims authoritative complete-set installation"
+
+# Antigravity carries the same rules from the same partials and envelopes. It
+# reads them from three files, each below the 24,000-byte cap its built-in
+# documentation sets for one rule file. Only ~/.gemini/config/AGENTS.md carries
+# private text: Gemini CLI reads ~/.gemini/GEMINI.md by default.
+for source_file in "$antigravity_gemini_modifier" "$antigravity_gemini_partial" "$antigravity_agents_template" "$antigravity_private_template" "$gemini_warning_script"; do
+  [[ -f $source_file && ! -L $source_file ]] || fail "${source_file:t} is missing or is not a plain file"
+  [[ $(mode_of "$source_file") == 644 ]] || fail "${source_file:t} source mode must be 0644"
+  [[ $(git -C "$repo_root" ls-files --stage -- "${source_file#$repo_root/}" | awk '{print $1}') == 100644 ]] ||
+    fail "${source_file:t} Git mode must be 100644"
+done
+for partial in $policy_section_partials; do
+  [[ -f "$source_root/.chezmoitemplates/$partial" ]] || fail "$partial partial is missing"
+  [[ $(mode_of "$source_root/.chezmoitemplates/$partial") == 644 ]] || fail "$partial partial mode must be 0644"
+  [[ $(grep -Fc -- "includeTemplate \"$partial\"" "$template") == 1 ]] ||
+    fail "Codex policy must include the $partial partial exactly once"
+done
+[[ $(chezmoi -S "$source_root" target-path "$antigravity_gemini_modifier") == "$HOME/.gemini/GEMINI.md" ]] ||
+  fail "Antigravity GEMINI.md modifier targets the wrong file"
+[[ $(chezmoi -S "$source_root" target-path "$antigravity_agents_template") == "$HOME/.gemini/AGENTS.md" ]] ||
+  fail "Antigravity AGENTS.md template targets the wrong file"
+[[ $(chezmoi -S "$source_root" target-path "$antigravity_private_template") == "$HOME/.gemini/config/AGENTS.md" ]] ||
+  fail "Antigravity private rules template targets the wrong file"
+# chezmoi reads a modify template only without the .tmpl suffix, and drops
+# every line holding the directive.
+grep -Fxq -- '{{- /* chezmoi:modify-template */ -}}' "$antigravity_gemini_modifier" ||
+  fail "Antigravity GEMINI.md modifier is not a modify template"
+
+# The public files name no envelope and no private partial.
+for public_source in "$antigravity_gemini_modifier" "$antigravity_gemini_partial" "$antigravity_agents_template" \
+  "$source_root/.chezmoitemplates/"${^policy_section_partials}; do
+  ! grep -Eq 'decrypt|\.private-|git-identity-defaults' "$public_source" ||
+    fail "${public_source:t} carries private text into a file Gemini CLI can read"
+done
+# Each envelope the other harnesses render reaches Antigravity once, in the
+# private file.
+for envelope in .private-agents.md.age .private-cold-archive.md.age .private-artifact-store.md.age; do
+  [[ $(grep -Fc -- "include \"$envelope\" | decrypt" "$antigravity_private_template") == 1 ]] ||
+    fail "Antigravity private rules must include $envelope exactly once"
+done
+[[ $(grep -Fc -- 'includeTemplate "git-identity-defaults.tmpl"' "$antigravity_private_template") == 1 ]] ||
+  fail "Antigravity private rules must include the Git identity partial exactly once"
+
+antigravity_gemini_full="$antigravity_scratch/gemini-full.md"
+antigravity_gemini_rules="$antigravity_scratch/gemini-rules.md"
+antigravity_agents="$antigravity_scratch/agents.md"
+antigravity_private="$antigravity_scratch/private-agents.md"
+antigravity_state="$antigravity_scratch/state.json"
+render_antigravity_gemini() {
+  (
+    cd "$render_source_root"
+    chezmoi -S "$render_source_root" execute-template --with-stdin --file "$render_antigravity_gemini_modifier"
+  )
+}
+(
+  umask 077
+  render_antigravity_gemini < /dev/null > "$antigravity_gemini_full"
+  cd "$render_source_root"
+  chezmoi -S "$render_source_root" execute-template < "$render_antigravity_agents_template" > "$antigravity_agents"
+  chezmoi -S "$render_source_root" execute-template < "$render_antigravity_private_template" > "$antigravity_private"
+)
+[[ $(mode_of "$antigravity_private") == 600 ]] || fail "rendered Antigravity private rules must be 0600"
+antigravity_begin='<!-- dotfiles global agent rules: begin -->'
+antigravity_end='<!-- dotfiles global agent rules: end -->'
+antigravity_gemini_body=$(render_partial "$antigravity_gemini_partial_name")
+[[ -n $antigravity_gemini_body ]] || fail "Antigravity GEMINI.md rules render empty"
+print -r -- "$antigravity_gemini_body" > "$antigravity_gemini_rules"
+[[ $(<"$antigravity_gemini_full") == "$antigravity_begin"$'\n'"$antigravity_gemini_body"$'\n'"$antigravity_end" ]] ||
+  fail "a new Antigravity GEMINI.md is not the managed rules between their markers"
+
+chezmoi -S "$render_source_root" dump --format json "$HOME/.gemini/AGENTS.md" > "$antigravity_state"
+jq -e --rawfile contents "$antigravity_agents" '.[".gemini/AGENTS.md"] | .perm == 420 and .contents == $contents' \
+  "$antigravity_state" > /dev/null || fail "Antigravity AGENTS.md target is not its rendering with mode 0644"
+(
+  umask 077
+  chezmoi -S "$render_source_root" dump --format json "$HOME/.gemini/config/AGENTS.md" > "$antigravity_state"
+)
+jq -e --rawfile contents "$antigravity_private" '.[".gemini/config/AGENTS.md"] | .perm == 384 and .contents == $contents' \
+  "$antigravity_state" > /dev/null || fail "Antigravity private rules target is not its rendering with mode 0600"
+: > "$antigravity_state"
+
+section_of() {
+  awk -v heading="## $2" '
+    $0 == heading { found = 1; next }
+    found && (/^## / || /^<!-- /) { exit }
+    found { print }
+  ' "$1"
+}
+# Each shared section reaches Antigravity in exactly the words Codex gets.
+typeset -A antigravity_section_file=(
+  'Development Work' "$antigravity_gemini_rules"
+  'Git Checkpoints And Publication' "$antigravity_gemini_rules"
+  'Review Before Shipping' "$antigravity_gemini_rules"
+  'Cross-Harness Work' "$antigravity_gemini_rules"
+  'Pull Requests And Issues' "$antigravity_agents"
+  'Delegation' "$antigravity_agents"
+  'Tool Routing' "$antigravity_agents"
+  'Captures And Sites' "$antigravity_agents"
+  'Git Identity' "$antigravity_private"
+  'Writing' "$antigravity_private"
+  'Cold Archive' "$antigravity_private"
+  'Local Artifact Store' "$antigravity_private"
+)
+for heading in ${(k)antigravity_section_file}; do
+  [[ $(section_of "$antigravity_section_file[$heading]" "$heading") == "$(section_of "$rendered" "$heading")" ]] ||
+    fail "Antigravity $heading section differs from the Codex one"
+done
+general_policy=$(render_partial general-policy.tmpl)
+antigravity_general_policy=$(section_of "$antigravity_private" 'General Policy')
+if [[ ${GLOBAL_AGENTS_POLICY_PUBLIC_ONLY:-0} == 1 ]]; then
+  [[ $antigravity_general_policy == $'\n'"$general_policy" ]] ||
+    fail "public Antigravity General Policy is not the shared partial"
+else
+  private_agents=$(
+    cd "$source_root"
+    chezmoi -S "$source_root" execute-template '{{ include ".private-agents.md.age" | decrypt | trim }}'
+  )
+  [[ $private_agents == *[^[:space:]]* ]] || fail "private agents section renders empty"
+  [[ $antigravity_general_policy == $'\n'"$general_policy"$'\n\n'"$private_agents" ]] ||
+    fail "Antigravity General Policy is not the shared partial and the private section"
+  [[ $(section_of "$rendered" 'General Policy') == $'\n'"$general_policy"$'\n\n'"$private_agents"* ]] ||
+    fail "Codex General Policy is not the shared partial and the private section"
+  private_agents=
+fi
+[[ $(section_of "$antigravity_agents" 'Mislabeled Versions') == $'\n'"$(render_partial mislabeled-versions.tmpl)" ]] ||
+  fail "Antigravity Mislabeled Versions section is not the shared partial"
+# Antigravity names its own question tool and headless mode around the shared
+# partial, and keeps the Codex follow-through paragraphs.
+antigravity_question_lead="Whenever you need Ivan's attention, call the \`ask_question\` tool in the same turn: for a decision or approval, a list of options, \"which do you want?\", a clarification, a blocker that needs him, \"tell Ivan\", or an action only he can take, even when the question is a plain yes or no. The question must be answerable from its own text."
+antigravity_question_format='Put the recommended option first, marked "(Recommended)" as the tool asks, and the facts in the question itself; the tool'"'"'s options are bare answers.'
+antigravity_question_fallback='A subagent or a headless run (`agy -p`) is without the tool even when `ask_question` is listed, and so is a turn that lists no question tool: hand the question back by ending the turn with it.'
+[[ $(section_of "$antigravity_gemini_rules" Interaction) == $'\n'"$antigravity_question_lead $antigravity_question_format $question"$'\n\n'"$antigravity_question_fallback"$'\n\n'"$codex_question_wait"$'\n\n'"$codex_question_recovery" ]] ||
+  fail "Antigravity Interaction section is not its lead and option format, the shared partial, its fallback, and the follow-through"
+
+# Every heading appears once across the three files, and they cover every
+# Codex section except the Codex Context7 block, plus Mislabeled Versions.
+antigravity_headings=$(cat "$antigravity_gemini_rules" "$antigravity_agents" "$antigravity_private" | grep '^## ' | sort)
+[[ -z $(print -r -- "$antigravity_headings" | uniq -d) ]] || fail "Antigravity rules repeat a section heading"
+expected_headings=$(
+  { awk '/^<!-- context7 -->$/ { exit } /^## / { print }' "$rendered"; print -r -- '## Mislabeled Versions'; } | sort
+)
+[[ $antigravity_headings == "$expected_headings" ]] ||
+  fail "Antigravity sections differ from the Codex sections plus Mislabeled Versions"
+
+# Every partial the Codex policy or a Claude rule includes, at any depth,
+# reaches Antigravity exactly once, and no Antigravity source copies a
+# sentence of one. Claude-only plain rules are listed by name, so a new one
+# needs a decision here.
+python3 - "$render_source_root" "$source_root" "$antigravity_gemini_rules" "$antigravity_agents" "$antigravity_private" -- \
+  "$antigravity_gemini_modifier" "$antigravity_gemini_partial" "$antigravity_agents_template" "$antigravity_private_template" <<'PY'
+import re
+import subprocess
+import sys
+from pathlib import Path
+
+args = sys.argv[1:]
+split = args.index("--")
+render_root, source_root, gemini, agents, private = args[:split]
+ag_sources = [Path(p).read_text(encoding="utf-8") for p in args[split + 1:]]
+templates = Path(source_root) / ".chezmoitemplates"
+codex = Path(source_root) / "dot_codex" / "private_AGENTS.md.tmpl"
+claude_rules = Path(source_root) / "dot_claude" / "rules"
+combined = "\n".join(Path(p).read_text(encoding="utf-8") for p in (gemini, agents, private))
+include = re.compile(r'includeTemplate "([^"]+)"')
+
+def names(text):
+    return include.findall(text)
+
+todo = names(Path(codex).read_text(encoding="utf-8"))
+for rule in sorted(Path(claude_rules).glob("*.tmpl")):
+    todo += names(rule.read_text(encoding="utf-8"))
+seen = set()
+while todo:
+    name = todo.pop()
+    if name in seen:
+        continue
+    seen.add(name)
+    todo += names((templates / name).read_text(encoding="utf-8"))
+for name in sorted(seen):
+    text = subprocess.run(
+        ["chezmoi", "-S", render_root, "execute-template", '{{ includeTemplate "%s" . | trim }}' % name],
+        cwd=render_root, check=True, capture_output=True, text=True,
+    ).stdout
+    if not text.strip():
+        sys.exit(f"global AGENTS policy: {name} renders empty")
+    if combined.count(text) != 1:
+        sys.exit(f"global AGENTS policy: Antigravity must carry the {name} partial exactly once")
+    for sentence in re.split(r"(?<=\.) |\n", text):
+        if len(sentence) >= 30 and "{{" not in sentence and any(sentence in source for source in ag_sources):
+            sys.exit(f"global AGENTS policy: an Antigravity source copies {name} text instead of including it")
+
+increment = (Path(claude_rules) / "increment-definition.md.tmpl").read_text(encoding="utf-8").strip()
+if combined.count(increment) != 1:
+    sys.exit("global AGENTS policy: Antigravity must carry the increment-definition rule exactly once")
+plain = sorted(p.name for p in Path(claude_rules).glob("*.md"))
+if plain != ["auto-fix.md", "loom-kit.md", "question-cards-stand-alone.md"]:
+    sys.exit(f"global AGENTS policy: decide whether Antigravity carries the Claude-only rules {plain}")
+PY
+
+# Sizes: each file stays below the per-file cap, GEMINI.md keeps 2,000 bytes
+# for the foreign content it holds (the installer's Context7 block is about
+# 1,300), and the three together stay within the 20,000-token rules budget at a
+# conservative 3 bytes per token. Workspace rules share that budget.
+antigravity_reserve=2000
+for rendered_file in "$antigravity_gemini_full" "$antigravity_agents" "$antigravity_private"; do
+  file_bytes=$(wc -c < "$rendered_file" | tr -d ' ')
+  file_limit=24000
+  [[ $rendered_file != "$antigravity_gemini_full" ]] || file_limit=$((24000 - antigravity_reserve))
+  ((file_bytes <= file_limit)) ||
+    fail "${rendered_file:t} is $file_bytes bytes, too close to Antigravity's 24,000-byte rule file cap"
+  ! grep -Fq -- '@[' "$rendered_file" || fail "${rendered_file:t} carries Antigravity include syntax"
+done
+total_bytes=$(cat "$antigravity_gemini_full" "$antigravity_agents" "$antigravity_private" | wc -c | tr -d ' ')
+((total_bytes + antigravity_reserve <= 60000)) ||
+  fail "Antigravity rules are $total_bytes bytes, above the 20,000-token rules budget at 3 bytes per token"
+: > "$antigravity_private"
+
+# The modify template keeps every byte outside its markers: an installer's
+# Context7 block, text before the markers, and a stale managed region.
+antigravity_foreign=$'<!-- context7 -->\nfixture instruction\n<!-- context7 -->\n'
+antigravity_managed=$(<"$antigravity_gemini_full")$'\n'
+[[ "$(print -rn -- "$antigravity_foreign" | render_antigravity_gemini; print -n .)" == "$antigravity_managed"$'\n'"$antigravity_foreign." ]] ||
+  fail "Antigravity GEMINI.md does not keep the Context7 block after the managed rules"
+[[ "$(print -rn -- "$antigravity_managed"$'\n'"$antigravity_foreign" | render_antigravity_gemini; print -n .)" == "$antigravity_managed"$'\n'"$antigravity_foreign." ]] ||
+  fail "a second Antigravity GEMINI.md render changes the file"
+[[ "$(print -rn -- $'intro\n\n'"$antigravity_begin"$'\nstale rule\n'"$antigravity_end"$'\n\n'"$antigravity_foreign" | render_antigravity_gemini; print -n .)" == "$antigravity_managed"$'\nintro\n\n'"$antigravity_foreign." ]] ||
+  fail "Antigravity GEMINI.md does not replace a stale managed region and keep the text around it"
+# The region is replaced, not duplicated, when its end marker ends the file,
+# carries trailing spaces or tabs, or the file uses CRLF line endings.
+[[ "$(print -rn -- $'intro\n\n'"$antigravity_begin"$'\nstale rule\n'"$antigravity_end" | render_antigravity_gemini; print -n .)" == "$antigravity_managed"$'\nintro\n\n.' ]] ||
+  fail "Antigravity GEMINI.md does not replace a managed region whose end marker ends the file"
+[[ "$(print -rn -- "$antigravity_begin"$'\nstale rule\n'"$antigravity_end"$' \t\n\n'"$antigravity_foreign" | render_antigravity_gemini; print -n .)" == "$antigravity_managed"$'\n'"$antigravity_foreign." ]] ||
+  fail "Antigravity GEMINI.md does not replace a managed region whose end marker has trailing spaces or tabs"
+antigravity_crlf=$'\r\n'
+antigravity_foreign_crlf=${antigravity_foreign//$'\n'/$antigravity_crlf}
+[[ "$(print -rn -- "$antigravity_begin${antigravity_crlf}stale rule$antigravity_crlf$antigravity_end$antigravity_crlf$antigravity_crlf$antigravity_foreign_crlf" | render_antigravity_gemini; print -n .)" == "$antigravity_managed"$'\n'"$antigravity_foreign_crlf." ]] ||
+  fail "Antigravity GEMINI.md does not replace a CRLF managed region and keep the CRLF Context7 block"
+
+# Through chezmoi itself, in a scratch home: an existing GEMINI.md holding only
+# the Context7 block gains the rules above it, keeps its mode, and a second
+# apply changes nothing.
+antigravity_fixture="$antigravity_scratch/apply"
+mkdir -p "$antigravity_fixture/source/dot_gemini" "$antigravity_fixture/home/.gemini"
+cp -pR -- "$render_source_root/.chezmoitemplates" "$antigravity_fixture/source/"
+cp -p -- "$antigravity_gemini_modifier" "$antigravity_fixture/source/dot_gemini/"
+touch "$antigravity_fixture/config.toml"
+antigravity_chezmoi=(env HOME="$antigravity_fixture/home" chezmoi --config "$antigravity_fixture/config.toml"
+  -S "$antigravity_fixture/source" -D "$antigravity_fixture/home"
+  --cache "$antigravity_fixture/cache" --persistent-state "$antigravity_fixture/state.boltdb")
+print -rn -- "$antigravity_foreign" > "$antigravity_fixture/home/.gemini/GEMINI.md"
+chmod 644 "$antigravity_fixture/home/.gemini/GEMINI.md"
+"${antigravity_chezmoi[@]}" apply
+[[ "$(<"$antigravity_fixture/home/.gemini/GEMINI.md"; print -n .)" == "$antigravity_managed"$'\n'"$antigravity_foreign." ]] ||
+  fail "chezmoi apply does not put the rules above the Context7 block in GEMINI.md"
+[[ $(mode_of "$antigravity_fixture/home/.gemini/GEMINI.md") == 644 ]] ||
+  fail "chezmoi apply changes the mode of the public GEMINI.md"
+"${antigravity_chezmoi[@]}" verify || fail "a second chezmoi apply would change GEMINI.md"
+
+# The Gemini CLI check runs on every apply on this host. It warns, and asks for
+# Ivan's decision, only when a gemini command is on the path; it never fails
+# the apply.
+gemini_bin="$antigravity_scratch/gemini-bin"
+empty_bin="$antigravity_scratch/empty-bin"
+mkdir -p "$gemini_bin" "$empty_bin"
+print -r -- '#!/bin/sh' > "$gemini_bin/gemini"
+chmod 755 "$gemini_bin/gemini"
+sh_bin=$(command -v sh)
+cat_dir=${$(command -v cat):h}
+gemini_warning=$(PATH="$gemini_bin:$cat_dir" "$sh_bin" "$gemini_warning_script" 2>&1 >/dev/null) ||
+  fail "Gemini CLI check fails the apply when gemini is on the path"
+[[ $gemini_warning == *"a gemini command is on the path ($gemini_bin/gemini)"* ]] ||
+  fail "Gemini CLI check does not name the gemini command it found"
+[[ ${gemini_warning//$'\n'/ } == *"Ivan's decision is needed before Gemini CLI receives the private text"* ]] ||
+  fail "Gemini CLI warning does not ask for Ivan's decision"
+[[ -z $(PATH="$gemini_bin:$cat_dir" "$sh_bin" "$gemini_warning_script" 2>/dev/null) ]] ||
+  fail "Gemini CLI check writes to standard output"
+gemini_warning=$(PATH="$empty_bin" "$sh_bin" "$gemini_warning_script" 2>&1) ||
+  fail "Gemini CLI check fails the apply when gemini is absent"
+[[ -z $gemini_warning ]] || fail "Gemini CLI check warns when no gemini command is on the path"
+
+grep -Fq -- 'Antigravity'"'"'s mode-`0600` `~/.gemini/config/AGENTS.md` target' "$encryption_doc" ||
+  fail "encryption policy does not authorize the Antigravity private rules target and mode"
+for envelope in .private-agents.md.age .private-cold-archive.md.age .private-artifact-store.md.age .private-git-identities.toml.age; do
+  awk -v entry="- \`home/$envelope\`" 'index($0, entry) == 1' "$encryption_doc" | grep -Fq -- '~/.gemini/config/AGENTS.md' ||
+    fail "encryption policy does not list the Antigravity target for $envelope"
+done
+grep -Fq -- '`run_after_warn-gemini-cli-reads-agent-rules.sh`' "$encryption_doc" ||
+  fail "encryption policy does not name the Gemini CLI check"
 
 print -- 'global AGENTS policy: ok'
