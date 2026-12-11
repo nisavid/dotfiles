@@ -22,13 +22,15 @@ Dot-prefixed ciphertext files are source-only data. Chezmoi ignores them as targ
 - `home/.private-prd-01.toml.age` is a source-only private requirements catalog with no plaintext target. Its model, migration, repository, and workflow selections are empty; disclosure guards remain encrypted.
 
 Antigravity reads Ivan's global agent rules from three files. Only
-`~/.gemini/config/AGENTS.md` carries private text; `~/.gemini/GEMINI.md` and
-`~/.gemini/AGENTS.md` carry public rules alone, because Gemini CLI reads
-`~/.gemini/GEMINI.md` by default. Antigravity sends all three to its models in
-every run. Gemini CLI can be set to read the other files, so the
-`run_after_warn-gemini-cli-reads-agent-rules.sh` script warns on every apply
-when a `gemini` command is on the path, and Ivan decides before Gemini CLI
-receives the private text.
+`~/.gemini/config/AGENTS.md` carries private text; `~/.gemini/GEMINI.md`
+and `~/.gemini/AGENTS.md` carry public rules alone, because Gemini CLI
+reads `~/.gemini/GEMINI.md` by default. Antigravity's documentation
+lists all three as global rules, so their text, the private file's
+included, can reach its models in any run; when its rules budget runs
+short, it may list a file by path only. Gemini CLI can be set to read
+the other files, so the `run_after_warn-gemini-cli-reads-agent-rules.sh`
+script warns on every apply when a `gemini` command is on the path, and
+Ivan decides before Gemini CLI receives the private text.
 
 Do not add a plaintext private partial, deployment catalog, identity registry,
 skill path, or skill body to the source tree.
