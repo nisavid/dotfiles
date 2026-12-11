@@ -10,7 +10,9 @@ procedure, still a draft awaiting the owner's approval:
 [Archiving old Claude Code data](agents/claude-data-archive.md).
 
 chezmoi installs the check as `~/.local/bin/claude-data-disk-check` on Linux
-and macOS. It is a command you run; nothing schedules it.
+and macOS. On Linux, a user timer also runs it daily and shows a desktop
+notification when free space is low or the check fails; see
+[Daily check on Linux](#daily-check-on-linux).
 
 ## What it does and does not do
 
@@ -60,8 +62,8 @@ claude-data-disk-check --bytes          # exact byte counts
 The owner sets the threshold. `CLAUDE_DATA_MIN_FREE` gives a default for
 `--min-free`, and the option overrides it; an empty `--min-free` is a usage
 error, and an empty `CLAUDE_DATA_MIN_FREE` means no threshold. With neither,
-the check reports and never warns. No managed default is set; whether to add
-one, and its value, is open for the owner. `CLAUDE_CONFIG_DIR`, the variable
+the check reports and never warns. The daily timer passes its own threshold;
+a check you run by hand has none unless you give one. `CLAUDE_CONFIG_DIR`, the variable
 Claude Code itself reads, moves the data directory; the default is
 `~/.claude`.
 
@@ -72,6 +74,46 @@ read, a `HOME` that is not a directory, data that cannot be read, or output
 that cannot be written. Free space can be negative when blocks reserved for
 the superuser are in use; it is reported as such, and it is below any
 threshold.
+
+## Daily check on Linux
+
+chezmoi installs and enables `claude-data-disk-check.timer`, a systemd user
+timer that runs `claude-data-disk-check.service` once a day. The timer is
+persistent, so a run missed while the machine was off or you were logged out
+happens at the next login. The service runs
+`~/.local/bin/claude-data-disk-check-notify`, which runs the check with
+`--min-free 50000000000`. The service runs at the lowest CPU and I/O
+priority.
+
+The threshold is 50 GB, written in bytes. The check reads a `G` suffix as a
+power of 1024, so `--min-free 50G` would mean 50 GiB, about 53.7 GB. The
+check prints sizes in binary units, so the warning names the threshold as
+46.6 GiB.
+
+The notifier shows a critical desktop notification through `notify-send`:
+
+- **Low disk space for Claude Code data** when the check warns (exit `1`),
+  with the warning text; and
+- **Claude Code disk check failed** when the check fails for any other
+  reason (a usage error, unreadable data, a missing check, or a signal), with
+  the first line of its error output.
+
+The check's output goes to the journal either way:
+
+```shell
+journalctl --user -u claude-data-disk-check
+systemctl --user list-timers claude-data-disk-check.timer
+systemctl --user start claude-data-disk-check.service   # run it now
+```
+
+The service counts a warning as success, so only a real failure marks the
+unit failed. A warning that cannot be shown, because `notify-send` is missing
+or fails (for example, when the run comes before the desktop session is up),
+exits `4` and marks the unit failed too, with the warning kept in the journal.
+
+macOS is left out. Scheduling there would need a launchd agent and a
+different notifier, and nothing in this repository runs one for this check;
+run the check by hand.
 
 ## Kinds
 
@@ -111,3 +153,8 @@ apart from the plugin and skill paths in the `other` row.
 
 `tests/claude-data-disk-check.zsh` runs the check against fabricated data in
 a scratch home, in the `shell-bindings` CI group on Linux and macOS.
+`tests/claude-data-disk-check-notify.zsh` runs the notifier with a fake check
+and a fake `notify-send`, then once with the real check against an empty
+scratch home, and checks the service and timer settings above; it runs in the
+same group. `tests/platform-portability.zsh` keeps the notifier and the units
+out of the macOS deployment.

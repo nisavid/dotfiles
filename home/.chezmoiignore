@@ -34,9 +34,10 @@ Library
 
 {{ if ne .chezmoi.os "linux" }}
 # The provider selector, the systemd user units, the build-tool shims that run
-# builds in builds.slice, with the makepkg setting that goes with them, and the
-# memory telemetry collector that memory-telemetry.service runs are Linux
-# session integrations. So is the headless sway display for Claude Desktop
+# builds in builds.slice, with the makepkg setting that goes with them, the
+# memory telemetry collector that memory-telemetry.service runs, and the
+# notifier that claude-data-disk-check.service runs are Linux session
+# integrations. So is the headless sway display for Claude Desktop
 # computer use: its sway config, its link helper, and the script that enables
 # its unit.
 .config/claude-display2-sway
@@ -44,6 +45,7 @@ Library
 .config/pacman/makepkg.conf
 .config/systemd
 .local/bin/claude-display2-link
+.local/bin/claude-data-disk-check-notify
 .local/bin/cmake
 .local/bin/github-rate-limit
 .local/bin/makepkg

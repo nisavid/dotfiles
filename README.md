@@ -64,7 +64,8 @@ chezmoi apply
 - [Claude Code data on disk](docs/CLAUDE_CODE_DATA.md): `claude-data-disk-check`
   reports free space on the home filesystem and the size of each kind of
   Claude Code data kept under ten-year retention, and warns below a threshold
-  you set.
+  you set. On Linux a daily user timer runs it and shows a desktop
+  notification below 50 GB free or when the check fails.
 
 ## Optional Codex quota safeguard
 
