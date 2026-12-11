@@ -1105,6 +1105,7 @@ Later steps do not begin until the named evidence passes.
 | `home/dot_claude/modify_private_settings.json.tmpl` | Retain as live Claude plugin-selection owner until the Claude plugin adapter owns the same exact keys. |
 | `home/dot_codex/modify_private_config.toml.tmpl` | Retain unrelated preferences and runtime-field preservation. Later remove only MCP and skill-policy branches transferred to adapters. |
 | `home/dot_config/modify_private_mcp-config.json.tmpl` | Retain as live Cursor MCP owner until accepted keys move atomically to the Cursor MCP adapter. |
+| `home/dot_gemini/config/modify_private_mcp_config.json.tmpl` | Retain as live Antigravity MCP owner. Antigravity is not an active catalog harness, so no adapter replaces it until a reviewed catalog change adds that harness. |
 | Native manager locks | Retain outside chezmoi authority as observation and provenance evidence. |
 | Harness caches, credentials, databases, timestamps, and usage state | Retain as harness-owned runtime state; never add to chezmoi. |
 

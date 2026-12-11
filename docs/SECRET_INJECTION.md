@@ -1005,6 +1005,43 @@ The following observations on the host used the earlier remote entry:
   manage Cursor's plugins. The host checks in dotfiles#522 and dotfiles#573
   cover the managed entry.
 
+## Antigravity MCP route
+
+The Antigravity command line, `agy`, documents `~/.gemini/config/mcp_config.json`
+as its global MCP file, read by every session. Antigravity and the tools it
+installs write servers there that the dotfiles do not own. A modifier sets only
+its `firecrawl` entry, to the launcher the Claude Code and Codex bindings use:
+`command` is `~/.local/bin/secret-exec`, and `args` are `firecrawl`, `--`,
+`npx`, `-y`, and `firecrawl-mcp@3.22.3`. That starts the pinned local Firecrawl
+server under the existing `firecrawl` profile, so the key reaches neither the
+file nor Antigravity's environment, and no new secret is involved
+(dotfiles#669). The entry has no tool allowlist and no list of disabled tools:
+agents get the server's full tool set.
+
+Antigravity's guide allows a bare executable name in `command`. The entry
+writes the launcher's full path so that it does not depend on the `PATH`
+Antigravity starts it with; `secret-exec` then finds `npx` on the `PATH` it
+inherits. The modifier removes `type`, `url`, `serverUrl`, `httpUrl`, `auth`,
+`oauth`, `authProviderType`, `env`, `envFile`, `env_vars`, `headers`,
+`http_headers`, and `bearer_token_env_var` from the entry, and keeps its other
+metadata, including the `disabled` flag that `agy mcp disable` sets. Every
+other entry and setting passes through unchanged and in order. A missing or
+empty file gains only the managed entry; a file that is not one JSON document,
+or whose `mcpServers` is not an object, fails the apply and leaves the file as
+it was. The file becomes private (mode `0600`).
+
+The output is two-space JSON with a final newline, the form `agy mcp add`
+writes. When `agy` writes the file it also sorts the keys; the modifier keeps
+whatever order it reads. In a scratch home on 2026-12-10, `agy` 1.5.28 listed
+the managed entry as an enabled stdio server, and after `agy mcp disable` and
+`agy mcp enable` rewrote the file, the modifier returned it byte for byte.
+
+Antigravity also keeps `~/.gemini/antigravity/mcp_config.json`, which on the
+host holds an older Firecrawl entry that the dotfiles do not manage. Which of
+the two files a headless `agy` run reads, and whether a server named in both
+conflicts, has not been established. Whether a headless print-mode run lists
+and calls the managed server's tools has not yet been observed either.
+
 ## OpenCode Context7 route
 
 When `~/.config/opencode/opencode.json` exists as a regular file, an
