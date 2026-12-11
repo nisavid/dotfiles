@@ -1265,6 +1265,16 @@ antigravity_managed=$(<"$antigravity_gemini_full")$'\n'
   fail "a second Antigravity GEMINI.md render changes the file"
 [[ "$(print -rn -- $'intro\n\n'"$antigravity_begin"$'\nstale rule\n'"$antigravity_end"$'\n\n'"$antigravity_foreign" | render_antigravity_gemini; print -n .)" == "$antigravity_managed"$'\nintro\n\n'"$antigravity_foreign." ]] ||
   fail "Antigravity GEMINI.md does not replace a stale managed region and keep the text around it"
+# The region is replaced, not duplicated, when its end marker ends the file,
+# carries trailing spaces or tabs, or the file uses CRLF line endings.
+[[ "$(print -rn -- $'intro\n\n'"$antigravity_begin"$'\nstale rule\n'"$antigravity_end" | render_antigravity_gemini; print -n .)" == "$antigravity_managed"$'\nintro\n\n.' ]] ||
+  fail "Antigravity GEMINI.md does not replace a managed region whose end marker ends the file"
+[[ "$(print -rn -- "$antigravity_begin"$'\nstale rule\n'"$antigravity_end"$' \t\n\n'"$antigravity_foreign" | render_antigravity_gemini; print -n .)" == "$antigravity_managed"$'\n'"$antigravity_foreign." ]] ||
+  fail "Antigravity GEMINI.md does not replace a managed region whose end marker has trailing spaces or tabs"
+antigravity_crlf=$'\r\n'
+antigravity_foreign_crlf=${antigravity_foreign//$'\n'/$antigravity_crlf}
+[[ "$(print -rn -- "$antigravity_begin${antigravity_crlf}stale rule$antigravity_crlf$antigravity_end$antigravity_crlf$antigravity_crlf$antigravity_foreign_crlf" | render_antigravity_gemini; print -n .)" == "$antigravity_managed"$'\n'"$antigravity_foreign_crlf." ]] ||
+  fail "Antigravity GEMINI.md does not replace a CRLF managed region and keep the CRLF Context7 block"
 
 # Through chezmoi itself, in a scratch home: an existing GEMINI.md holding only
 # the Context7 block gains the rules above it, keeps its mode, and a second
