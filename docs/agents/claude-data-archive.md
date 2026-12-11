@@ -7,13 +7,115 @@
 > `claude-data-disk-check`, which reads metadata and changes nothing.
 
 Claude Code keeps its data for ten years (#650, #662), so old data has to
-leave the home filesystem some other way (#663). This procedure moves the old data worth keeping to the cold archive and removes data that is
-not worth keeping, kind by kind. The kinds, their paths, and the check that
-measures them are in [Claude Code data on disk](../CLAUDE_CODE_DATA.md).
+leave the home filesystem some other way (#663). This procedure moves the old
+data worth keeping to the cold archive and removes data that is not worth
+keeping, kind by kind. The kinds, their paths, and the check that measures
+them are in [Claude Code data on disk](../CLAUDE_CODE_DATA.md).
 
 The cold archive's README holds its layout, its rules, and the commands that
 store and restore an entry. Read it before the first run in a task, and take
 every store and restore command from it. This document gives none.
+
+## The owner's questions
+
+The owner asked:
+
+> When would this take place? What would be the scope? What would be the
+> operational context? (For example: Is this something we do after we archive
+> a thread? What about permanently standing threads? Do we need a recycling
+> schedule for them?)
+
+> What would be the goal/outcome from this? Are the session contents
+> restorable from such a cold-archive copy? Or are these not usable
+> backups—would they only have forensic utility?
+
+**When.** Three triggers were considered:
+
+- **On a schedule**, such as monthly. Runs would come whether or not space is
+  short, and each run still needs the owner's agreement, so a schedule turns
+  into a recurring request.
+- **When a thread is archived in the app.** Archiving a thread in the app does
+  not tell anything on the host, so nothing can start a run from it. A
+  freshly archived thread is also younger than the age cutoff.
+- **On the disk warning.** On Linux, a user timer runs
+  `claude-data-disk-check` daily and shows a desktop warning when the home
+  filesystem has less than 50 GB free.
+
+Proposed: **the disk warning.** When it appears, an agent proposes a run to the
+owner, and the run goes ahead only with the owner's agreement. Runs then happen
+only when space is short, and the age cutoff, not the trigger, decides what
+leaves the host. The owner approves or changes the trigger.
+
+**Scope.** Sessions whose files were all last changed more than the age cutoff
+ago, kind by kind as the table under [Decisions by kind](#decisions-by-kind)
+says. The cutoff is a setting, now **60 days**. The target is **90 days**,
+once the first runs have reclaimed enough space; moving the setting to 90 is
+the owner's decision. Sessions of standing seats are out of scope until the
+seat is recycled (below).
+
+**Operational context.** An agent runs it in a session the owner started, on
+the dotfiles host, with the owner's agreement for that run. It does not depend
+on archiving a thread in the app: the app's archive hides a thread from its
+list, and this procedure selects by age on disk.
+
+**Standing threads.** A standing seat (a long-running agent session kept open
+on purpose) keeps writing to its transcript, so its files never all pass the
+cutoff. The owner chose to recycle seats: a seat is closed and replaced under
+the seat-rotation policy, and only a recycled seat's sessions are archived,
+once they pass the cutoff. The policy, including the size or age at which a
+seat is recycled, is tracked in
+[IDV-3281](https://linear.app/nisavid/issue/IDV-3281/define-a-seat-rotation-policy-for-standing-agent-seats);
+its owner brings that limit to the owner for approval.
+
+**Goal.** Free space on the home filesystem while keeping every session's
+record, so that a later reader, or a resumed session, can still use it.
+
+**Restorable?** Yes, as a conversation. A made-up headless session was
+created, archived, deleted, and restored (Claude Code 2.1.341, 2026-12-10).
+While its files were gone, `claude -p --resume <id>` failed with "No
+conversation found". Once the files were back, it resumed under the same
+session ID and answered from the earlier turns. Resuming from a different
+working directory also worked, and appended to the restored transcript.
+
+A restore gives back:
+
+- the transcript, so `claude --resume` continues the conversation with its
+  full history;
+- the session's tool results and uploads, where they were packed; and
+- plan files.
+
+A restore does not give back:
+
+- what this procedure removes rather than packs: checkpoint snapshots
+  (`file-history`), so rewinding to a checkpoint no longer works; the paste
+  cache, so recalled prompts lose large pasted text; debug logs; shell
+  snapshots;
+- what it never packs: `session-env` and the other `other` paths; worktrees,
+  which version control rebuilds;
+- files left out because a scanner flagged them or their text could not be
+  extracted (they stay on disk, unless the owner removes them); and
+- anything the desktop app keeps about a session outside the data directory.
+
+**Desktop app: untested.** Whether the desktop app lists and opens a restored
+session was not checked; doing so means driving the app. The check that would
+settle it:
+
+1. In the desktop app, start a Code session in a new empty folder with
+   harmless invented text, and note its session ID (the transcript's file
+   name).
+2. Quit the app. Archive that session's files, delete them, and confirm that
+   the app, reopened, no longer opens the session.
+3. Quit the app again, restore the files, reopen it, and check that the
+   session is listed, opens with its history, and can continue.
+
+So these are usable backups of the conversation, not only forensic copies.
+They do not restore the session's working state: the files it changed, its
+checkpoints, or its worktree.
+
+Restoring has one trap. A resume attempt while the files are gone recreates
+the session's `file-history/<session>/` and `session-env/<session>/` folders
+with new contents. Before restoring, move any such folders aside, then
+extract into paths that do not exist, never over existing files.
 
 ## Rules
 
@@ -27,7 +129,7 @@ they win. The rules below restate them as they apply to Claude Code data.
    bytes that get packed: copy the candidates into a staging folder, check
    the copies, and pack only those copies, never the live files, which a
    resumed session can change after the check. Leave out any file that
-   holds a credential, and tell the owner which files were left out. Name
+   either scanner flags, and tell the owner which files were left out. Name
    the files; never quote what matched. The staging folder holds copies of
    private data, and credentials too until the check has removed them, so
    it is private to the owner, outside every repository and synced folder,
@@ -66,10 +168,10 @@ approve or change.
 
 | Kind | Decision | Why |
 |---|---|---|
-| `transcripts` | Archive, a whole session at a time | The primary record of each session. Reports cite transcripts, and nothing can regenerate them. They are plaintext and can hold anything a tool read or printed, credentials included, so rule 2 applies to every file. |
-| `tool-results` | Archive with their session | Part of the session's record: the transcript points to these files, and some hold output the transcript does not repeat. They can hold the same secrets as transcripts. Images and other binary files are handled as described in [Files the credential check cannot read](#files-the-credential-check-cannot-read). |
+| `transcripts` | Archive, a whole session at a time | The primary record of each session. Reports cite transcripts, and nothing can regenerate them. They are plaintext and can hold anything a tool read or printed, credentials included, so rule 2 applies to every file. If a session's transcript is left out, the whole session is left out and stays on disk, so no archived session lacks its transcript. |
+| `tool-results` | Archive with their session | Part of the session's record: the transcript points to these files, and some hold output the transcript does not repeat. They can hold the same secrets as transcripts. Images and PDFs are checked as [Images, PDFs, and other binary files](#images-pdfs-and-other-binary-files) says. |
 | `paste-cache` | Remove | Never packed. Removed only after the transcript copy is confirmed; see [The paste cache](#the-paste-cache). |
-| `uploads` | Archive with their session | The transcript refers to them by path, and the host may hold the only copy. Most are photos or documents, which the credential check cannot read; see [Files the credential check cannot read](#files-the-credential-check-cannot-read). |
+| `uploads` | Archive with their session | The transcript refers to them by path, and the host may hold the only copy. Most are photos or documents; see [Images, PDFs, and other binary files](#images-pdfs-and-other-binary-files). |
 | `file-history` | Remove | Pre-edit copies of files Claude changed, used only to restore a checkpoint in that session. Version control keeps the history of tracked files. Copies of untracked files, such as local configuration, are the likeliest place for a credential and are no record. |
 | `claude-json-backups` | Never pack | Copies of `~/.claude.json`, which holds account details and MCP server configuration that can include tokens. Claude Code keeps only the five newest copies and any it could not parse, so they barely grow. |
 | `debug-logs` | Remove | Diagnostics, written only while debug logging is on. They can hold request details and environment values, and they are no record. |
@@ -108,28 +210,88 @@ Options:
 | Keep on disk (never pack) | Nothing is lost, and nothing leaves the host. The cache grows for ten years and keeps every pasted secret on disk for as long. |
 | Archive after the credential check | Keeps a second copy of what the transcripts already hold, and moves pastes that the check could not clear into the archive. Not recommended. |
 
-### Files the credential check cannot read
+### Credential scanners
 
-A credential check reads text. It cannot clear an image, a PDF, an archive,
-or another binary file, yet a screenshot or a photographed document can show
-a credential. Such files in an archived kind are not packed by default: the
-run lists them for the owner, who decides per file or per run. Until the
-owner decides, they stay on disk.
+Every run uses two scanners, both fully offline: **gitleaks** and
+**trufflehog**. A file that either one flags is left out. ggshield and
+detect-secrets are never used. Both scanners are run so that nothing leaves
+the host and no setting inside the scanned data can change what they report:
+
+- gitleaks makes no network requests. Run it from an empty working
+  directory, with `GITLEAKS_CONFIG` and `GITLEAKS_CONFIG_TOML` unset, so it
+  uses its built-in rules, and point `--gitleaks-ignore-path` at an empty
+  folder, so no `.gitleaksignore` applies. The staging folder's top level
+  holds only kind folders, so it has no `.gitleaks.toml` of its own.
+  `--ignore-gitleaks-allow` keeps an inline `gitleaks:allow` comment in the
+  data from hiding a finding:
+
+  ```shell
+  gitleaks dir --no-banner --redact --ignore-gitleaks-allow \
+    --gitleaks-ignore-path <empty-folder> \
+    --report-format json --report-path <reports>/gitleaks.json <staging>
+  ```
+
+- trufflehog checks for updates and verifies each finding against its
+  provider unless told not to. `--no-update` and `--no-verification` turn
+  both off, so a finding is reported as unverified and still counts:
+
+  ```shell
+  trufflehog filesystem --no-verification --no-update --json \
+    --fail --fail-on-scan-errors <staging> > <reports>/trufflehog.jsonl
+  ```
+
+Their reports can hold the matched values (trufflehog's always do), so the
+reports folder follows the staging folder's rule, and only the file paths are
+taken from them: gitleaks's `File` and trufflehog's
+`SourceMetadata.Data.Filesystem.file`. Each report is deleted as soon as the
+paths are read. gitleaks exits `1` and trufflehog exits `183` when they find
+something; that is a result, not a failure. Any other non-zero exit, or a
+scan error, stops the run before anything is packed.
+
+### Images, PDFs, and other binary files
+
+The scanners read text. Leaving out every image and PDF would leave out
+material the owner considers crucial, so their text is extracted and scanned
+instead:
+
+- **Images** (PNG, JPEG, GIF, WebP, TIFF, BMP): run `tesseract` on each, with
+  English text data, and keep its text.
+- **PDFs**: run `pdftotext` on each. A PDF with no text layer, such as a scan,
+  has each page rendered with `pdftoppm` and run through `tesseract`.
+
+The text goes into a text folder beside the staging folder, under the same
+rule, mirroring the staged paths, and both scanners check it as they check
+the staging folder. An image or PDF whose text is clean is packed. One whose
+text shows a credential is left out. One whose text cannot be extracted (the
+tool fails, the PDF is encrypted, or the format is not one of those above) is
+left out too. A photo with no text in it, where `tesseract` succeeds and finds
+nothing, is clean. Other binary files, such as archives and office documents,
+count as files whose text cannot be extracted.
+
+Each run lists for the owner, by path, every file whose text showed a
+credential and every file whose text could not be extracted. They stay on
+disk until the owner decides. OCR can misread text, so a credential in a
+blurry or stylized image can pass; that risk is the owner's to accept or not.
+
+The run needs `gitleaks`, `trufflehog`, `tesseract` with English text data,
+`pdftotext`, and `pdftoppm`. If any is missing, the run stops before staging.
 
 ## Procedure
 
-Each run covers the kinds and the age the owner agreed to.
+Each run covers the kinds the owner agreed to, with the age cutoff in force
+(60 days now; see [Scope](#the-owners-questions)).
 
 1. **Measure.** Run `claude-data-disk-check`, with `--repo` for repositories
    whose worktrees matter, and keep its output for the run's report. Do not
    publish the figures.
 2. **Select.** List the candidates: for the archived kinds, whole sessions
    whose transcript and session files were all last modified before the
-   agreed age, together with that session's `uploads/<session>/`, and plan
-   files older than that age; for the removed kinds, files older than that
-   age. Leave out everything of a session that is still running or was used
-   since the cutoff. The paste cache is a candidate only once its
-   precondition has been met.
+   cutoff, together with that session's `uploads/<session>/`, and plan files
+   older than the cutoff; for the removed kinds, files older than the cutoff.
+   Leave out everything of a session that is still running or was used since
+   the cutoff, and every session of a standing seat that has not been
+   recycled. The paste cache is a candidate only once its precondition has
+   been met.
 3. **Find citations.** Search the places that cite these files by path (local
    notes, agent memory, the owner's repositories, and their issues and pull
    requests) for the candidates' paths and session IDs. Mark each cited file
@@ -138,12 +300,16 @@ Each run covers the kinds and the age the owner agreed to.
    the owner can read, outside every repository and synced folder. Copy the
    archive candidates into it, with paths relative to the data directory,
    and record the SHA-256 of each copy in a hash list kept beside the
-   staging folder, not in it. Check every file in the staging folder with a
-   credential scanner, which writes nothing into the staging folder: its
-   reports go beside it, and hold paths, never matched values. Each file that holds a credential, and each file the
-   scanner cannot read as text, is deleted from the staging folder, dropped
-   from the hash list, and listed by path. Never print, quote, or log a
-   matched value.
+   staging folder, not in it. Extract the text of every image and PDF into
+   the text folder, as
+   [Images, PDFs, and other binary files](#images-pdfs-and-other-binary-files)
+   says. Check the staging folder and the text folder with both scanners, as
+   [Credential scanners](#credential-scanners) says; neither writes into
+   either folder. Each staged file that a scanner flags, directly or through
+   its extracted text, and each file whose text cannot be extracted, is
+   deleted from the staging folder, dropped from the hash list, and listed
+   by path. A session whose transcript is dropped is dropped whole. Never
+   print, quote, or log a matched value.
 5. **Pack.** Pack the staging folder, and nothing else, into one tarball per
    effort in the README's layout, with its `MANIFEST.md` and `.sha256` file.
    Build them in a folder under the same rule as the staging folder: private
@@ -174,29 +340,31 @@ Each run covers the kinds and the age the owner agreed to.
 
    Remove the files of the removed kinds that the owner agreed to the same
    way, with the check in item 2 being that each is still older than the
-   agreed age and belongs to no running session. Keep the files kept in
-   place by step 3. Remove nothing else.
+   cutoff and belongs to no running session. Keep the files kept in place by
+   step 3 and the files left out in step 4. Remove nothing else.
 9. **Leave pointers.** In local notes and agent memory, name the store
    entry. In public text, write "the cold archive" and `<project>/<effort>`
    only.
-10. **Clean up and report.** Delete the staging folder, the hash list, the
-    scanner's reports, the local tarball with its `MANIFEST.md` and
-    `.sha256` copies, and the read-back folder, unless the cold archive's
-    README says to keep one of them. Do the same at whatever step a run
-    stops, before reporting: these hold copies of private data, and a run
-    that stops during step 4 can leave files that hold credentials. Then tell the owner,
-    in a private channel: the entry, what was packed, what was left out and
-    why, what stayed because it is cited, what stayed because it changed
-    after staging or belongs to a running session, what was removed, and the
-    check's output before and after.
+10. **Clean up and report.** Delete the staging folder, the text folder, the
+    hash list, the scanners' reports, the local tarball with its
+    `MANIFEST.md` and `.sha256` copies, and the read-back folder, unless the
+    cold archive's README says to keep one of them. Do the same at whatever
+    step a run stops, before reporting: these hold copies of private data,
+    and a run that stops during step 4 can leave files that hold
+    credentials. Then tell the owner, in a private channel: the entry, what
+    was packed, the list of files whose text showed a credential or could
+    not be extracted, what else was left out and why, what stayed because it
+    is cited, what stayed because it changed after staging or belongs to a
+    running session, what was removed, and the check's output before and
+    after.
 
 ## Open questions for the owner
 
 - Approve, or change, the decision for each kind, the paste cache included.
-- The age past which data is archived or removed.
+- Approve, or change, the trigger: a run proposed when the daily disk warning
+  appears.
 - The cold archive `<project>` and `<effort>` names for these entries, for
   example `claude-code-data/<kinds>-through-<YYYY-MM-DD>`.
-- Which credential scanner the run uses.
 - How a run tells that a session is running, for steps 2 and 8 (for
   example, from the running-session records in `sessions/` in the data
   directory).
@@ -204,3 +372,4 @@ Each run covers the kinds and the age the owner agreed to.
   briefly holds a full copy of every candidate, credentials included.
 - Approve the paste cache's precondition: removal waits until a fabricated
   session shows that the transcript keeps the full text of a large paste.
+- Whether to run the desktop-app check above before the first run.
