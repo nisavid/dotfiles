@@ -43,27 +43,36 @@ EOF
   chmod +x -- $bindir/claude-data-disk-check
 }
 
-# A fake notify-send that records one argument per line, then exits with
-# $NOTIFY_RC.
+# A fake notify-send. A call that succeeds records one argument per line. Each
+# call is counted; the first $NOTIFY_FAILS calls fail, and so does every call
+# when NOTIFY_RC is non-zero.
+calls_log=$test_dir/calls.log
 write_fake_notify() {
   cat >$fakebin/notify-send <<EOF
 #!/bin/sh
+echo call >>${(q)calls_log}
+calls=\$(wc -l <${(q)calls_log})
+[ "\$calls" -le "\${NOTIFY_FAILS:-0}" ] && exit 1
+[ "\${NOTIFY_RC:-0}" -eq 0 ] || exit "\$NOTIFY_RC"
 printf '%s\n' "\$@" >>${(q)notify_log}
-exit \${NOTIFY_RC:-0}
 EOF
   chmod +x -- $fakebin/notify-send
 }
+# Retries wait no time in tests.
+export CLAUDE_DATA_NOTIFY_INTERVAL=0
 
-integer code
+integer code calls
 out= err=
 run_notifier() {
   local stdout_file=$test_dir/stdout stderr_file=$test_dir/stderr
-  rm -f -- $notify_log $args_log
+  rm -f -- $notify_log $args_log $calls_log
   code=0
   PATH=$fakebin:$PATH $bindir/claude-data-disk-check-notify "$@" \
     >$stdout_file 2>$stderr_file || code=$?
   out=$(<$stdout_file)
   err=$(<$stderr_file)
+  calls=0
+  if [[ -f $calls_log ]]; then calls=$(wc -l <$calls_log); fi
 }
 
 notified() {
@@ -133,14 +142,31 @@ run_notifier
   fail "a missing check must notify: $(notified)"
 write_fake_check
 
-# A warning that cannot be shown is exit 4, so the unit fails.
-NOTIFY_RC=1 FAKE_RC=1 FAKE_OUT= FAKE_ERR=$warning run_notifier
-(( code == 4 )) && [[ $err == "$warning"$'\n''claude-data-disk-check-notify: notify-send failed; cannot show: Low disk space for Claude Code data' ]] ||
-  fail "expected exit 4 when notify-send fails, got $code: $err"
+# A warning whose notification fails at first, as before the desktop's
+# notification service is up, is retried and shown once.
+NOTIFY_FAILS=2 FAKE_RC=1 FAKE_OUT= FAKE_ERR=$warning run_notifier
+(( code == 1 && calls == 3 )) ||
+  fail "expected the warning shown on the third try, got $code after $calls calls"
+expect_notification 'Low disk space for Claude Code data' \
+  '1.0 GiB free on the home filesystem, below the 46.6 GiB threshold. Run claude-data-disk-check to see what takes the space.'
 
-# A failure that cannot be shown keeps the check's status.
+# A warning that cannot be shown after every attempt is exit 4, so the unit
+# fails.
+failed_line='claude-data-disk-check-notify: notify-send failed; cannot show: Low disk space for Claude Code data'
+CLAUDE_DATA_NOTIFY_ATTEMPTS=3 NOTIFY_RC=1 FAKE_RC=1 FAKE_OUT= FAKE_ERR=$warning run_notifier
+(( code == 4 && calls == 3 )) &&
+  [[ $err == "$warning"$'\n'"$failed_line"$'\n'"$failed_line"$'\n'"$failed_line" ]] ||
+  fail "expected exit 4 after three tries, got $code after $calls calls: $err"
+[[ -z $(notified) ]] || fail "a failed notification must not be recorded: $(notified)"
+
+# The default is ten attempts.
+NOTIFY_RC=1 FAKE_RC=1 FAKE_OUT= FAKE_ERR=$warning run_notifier
+(( code == 4 && calls == 10 )) || fail "expected ten tries by default, got $code after $calls calls"
+
+# A failure is shown once, not retried, and keeps the check's status when it
+# cannot be shown.
 NOTIFY_RC=1 FAKE_RC=3 FAKE_OUT= FAKE_ERR='claude-data-disk-check: cannot read ~/x' run_notifier
-(( code == 3 )) || fail "expected exit 3 when notify-send fails on a failure, got $code"
+(( code == 3 && calls == 1 )) || fail "expected exit 3 after one try, got $code after $calls calls"
 
 # Without notify-send on PATH, a warning is exit 4. PATH then holds only zsh,
 # which the scripts' shebang lines find through env.
@@ -150,8 +176,8 @@ ln -s -- ${commands[zsh]} $nonotify/zsh
 code=0
 FAKE_RC=1 FAKE_ERR=$warning PATH=$nonotify $bindir/claude-data-disk-check-notify \
   >/dev/null 2>$test_dir/stderr || code=$?
-(( code == 4 )) && [[ $(<$test_dir/stderr) == *'notify-send not found; cannot show: Low disk space for Claude Code data' ]] ||
-  fail "expected exit 4 without notify-send, got $code: $(<$test_dir/stderr)"
+(( code == 4 )) && [[ $(<$test_dir/stderr) == "$warning"$'\n''claude-data-disk-check-notify: notify-send not found; cannot show: Low disk space for Claude Code data' ]] ||
+  fail "expected one try and exit 4 without notify-send, got $code: $(<$test_dir/stderr)"
 
 # The real check, below the service's 50 GB threshold, as a fake df reports it.
 cp -- $real_check $bindir/claude-data-disk-check
@@ -171,17 +197,78 @@ expect_notification 'Low disk space for Claude Code data' \
 rm -f -- $fakebin/df
 
 # The service runs the notifier with the 50 GB threshold in bytes, treats the
-# warning as success, and the timer runs it daily and catches up after downtime.
+# warning as success, and the timer runs it daily with the desktop session and
+# catches up missed runs at the next login.
 service=$units/claude-data-disk-check.service
 timer=$units/claude-data-disk-check.timer
-wants=$units/timers.target.wants/symlink_claude-data-disk-check.timer
+wants=$units/graphical-session.target.wants/symlink_claude-data-disk-check.timer
 grep -Fqx -- 'ExecStart="%h/.local/bin/claude-data-disk-check-notify" --min-free 50000000000' $service ||
   fail 'the service must run the notifier with --min-free 50000000000'
 grep -Fqx -- 'Type=oneshot' $service || fail 'the service must be oneshot'
 grep -Fqx -- 'SuccessExitStatus=1' $service || fail 'the service must treat the warning as success'
 grep -Fqx -- 'OnCalendar=daily' $timer || fail 'the timer must run daily'
 grep -Fqx -- 'Persistent=true' $timer || fail 'the timer must catch up missed runs'
-grep -Fqx -- 'WantedBy=timers.target' $timer || fail 'the timer must be wanted by timers.target'
-[[ $(<$wants) == '../claude-data-disk-check.timer' ]] || fail 'the timer must be enabled under timers.target.wants'
+grep -Fqx -- 'PartOf=graphical-session.target' $timer || fail 'the timer must stop with the desktop session'
+grep -Fqx -- 'WantedBy=graphical-session.target' $timer ||
+  fail 'the timer must be wanted by graphical-session.target'
+[[ $(<$wants) == '../claude-data-disk-check.timer' ]] ||
+  fail 'the timer must be enabled under graphical-session.target.wants'
+[[ ! -e $units/timers.target.wants/symlink_claude-data-disk-check.timer ]] ||
+  fail 'the timer must not start with timers.target, which a lingering manager reaches at boot'
+
+# The script chezmoi runs after an apply: inert outside Linux. On Linux it
+# reruns when either unit changes, reloads the units, and starts the timer
+# while the desktop session runs.
+start_template=$repo_root/home/run_onchange_after_start-claude-data-disk-check.sh.tmpl
+render_start() {
+  chezmoi -S "$repo_root/home" execute-template \
+    --override-data "{\"chezmoi\":{\"os\":\"$1\"}}" <$start_template
+}
+[[ $(render_start darwin) == $'#!/bin/sh\nexit 0' ]] || fail 'the start script must be inert outside Linux'
+sysbin=$test_dir/sysbin
+mkdir -p -- $sysbin
+print -r -- '#!/bin/sh
+printf "%s\n" "$*" >>"$SYSTEMCTL_LOG"
+case "$*" in
+  "--user show-environment") [ -z "${MANAGER_DOWN:-}" ] ;;
+  "--user is-active --quiet graphical-session.target") [ -z "${NO_DESKTOP:-}" ] ;;
+esac' >$sysbin/systemctl
+chmod +x -- $sysbin/systemctl
+start_script=$test_dir/start.sh
+PATH=$sysbin:$PATH XDG_RUNTIME_DIR= render_start linux >$start_script
+for unit in claude-data-disk-check.service claude-data-disk-check.timer; do
+  digest=$(chezmoi -S "$repo_root/home" execute-template \
+    "{{ include \"dot_config/systemd/user/$unit\" | sha256sum }}")
+  grep -Fq -- $digest $start_script || fail "the start script must rerun when $unit changes"
+done
+grep -Fqx -- '# user manager: unreachable' $start_script ||
+  fail 'the start script must record an unreachable user manager'
+/bin/sh -n $start_script || fail 'the rendered start script does not parse'
+syslog=$test_dir/systemctl.log
+run_start() {
+  : >$syslog
+  code=0
+  SYSTEMCTL_LOG=$syslog PATH=$sysbin:/usr/bin:/bin /bin/sh "$@" 2>$test_dir/start.err || code=$?
+}
+run_start $start_script
+(( code == 0 )) && [[ $(<$syslog) == $'--user show-environment\n--user daemon-reload\n--user is-active --quiet graphical-session.target\n--user start claude-data-disk-check.timer' ]] ||
+  fail "the start script did not reload the units and start the timer: $code $(<$syslog)"
+NO_DESKTOP=1 run_start $start_script
+(( code == 0 )) && [[ $(<$syslog) != *'start claude-data-disk-check.timer'* ]] &&
+  grep -Fq 'the desktop session is not running' $test_dir/start.err ||
+  fail "the start script must not start the timer without a desktop session: $code $(<$syslog)"
+MANAGER_DOWN=1 run_start $start_script
+(( code == 0 )) && [[ $(<$syslog) == '--user show-environment' ]] ||
+  fail "the start script must skip when the user manager is unreachable: $code $(<$syslog)"
+runtime_dir=$test_dir/runtime
+mkdir -p -- $runtime_dir/systemd
+: >$runtime_dir/systemd/private
+reachable=$test_dir/start-reachable.sh
+PATH=$sysbin:$PATH XDG_RUNTIME_DIR=$runtime_dir render_start linux >$reachable
+grep -Fqx -- '# user manager: reachable' $reachable ||
+  fail 'the start script must record a reachable user manager'
+MANAGER_DOWN=1 run_start $reachable
+(( code != 0 )) && grep -Fq 'the next apply will retry' $test_dir/start.err ||
+  fail "the start script must fail when the expected user manager does not answer: $code"
 
 print -r -- 'claude-data-disk-check-notify: all checks passed'

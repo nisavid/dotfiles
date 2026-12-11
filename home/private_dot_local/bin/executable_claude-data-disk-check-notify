@@ -3,11 +3,18 @@
 # notification when it warns of low free space or fails, so that neither result
 # goes unseen. The check's output still reaches the journal unchanged.
 #
+# A warning that cannot be shown is retried, because a run that catches up at
+# login can come before the desktop's notification service is up. A failure
+# is shown once and not retried.
+#
 # Exit status: the check's own status (0 or 1 when it ran; 2, 3 or another
 # status when it did not), or 4 when a warning could not be shown as a
 # notification. The service treats 1 as success, so only a failed check or an
 # unshown warning marks the unit failed. See docs/CLAUDE_CODE_DATA.md in the
 # dotfiles repository.
+#
+# Environment, for tests: CLAUDE_DATA_NOTIFY_ATTEMPTS (default 10) and
+# CLAUDE_DATA_NOTIFY_INTERVAL (seconds between attempts, default 30).
 emulate -R zsh -o no_unset
 
 readonly program=claude-data-disk-check-notify
@@ -28,6 +35,20 @@ notify() {
   fi
 }
 
+# Show a warning, retrying while notify-send exists but fails.
+notify_warning() {
+  local attempts=${CLAUDE_DATA_NOTIFY_ATTEMPTS:-10} interval=${CLAUDE_DATA_NOTIFY_INTERVAL:-30}
+  [[ $attempts == <1-> ]] || attempts=10
+  [[ $interval == <-> ]] || interval=30
+  local i
+  for (( i = 1; i <= attempts; i++ )); do
+    notify "$@" && return 0
+    [[ ${commands[notify-send]:-} == /* ]] || return 1
+    (( i < attempts )) && sleep $interval
+  done
+  return 1
+}
+
 # Run the check with its stdout passed through and its stderr captured, then
 # repeat the stderr so that the journal keeps it.
 integer rc
@@ -46,7 +67,7 @@ case $rc in
     exit 0
     ;;
   1)
-    notify 'Low disk space for Claude Code data' \
+    notify_warning 'Low disk space for Claude Code data' \
       "${last#warning: }. Run claude-data-disk-check to see what takes the space." ||
       exit 4
     exit 1

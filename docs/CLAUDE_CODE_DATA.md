@@ -77,10 +77,17 @@ threshold.
 
 ## Daily check on Linux
 
-chezmoi installs and enables `claude-data-disk-check.timer`, a systemd user
-timer that runs `claude-data-disk-check.service` once a day. The timer is
-persistent, so a run missed while the machine was off or you were logged out
-happens at the next login. The service runs
+chezmoi installs `claude-data-disk-check.timer`, a systemd user timer that
+runs `claude-data-disk-check.service` once a day, and enables it under
+`graphical-session.target`, so it runs while you are logged in to the desktop
+and stops when you log out. A running user manager does not start a newly
+enabled unit, so after an apply chezmoi runs a script that reloads the units
+and starts the timer if the desktop session is running; otherwise the next
+login starts it. After the first apply that brings the timer, confirm it with
+`systemctl --user list-timers claude-data-disk-check.timer`, which shows the
+next run. The timer is persistent: a run missed while the machine was off or
+you were logged out happens at your next desktop login, not at boot, when no
+desktop could show the warning. The service runs
 `~/.local/bin/claude-data-disk-check-notify`, which runs the check with
 `--min-free 50000000000`. The service runs at the lowest CPU and I/O
 priority.
@@ -106,10 +113,15 @@ systemctl --user list-timers claude-data-disk-check.timer
 systemctl --user start claude-data-disk-check.service   # run it now
 ```
 
+A run that catches up at login can start before the desktop's notification
+service is up, so the notifier retries a warning that it cannot show: up to
+ten attempts, 30 seconds apart. A failure notification is shown once and not
+retried.
+
 The service counts a warning as success, so only a real failure marks the
-unit failed. A warning that cannot be shown, because `notify-send` is missing
-or fails (for example, when the run comes before the desktop session is up),
-exits `4` and marks the unit failed too, with the warning kept in the journal.
+unit failed. A warning that still cannot be shown, because `notify-send` is
+missing or keeps failing, exits `4` and marks the unit failed too, with the
+warning kept in the journal.
 
 macOS is left out. Scheduling there would need a launchd agent and a
 different notifier, and nothing in this repository runs one for this check;
@@ -155,6 +167,7 @@ apart from the plugin and skill paths in the `other` row.
 a scratch home, in the `shell-bindings` CI group on Linux and macOS.
 `tests/claude-data-disk-check-notify.zsh` runs the notifier with a fake check
 and a fake `notify-send`, then once with the real check against an empty
-scratch home, and checks the service and timer settings above; it runs in the
-same group. `tests/platform-portability.zsh` keeps the notifier and the units
-out of the macOS deployment.
+scratch home. It also checks the service and timer settings above, and runs
+the start script against a fake `systemctl`. It runs in the same group.
+`tests/platform-portability.zsh` keeps the notifier, the units, and the start
+script out of the macOS deployment.

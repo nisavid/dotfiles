@@ -545,6 +545,7 @@ typeset -a darwin_only_patterns=(
   '.local/bin/standing-resource-admission'
   '.local/lib/builds-slice'
   'enable-claude-display2-sway.sh'
+  'start-claude-data-disk-check.sh'
 )
 
 for pattern in $darwin_only_patterns; do
@@ -606,6 +607,7 @@ expected_linux_source_inventory=$(
     'dot_config/systemd/user/drkonqi-sentry-postman.path.d/10-ordering.conf' \
     'dot_config/systemd/user/github-rate-limit.service' \
     'dot_config/systemd/user/github-rate-limit.timer' \
+    'dot_config/systemd/user/graphical-session.target.wants/symlink_claude-data-disk-check.timer' \
     'dot_config/systemd/user/graphical-session.target.wants/symlink_ydotool.service' \
     'dot_config/systemd/user/kde-baloo.service.d/10-display-ready.conf' \
     'dot_config/systemd/user/memory-telemetry.service' \
@@ -614,7 +616,6 @@ expected_linux_source_inventory=$(
     'dot_config/systemd/user/proton-drive-desktop.service' \
     'dot_config/systemd/user/proton-pass-ensure-ready.service' \
     'dot_config/systemd/user/standing-resource-admission.service' \
-    'dot_config/systemd/user/timers.target.wants/symlink_claude-data-disk-check.timer' \
     'dot_config/systemd/user/timers.target.wants/symlink_github-rate-limit.timer' \
     'dot_config/systemd/user/ydotool.service.d/50-graphical-session.conf' \
     'private_dot_local/private_share/applications/claude-code-url-handler.desktop' \
