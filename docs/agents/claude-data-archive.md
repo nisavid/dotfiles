@@ -72,22 +72,32 @@ its owner brings that limit to the owner for approval.
 **Goal.** Free space on the home filesystem while keeping every session's
 record, so that a later reader, or a resumed session, can still use it.
 
-**Restorable?** Yes, as a conversation, in the terminal. Two made-up sessions
-were created headless from new empty folders, archived, deleted, and restored
-(Claude Code 2.1.341, 2026-12-10); each test touched only its own session's
-files.
+**Restorable?** Yes, as a conversation, in the terminal. Three made-up
+sessions were created headless from new empty folders, archived, deleted, and
+restored (Claude Code 2.1.341, 2026-12-10); each test touched only its own
+session's files. The first two tests also packed and restored the session's
+`file-history/<session>/` and `session-env/<session>/` folders, which a run
+never packs. The third packed only what a run packs, and this answer rests on
+it:
 
-- While the first session's files were gone, `claude -p --resume <id>` failed
-  with "No conversation found". Once they were back, it resumed under the same
-  session ID and answered from the earlier turns. Resuming by ID from a
-  different working directory also worked, and appended to the restored
-  transcript.
-- The second session read an image. While its files were gone, the
-  interactive `claude --resume` picker, opened in its folder, showed no
-  session. Once they were back, the picker listed it by its first prompt;
-  choosing it opened the session with its history, and it answered a new
-  question from the earlier turns, under the same session ID and in the same
-  transcript.
+- The third session read an image, and ran a command whose long output Claude
+  Code saved as a tool-result file. Its transcript and its tool results were
+  packed. The transcript, the tool results, and `file-history/<session>/` were
+  removed, and `session-env/<session>/` was left in place. While the files
+  were gone, the interactive `claude --resume` picker, opened in its folder,
+  showed no session. Once the packed files were back, `claude -p --resume
+  <id>` resumed it under the same session ID, and it read the restored
+  tool-result file to answer. The picker listed it too; choosing it opened the
+  session with its history, and it answered a new question from the earlier
+  turns. The resumes recreated `file-history/<session>/` themselves.
+- In the first test, while the files were gone, `claude -p --resume <id>`
+  failed with "No conversation found". Resuming by ID from a different
+  working directory also worked, and appended to the restored transcript.
+- In the second test, the picker check passed the same way for a session that
+  had read an image.
+
+No test had uploads, so whether a resumed session reads restored uploads is
+untested.
 
 A restore gives back:
 
@@ -108,31 +118,41 @@ A restore does not give back:
   extracted (they stay on disk, unless the owner removes them); and
 - anything the desktop app keeps about a session outside the data directory.
 
-**Desktop app: untested, and blocked for agents.** Whether the desktop app
-lists and opens a restored session has not been checked. The check needs the
-app quit and reopened, and quitting it stops every session running in it: the
-agent doing the check, the agents it reports to, and the standing seats. So no
-agent can run it from inside the app; the owner decides whether to run it. A
-second app instance on a throwaway profile would avoid the quit, but it would
-hold none of the main profile's sessions, so it could not show whether a
-restored session comes back. The check:
+**Desktop app: the owner checks it before this change merges.** Whether the
+desktop app lists and opens a restored session has not been checked yet. The
+owner runs the check below before this change merges, and its result replaces
+this paragraph. No agent can run it: the check needs the app quit and
+reopened, and quitting it would stop every session running in it, including
+the agent doing the check, the agents it reports to, and the standing seats.
+A second app instance on a throwaway profile would avoid the quit, but it
+would hold none of the main profile's sessions, so it could not show whether a
+restored session comes back. The check does to a made-up session what a run
+does:
 
-1. In the desktop app, start a Code session in a new empty folder with
-   harmless invented text, and note its session ID (the transcript's file
-   name).
-2. Quit the app. Archive that session's files, delete them, and confirm that
-   the app, reopened, no longer opens the session.
-3. Quit the app again, restore the files, reopen it, and check that the
-   session is listed, opens with its history, and can continue.
+1. In the desktop app, start a Code session in a new empty folder, give it
+   only harmless invented text, and note its session ID. Its transcript should
+   be `projects/<project>/<session>.jsonl` in the data directory. If it is not
+   there, stop and record that, because a run would then not reach desktop
+   sessions at all.
+2. Quit the app. Archive the transcript, with the session folder beside it
+   (its tool results) and `uploads/<session>/`, where they exist. Delete those
+   and `file-history/<session>/`, and leave `session-env/<session>/` in place.
+   Reopen the app and confirm that it no longer opens the session.
+3. Quit the app again and restore the archived files as the restoring trap
+   below says: reopening the app may have recreated some of the session's
+   folders. Reopen the app and check that the session is listed, opens with
+   its history, and can continue.
 
 So these are usable backups of the conversation, not only forensic copies, at
 least in the terminal. They do not restore the session's working state: the
 files it changed, its checkpoints, or its worktree.
 
-Restoring has one trap. A resume attempt while the files are gone recreates
-the session's `file-history/<session>/` and `session-env/<session>/` folders
-with new contents. Before restoring, move any such folders aside, then
-extract into paths that do not exist, never over existing files.
+Restoring has one trap. Opening or resuming the session while its files are
+gone can recreate some of its folders, such as `file-history/<session>/` or
+the session folder beside the transcript, with new contents. Before
+restoring, move any recreated folder aside, then extract the tarball into
+paths that do not exist, never over existing files. The tarball holds no
+`session-env/<session>/`, so leave that folder as it is.
 
 ## Rules
 
@@ -282,9 +302,10 @@ they hold: images, PDFs, lock files such as `yarn.lock`, `*.svg`, and anything
 under `node_modules/`, among others. Only trufflehog would then check such a
 file, and it has no rule for passwords or generic keys. So a canary probe
 finds those paths before the scans. For every file in either tree, except
-staged images and PDFs (which are checked through their extracted text),
-write a file at the same relative path in a canary folder that follows the
-staging folder's rule, holding one fabricated generic key line, such as
+staged files classified as images or PDFs (which are checked through their
+extracted text), write a file at the same relative path in a canary folder
+beside the staging and text folders, under the staging folder's rule, holding
+one fabricated generic key line, such as
 `service_api_key = "<32 random letters and digits>"`. Run the gitleaks
 command on the canary folder. A path whose canary is not flagged is one
 gitleaks skips: the staged file it belongs to is left out, and listed with
@@ -300,43 +321,58 @@ a suffix: `uploads/<session>/photo.png` gives
 `<text>/uploads/<session>/photo.png.txt`. Under the image's own name,
 gitleaks would skip the text.
 
-- **Images** (PNG, JPEG, GIF, WebP, TIFF, BMP): run `tesseract` on each, with
-  English text data.
-- **PDFs**: run `pdftotext` on each for its text layer, and also render every
-  page with `pdftoppm` and run each page through `tesseract`, appending to the
-  same text file. A PDF with a text layer can still hold pages that are
-  images.
-- **Images and documents inside transcripts and tool results.** Claude Code
-  stores an image that was pasted, or that a tool read, inside the `.jsonl`
-  transcript and in `.json` tool results, as base64. Two forms were seen in a
-  made-up session: a content block
-  `{"type": "image", "source": {"type": "base64", "media_type": …, "data": …}}`
-  (a PDF uses the same form with `"type": "document"`), and a tool result's
-  `{"type": "image", "file": {"base64": …, "type": …}}`. Decode each one,
-  extract its text as for a standalone file, and write it to
-  `<text>/<staged path>.block-<n>.txt`. A finding in that text drops the file
-  that holds the block, and a dropped transcript drops its whole session. A
-  block that cannot be decoded, or that is neither an image nor a PDF, counts
-  as text that cannot be extracted. If a file holds more image or document
-  objects than were decoded, the run stops.
+Each staged file is classified by its content, with
+`file --brief --mime-type`, never by its name: an upload keeps whatever name
+its user gave it, and a tool result can hold binary bytes behind a
+text-looking name.
 
-An image, PDF, or embedded block whose text is clean is packed with its file.
-One whose text shows a credential is left out. One whose text cannot be
-extracted (the tool fails, the PDF is encrypted, or the format is not one of
+- **Images** (`image/png`, `image/jpeg`, `image/gif`, `image/webp`,
+  `image/tiff`, `image/bmp`): run `tesseract` on each, with English text data.
+- **PDFs** (`application/pdf`): run `pdftotext` on each for its text layer,
+  and also render every page with `pdftoppm` and run each page through
+  `tesseract`, appending to the same text file. A PDF with a text layer can
+  still hold pages that are images.
+- **Text** (`text/*`, `application/json`, `application/x-ndjson`, and an empty
+  file, `inode/x-empty`): scanned as it is. Each is also parsed with `jq` and
+  searched for embedded payloads, as the next item says. A file classified as
+  JSON that `jq` cannot parse stops the run.
+- **Anything else**, such as HEIC or AVIF photos, archives, and office
+  documents, counts as a file whose text cannot be extracted.
+- **Payloads inside transcripts and tool results.** Claude Code stores an
+  image that was pasted, or that a tool read, inside the `.jsonl` transcript
+  and in `.json` tool results, as base64. Two forms were seen in a made-up
+  session: a content block
+  `{"type": "image", "source": {"type": "base64", "media_type": …, "data": …}}`
+  and a tool result's `{"type": "image", "file": {"base64": …, "type": …}}`.
+  A PDF is expected to use the content-block form with `"type": "document"`,
+  but that was not observed. Decode every base64 payload, meaning a `source`
+  whose `type` is `base64` or a `file` object with a `base64` string, whatever
+  the surrounding `type` says, and classify the decoded bytes by content as
+  above. Extract the text of an image or a PDF, keep text or JSON as it is,
+  and write the result to `<text>/<staged path>.block-<n>.txt`. A finding in
+  that text drops the file that holds the payload, and a dropped transcript
+  drops its whole session. A payload that cannot be decoded, or that decodes
+  to anything else, counts as text that cannot be extracted. If a file holds
+  more payloads than were decoded, the run stops.
+
+An image, PDF, or embedded payload whose text is clean is packed with its
+file. One whose text shows a credential is left out. One whose text cannot be
+extracted (the tool fails, the PDF is encrypted, or the content is not one of
 those above) is left out too. A photo with no text in it, where `tesseract`
-succeeds and finds nothing, is clean. Other binary files, such as archives
-and office documents, count as files whose text cannot be extracted.
+succeeds and finds nothing, is clean.
 
 Each run lists for the owner, by path, every file whose text showed a
 credential and every file whose text could not be extracted. They stay on
-disk until the owner decides. OCR misreads text even in a sharp screenshot:
-it often loses underscores and other punctuation, so a provider token such as
-`ghp_…`, `github_pat_…`, or `sk_live_…` shown in an image can pass both
-scanners. Whether to accept that risk is an open question for the owner.
+disk until the owner decides. OCR misreads text even in sharp screenshots,
+dropping or inserting characters. In a test with sharp images of generic
+passwords, about one in ten was missed (between 1 in 40 and 1 in 5 per batch),
+and provider tokens such as `ghp_…` fare worse. A credential shown in an image
+can therefore pass both scanners. Whether to accept that risk is an open
+question for the owner.
 
-The run needs `gitleaks`, `trufflehog`, `tesseract` with English text data,
-`pdftotext`, `pdftoppm`, and `jq`. If any is missing, the run stops before
-staging.
+The run needs `file`, `gitleaks`, `trufflehog`, `tesseract` with English text
+data, `pdftotext`, `pdftoppm`, and `jq`. If any is missing, the run stops
+before staging.
 
 ## Procedure
 
@@ -364,9 +400,9 @@ Each run covers the kinds the owner agreed to, with the age cutoff in force
    the owner can read, outside every repository and synced folder. Copy the
    archive candidates into it, with paths relative to the data directory,
    and record the SHA-256 of each copy in a hash list kept beside the
-   staging folder, not in it. Extract the text of every image and PDF, and of
-   every image or document embedded in a transcript or tool result, into the
-   text folder, as
+   staging folder, not in it. Classify every staged file by its content, and
+   extract the text of every image and PDF, and of every payload embedded in
+   a transcript or tool result, into the text folder, as
    [Images, PDFs, and other binary files](#images-pdfs-and-other-binary-files)
    says. Run the canary probe, then check the staging folder and the text
    folder with both scanners, as
@@ -445,13 +481,12 @@ Each run covers the kinds the owner agreed to, with the age cutoff in force
   briefly holds a full copy of every candidate, credentials included. A run
   started because space is short could otherwise fill the home filesystem,
   and running sessions could then lose writes to their transcripts.)
-- Text recognition often reads `ghp_` as `ghp ` even in a sharp screenshot,
-  so a token shown in an image can pass both scanners. Do you accept that
-  risk, or should each run also hold back, for you to look at, every image
-  whose text contains a long random-looking string?
+- Text recognition misreads text even in sharp screenshots, dropping or
+  inserting characters. In a test with sharp images of generic passwords,
+  about one in ten was missed (between 1 in 40 and 1 in 5 per batch), and
+  provider tokens such as `ghp_…` fare worse, so a credential shown in an
+  image can pass both scanners. Do you accept that risk, or should each run
+  also hold back, for you to look at, every image whose text contains a long
+  random-looking string?
 - Approve the paste cache's precondition: removal waits until a fabricated
   session shows that the transcript keeps the full text of a large paste.
-- The desktop-app restore check is blocked for agents: it needs the app quit
-  and reopened, and quitting it stops every session running in it, the
-  standing seats included. Until the owner runs it, the desktop result stays
-  untested.
