@@ -1036,11 +1036,12 @@ whatever order it reads. In a scratch home on 2026-12-10, `agy` 1.5.28 listed
 the managed entry as an enabled stdio server, and after `agy mcp disable` and
 `agy mcp enable` rewrote the file, the modifier returned it byte for byte.
 
-Antigravity also keeps `~/.gemini/antigravity/mcp_config.json`, which on the
-host holds an older Firecrawl entry that the dotfiles do not manage. Which of
-the two files a headless `agy` run reads, and whether a server named in both
-conflicts, has not been established. Whether a headless print-mode run lists
-and calls the managed server's tools has not yet been observed either.
+Antigravity also keeps a second file, `~/.gemini/antigravity/mcp_config.json`,
+which dotfiles#669 ties to the desktop app and the IDE. On the host it holds a
+separate Firecrawl entry that the dotfiles do not manage. Which of the two
+files a headless `agy` run reads, and whether a server named in both conflicts,
+has not been established. Whether a headless print-mode run lists and calls the
+managed server's tools has not yet been observed either.
 
 ## OpenCode Context7 route
 
