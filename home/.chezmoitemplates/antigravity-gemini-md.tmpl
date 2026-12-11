@@ -1,0 +1,23 @@
+## Development Work
+
+{{ includeTemplate "development-work.tmpl" . | trim }}
+
+## Git Checkpoints And Publication
+
+{{ includeTemplate "git-publication.tmpl" . | trim }}
+
+## Review Before Shipping
+
+{{ includeTemplate "review-before-shipping.tmpl" . | trim }}
+
+## Cross-Harness Work
+
+{{ includeTemplate "cross-harness-work.tmpl" . | trim }}
+
+## Interaction
+
+Whenever you need Ivan's attention, call the `ask_question` tool in the same turn: for a decision or approval, a list of options, "which do you want?", a clarification, a blocker that needs him, "tell Ivan", or an action only he can take, even when the question is a plain yes or no. The question must be answerable from its own text. Put the recommended option first, marked "(Recommended)" as the tool asks, and the facts in the question itself; the tool's options are bare answers. {{ includeTemplate "decisions-via-question-tool.tmpl" . | trim }}
+
+A subagent or a headless run (`agy -p`) is without the tool even when `ask_question` is listed, and so is a turn that lists no question tool: hand the question back by ending the turn with it.
+
+{{ includeTemplate "question-follow-through.tmpl" . | trim }}
