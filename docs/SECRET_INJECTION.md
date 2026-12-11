@@ -869,8 +869,8 @@ repository, so a new host, or one that lost that file, needs it again. Until the
 sign-in, Claude Code has no Context7 tools from a server; the `ctx7` command is
 not affected. The plugin's tools carry the plugin's prefix rather than
 `mcp__context7__`. Codex and OpenCode reach the same remote server, and Cursor
-runs a local server through `secret-exec`; the sections below describe each
-route. The Codex route builds on the policy for Codex's MCP entries, described
+and the Antigravity command line run a local server through `secret-exec`; the
+sections below describe each route. The Codex route builds on the policy for Codex's MCP entries, described
 next.
 
 ## Codex MCP entries
@@ -1010,23 +1010,39 @@ The following observations on the host used the earlier remote entry:
 The Antigravity command line, `agy`, documents `~/.gemini/config/mcp_config.json`
 as its global MCP file, read by every session. Antigravity and the tools it
 installs write servers there that the dotfiles do not own. A modifier sets only
-its `firecrawl` entry, to the launcher the Claude Code and Codex bindings use:
-`command` is `~/.local/bin/secret-exec`, and `args` are `firecrawl`, `--`,
-`npx`, `-y`, and `firecrawl-mcp@3.22.3`. That starts the pinned local Firecrawl
-server under the existing `firecrawl` profile, so the key reaches neither the
-file nor Antigravity's environment, and no new secret is involved
-(dotfiles#669). The entry has no tool allowlist and no list of disabled tools:
-agents get the server's full tool set.
+its `firecrawl` and `context7` entries, each to a `secret-exec` launch that
+starts a pinned local server under the existing profile of the same name, so
+the key reaches neither the file nor Antigravity's environment, and no new
+secret is involved (dotfiles#669). Both entries set `command` to
+`~/.local/bin/secret-exec`:
 
-Antigravity's guide allows a bare executable name in `command`. The entry
-writes the launcher's full path so that it does not depend on the `PATH`
-Antigravity starts it with; `secret-exec` then finds `npx` on the `PATH` it
+- `firecrawl` uses the launch the Claude Code and Codex bindings use: `args`
+  are `firecrawl`, `--`, `npx`, `-y`, and `firecrawl-mcp@3.22.3`.
+- `context7` uses the launch the Cursor binding uses: `args` are `context7`,
+  `--`, `npx`, `-y`, and `@upstash/context7-mcp@3.2.4`.
+
+Neither entry has a tool allowlist or a list of disabled tools: agents get each
+server's full tool set.
+
+The Context7 entry is local because the Codex route is not available in
+Antigravity. Codex reaches Context7's remote server and takes the key from a
+header helper (see [Codex Context7 route](#codex-context7-route)). Antigravity's
+shipped guide (`agy-customizations/docs/mcp_servers.md`) documents only `url`,
+or the legacy `serverUrl`, for a remote server. `agy mcp add --header` writes
+the header value into the file as given, and the MCP server fields in the
+`agy` 1.5.28 binary include `headers`, `oauth`, and `authProviderType` but no
+field for a command that prints headers. A remote entry would therefore hold the
+key in the file.
+
+Antigravity's guide allows a bare executable name in `command`. The entries
+write the launcher's full path so that they do not depend on the `PATH`
+Antigravity starts them with; `secret-exec` then finds `npx` on the `PATH` it
 inherits. The modifier removes `type`, `url`, `serverUrl`, `httpUrl`, `auth`,
 `oauth`, `authProviderType`, `env`, `envFile`, `env_vars`, `headers`,
-`http_headers`, and `bearer_token_env_var` from the entry, and keeps its other
-metadata, including the `disabled` flag that `agy mcp disable` sets. In a
+`http_headers`, and `bearer_token_env_var` from both entries, and keeps their
+other metadata, including the `disabled` flag that `agy mcp disable` sets. In a
 file `agy` can read, every other entry and setting passes through unchanged and
-in order. A missing or empty file gains only the managed entry, and a null or
+in order. A missing or empty file gains only the managed entries, and a null or
 false `mcpServers` counts as missing. A file that jq cannot read as one JSON
 document, or whose `mcpServers` is present and is not an object, null or false,
 fails the apply and leaves the file as it was. jq also reads some forms that
@@ -1037,15 +1053,24 @@ becomes private (mode `0600`).
 The output is two-space JSON with a final newline, the form `agy mcp add`
 writes. When `agy` writes the file it also sorts the keys; the modifier keeps
 whatever order it reads. In a scratch home on 2026-12-10, `agy` 1.5.28 listed
-the managed entry as an enabled stdio server, and after `agy mcp disable` and
-`agy mcp enable` rewrote the file, the modifier returned it byte for byte.
+the Firecrawl entry as an enabled stdio server, and after `agy mcp disable` and
+`agy mcp enable` rewrote the file, the modifier returned it byte for byte. In a
+scratch home on 2026-12-11, `agy` 1.5.28 listed both entries as enabled stdio
+servers.
 
 Antigravity also keeps a second file, `~/.gemini/antigravity/mcp_config.json`,
 which dotfiles#669 ties to the desktop app and the IDE. On the host it holds a
 separate Firecrawl entry that the dotfiles do not manage. Which of the two
 files a headless `agy` run reads, and whether a server named in both conflicts,
-has not been established. Whether a headless print-mode run lists and calls the
-managed server's tools has not yet been observed either.
+has not been established.
+
+Antigravity's Context7 plugin, which the dotfiles do not manage, stays
+installed. Its server is also named `context7` and points at Context7's remote
+server with no header. Antigravity's changelog gives plugin server tools the
+prefix `mcp_<plugin>_<server>_`. Whether the managed entry and the plugin's
+server, both named `context7`, conflict in a run, and which of them answers a
+Context7 call, has not been observed. Whether a headless print-mode run lists
+and calls the managed servers' tools has not been observed either.
 
 ## OpenCode Context7 route
 

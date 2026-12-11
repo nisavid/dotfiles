@@ -912,11 +912,11 @@ expect_cursor_failure 'a Cursor config holding two JSON documents must fail the 
 expect_cursor_failure 'a Cursor config with a non-object mcpServers must fail the apply' '{"mcpServers": []}'
 
 # Antigravity's global MCP file holds servers the dotfiles do not own. The
-# modifier adds only the Firecrawl launcher (dotfiles#669). The first fixture
-# is two-space JSON with no final newline, as the host's file was imported;
-# the output gains the entry and the final newline that `agy mcp add` writes,
-# so a byte comparison proves the other entries and settings pass through
-# unchanged and in order.
+# modifier adds only the Firecrawl and Context7 launchers (dotfiles#669). The
+# first fixture is two-space JSON with no final newline, as the host's file was
+# imported; the output gains the entries and the final newline that `agy mcp
+# add` writes, so a byte comparison proves the other entries and settings pass
+# through unchanged and in order.
 antigravity_modifier=$test_dir/modify-antigravity-mcp
 render_modifier home/dot_gemini/config/modify_private_mcp_config.json.tmpl "$antigravity_modifier"
 antigravity_other_entries=$(cat <<'EOF'
@@ -963,6 +963,23 @@ antigravity_firecrawl_entry=$(cat <<EOF
     }
 EOF
 )
+antigravity_context7_entry=$(cat <<EOF
+    "context7": {
+      "command": "$fixture_home/.local/bin/secret-exec",
+      "args": [
+        "context7",
+        "--",
+        "npx",
+        "-y",
+        "@upstash/context7-mcp@3.2.4"
+      ]
+    }
+EOF
+)
+antigravity_managed_entries='{
+  firecrawl: {command: $command, args: ["firecrawl", "--", "npx", "-y", "firecrawl-mcp@3.22.3"]},
+  context7: {command: $command, args: ["context7", "--", "npx", "-y", "@upstash/context7-mcp@3.2.4"]}
+}'
 print -rn -- "{
   \"mcpServers\": {
 $antigravity_other_entries
@@ -972,21 +989,35 @@ $antigravity_other_entries
 print -r -- "{
   \"mcpServers\": {
 $antigravity_other_entries,
-$antigravity_firecrawl_entry
+$antigravity_firecrawl_entry,
+$antigravity_context7_entry
   },
   \"unrelated\": \"preserved\"
 }" > "$test_dir/antigravity-expected.json"
 "$antigravity_modifier" < "$test_dir/antigravity-input.json" > "$test_dir/antigravity-output.json"
 cmp -s "$test_dir/antigravity-output.json" "$test_dir/antigravity-expected.json" ||
-  fail 'Antigravity MCP config must gain only the Firecrawl entry and keep every other byte'
+  fail 'Antigravity MCP config must gain only the Firecrawl and Context7 entries and keep every other byte'
+! rg -n "$context7_field|mcp.context7.com" "$test_dir/antigravity-output.json" >/dev/null ||
+  fail 'Antigravity MCP output must hold neither a Context7 key name nor the remote address'
 "$antigravity_modifier" < "$test_dir/antigravity-output.json" | cmp -s - "$test_dir/antigravity-output.json" ||
   fail 'the Antigravity MCP modifier must be idempotent'
 
 # `agy mcp add` and `agy mcp disable` rewrite the file with sorted keys, a
 # `disabled` flag and a final newline. Once such a file holds the managed
-# entry, the modifier returns it byte for byte, the flag included.
+# entries, the modifier returns it byte for byte, the flags included.
 print -r -- "{
   \"mcpServers\": {
+    \"context7\": {
+      \"args\": [
+        \"context7\",
+        \"--\",
+        \"npx\",
+        \"-y\",
+        \"@upstash/context7-mcp@3.2.4\"
+      ],
+      \"command\": \"$fixture_home/.local/bin/secret-exec\",
+      \"disabled\": true
+    },
     \"demo\": {
       \"command\": \"/usr/bin/true\",
       \"disabled\": false
@@ -1006,36 +1037,50 @@ print -r -- "{
 }" > "$test_dir/antigravity-agy-written.json"
 "$antigravity_modifier" < "$test_dir/antigravity-agy-written.json" |
   cmp -s - "$test_dir/antigravity-agy-written.json" ||
-  fail 'the Antigravity MCP modifier must leave a file that agy wrote unchanged once it holds the managed entry'
+  fail 'the Antigravity MCP modifier must leave a file that agy wrote unchanged once it holds the managed entries'
 
 # An existing Firecrawl entry loses every transport and credential key and
 # keeps its other metadata. The managed entry carries no tool allowlist or
 # disabled list.
 print -rn -- "{\"mcpServers\":{\"firecrawl\":{\"type\":\"http\",\"command\":\"npx\",\"args\":[\"-y\",\"firecrawl-mcp\"],\"url\":\"https://mcp.firecrawl.dev/firecrawl-canary/v2/mcp\",\"serverUrl\":\"https://mcp.firecrawl.dev/firecrawl-canary/v2/mcp\",\"httpUrl\":\"https://mcp.firecrawl.dev/firecrawl-canary/v2/mcp\",\"env\":{\"$firecrawl_field\":\"environment-canary\"},\"envFile\":\".env\",\"env_vars\":[\"$firecrawl_field\"],\"headers\":{\"Authorization\":\"$authorization_header\"},\"http_headers\":{\"X-API-Key\":\"$http_header_canary\"},\"bearer_token_env_var\":\"$firecrawl_field\",\"auth\":{\"token\":\"auth-canary\"},\"oauth\":{\"clientSecret\":\"oauth-canary\"},\"authProviderType\":\"dynamic_discovery\",\"timeout\":60000}}}" |
   "$antigravity_modifier" > "$test_dir/antigravity-retired.json"
-jq -e --arg command "$fixture_home/.local/bin/secret-exec" '
-  .mcpServers == {firecrawl: {
-    command: $command,
-    args: ["firecrawl", "--", "npx", "-y", "firecrawl-mcp@3.22.3"],
-    timeout: 60000
-  }}
-' "$test_dir/antigravity-retired.json" > /dev/null ||
+jq -e --arg command "$fixture_home/.local/bin/secret-exec" "
+  .mcpServers == ($antigravity_managed_entries | .firecrawl.timeout = 60000)
+" "$test_dir/antigravity-retired.json" > /dev/null ||
   fail 'Antigravity Firecrawl entry must lose every transport and credential key and keep other metadata'
 ! rg -n 'firecrawl-canary|environment-canary|header-canary|http-header-canary|auth-canary|oauth-canary|FIRECRAWL_API_KEY' \
   "$test_dir/antigravity-retired.json" >/dev/null ||
   fail 'Antigravity MCP output must not retain Firecrawl authentication data'
 
-# Without a servers object, or a file, only the managed entry appears.
+# A remote Context7 entry, in the form `agy mcp add --header` writes or with
+# every other transport and credential key, becomes the launcher and keeps its
+# other metadata. `agy` has no header helper, so the Codex route to Context7's
+# remote server is not available here.
+print -rn -- "{\"mcpServers\":{\"context7\":{\"disabled\":false,\"headers\":{\"$context7_field\":\"context7-canary\"},\"serverUrl\":\"https://mcp.context7.com/mcp\"}}}" |
+  "$antigravity_modifier" | jq -e --arg command "$fixture_home/.local/bin/secret-exec" "
+  .mcpServers == ($antigravity_managed_entries | .context7.disabled = false)
+" > /dev/null || fail 'the remote Antigravity Context7 entry that agy mcp add writes must become the launcher'
+print -rn -- "{\"mcpServers\":{\"context7\":{\"type\":\"http\",\"command\":\"npx\",\"args\":[\"-y\",\"@upstash/context7-mcp\"],\"url\":\"https://mcp.context7.com/mcp\",\"serverUrl\":\"https://mcp.context7.com/mcp\",\"httpUrl\":\"https://mcp.context7.com/mcp/oauth\",\"env\":{\"$context7_field\":\"environment-canary\"},\"envFile\":\".env\",\"env_vars\":[\"$context7_field\"],\"headers\":{\"Authorization\":\"$authorization_header\"},\"http_headers\":{\"X-API-Key\":\"$http_header_canary\"},\"bearer_token_env_var\":\"$context7_field\",\"auth\":{\"token\":\"auth-canary\"},\"oauth\":{\"clientSecret\":\"oauth-canary\"},\"authProviderType\":\"dynamic_discovery\",\"timeoutSeconds\":30}}}" |
+  "$antigravity_modifier" > "$test_dir/antigravity-context7-retired.json"
+jq -e --arg command "$fixture_home/.local/bin/secret-exec" "
+  .mcpServers == ($antigravity_managed_entries | .context7.timeoutSeconds = 30)
+" "$test_dir/antigravity-context7-retired.json" > /dev/null ||
+  fail 'Antigravity Context7 entry must lose every transport and credential key and keep other metadata'
+! rg -n "mcp.context7.com|environment-canary|header-canary|http-header-canary|auth-canary|oauth-canary|$context7_field" \
+  "$test_dir/antigravity-context7-retired.json" >/dev/null ||
+  fail 'Antigravity MCP output must not retain Context7 authentication data or the remote address'
+
+# Without a servers object, or a file, only the managed entries appear.
 for antigravity_input in '{"unrelated":"preserved"}' '{"mcpServers":null,"unrelated":"preserved"}' \
   '{"mcpServers":false,"unrelated":"preserved"}'; do
   print -rn -- "$antigravity_input" | "$antigravity_modifier" | jq -e '
-    .unrelated == "preserved" and (.mcpServers | keys) == ["firecrawl"]
-  ' > /dev/null || fail "Antigravity MCP config must gain only the managed entry from: $antigravity_input"
+    .unrelated == "preserved" and (.mcpServers | keys_unsorted) == ["firecrawl", "context7"]
+  ' > /dev/null || fail "Antigravity MCP config must gain only the managed entries from: $antigravity_input"
 done
 "$antigravity_modifier" < /dev/null > "$test_dir/antigravity-empty.json"
-jq -e --arg command "$fixture_home/.local/bin/secret-exec" '
-  . == {mcpServers: {firecrawl: {command: $command, args: ["firecrawl", "--", "npx", "-y", "firecrawl-mcp@3.22.3"]}}}
-' "$test_dir/antigravity-empty.json" > /dev/null || fail 'an empty Antigravity MCP config must gain only the managed entry'
+jq -e --arg command "$fixture_home/.local/bin/secret-exec" "
+  . == {mcpServers: $antigravity_managed_entries}
+" "$test_dir/antigravity-empty.json" > /dev/null || fail 'an empty Antigravity MCP config must gain only the managed entries'
 [[ $(tail -c 2 "$test_dir/antigravity-empty.json" | od -An -c | tr -d ' ') == '}\n' ]] ||
   fail 'Antigravity MCP output must end with one final newline, as agy writes the file'
 
@@ -1054,7 +1099,7 @@ expect_antigravity_failure 'an Antigravity MCP config with a non-object mcpServe
 expect_antigravity_failure 'an Antigravity MCP config that is not an object must fail the apply' '[]'
 
 # Through chezmoi itself, in a scratch home: a missing file is created with
-# only the managed entry, and an existing world-readable file becomes private
+# only the managed entries, and an existing world-readable file becomes private
 # with its other entries intact.
 antigravity_fixture=$test_dir/antigravity-apply
 mkdir -p "$antigravity_fixture/source/dot_gemini/config" "$antigravity_fixture/home"
@@ -1066,9 +1111,9 @@ antigravity_chezmoi=(env HOME="$antigravity_fixture/home" chezmoi --config "$ant
   --cache "$antigravity_fixture/cache" --persistent-state "$antigravity_fixture/state.boltdb")
 antigravity_target=$antigravity_fixture/home/.gemini/config/mcp_config.json
 "${antigravity_chezmoi[@]}" apply
-jq -e --arg command "$antigravity_fixture/home/.local/bin/secret-exec" '
-  . == {mcpServers: {firecrawl: {command: $command, args: ["firecrawl", "--", "npx", "-y", "firecrawl-mcp@3.22.3"]}}}
-' "$antigravity_target" > /dev/null || fail 'chezmoi must create a missing Antigravity MCP config with only the managed entry'
+jq -e --arg command "$antigravity_fixture/home/.local/bin/secret-exec" "
+  . == {mcpServers: $antigravity_managed_entries}
+" "$antigravity_target" > /dev/null || fail 'chezmoi must create a missing Antigravity MCP config with only the managed entries'
 [[ $(stat -c %a "$antigravity_target" 2>/dev/null || stat -f %Lp "$antigravity_target") == 600 ]] ||
   fail 'chezmoi must create the Antigravity MCP config private'
 cp "$test_dir/antigravity-input.json" "$antigravity_target"
@@ -1076,7 +1121,7 @@ chmod 644 "$antigravity_target"
 "${antigravity_chezmoi[@]}" apply
 sed "s|$fixture_home/|$antigravity_fixture/home/|" "$test_dir/antigravity-expected.json" > "$test_dir/antigravity-apply-expected.json"
 cmp -s "$antigravity_target" "$test_dir/antigravity-apply-expected.json" ||
-  fail 'chezmoi must add only the Firecrawl entry to an existing Antigravity MCP config'
+  fail 'chezmoi must add only the Firecrawl and Context7 entries to an existing Antigravity MCP config'
 [[ $(stat -c %a "$antigravity_target" 2>/dev/null || stat -f %Lp "$antigravity_target") == 600 ]] ||
   fail 'chezmoi must make an existing Antigravity MCP config private'
 "${antigravity_chezmoi[@]}" verify ||
