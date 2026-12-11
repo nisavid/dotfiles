@@ -34,9 +34,11 @@ The owner asked:
 - **On a schedule**, such as monthly. Runs would come whether or not space is
   short, and each run still needs the owner's agreement, so a schedule turns
   into a recurring request.
-- **When a thread is archived in the app.** Archiving a thread in the app does
-  not tell anything on the host, so nothing can start a run from it. A
-  freshly archived thread is also younger than the age cutoff.
+- **When a thread is archived in the app.** No supported hook or documented
+  signal tells a script that a thread was archived. Whether the app's local
+  state could be watched for it is untested. And archiving a thread does not
+  decide what can leave the host: the age cutoff does, by when the session
+  was last used, so a thread archived today may or may not qualify.
 - **On the disk warning.** On Linux, a user timer runs
   `claude-data-disk-check` daily and shows a desktop warning when the home
   filesystem has less than 50 GB free.
@@ -70,17 +72,27 @@ its owner brings that limit to the owner for approval.
 **Goal.** Free space on the home filesystem while keeping every session's
 record, so that a later reader, or a resumed session, can still use it.
 
-**Restorable?** Yes, as a conversation. A made-up headless session was
-created, archived, deleted, and restored (Claude Code 2.1.341, 2026-12-10).
-While its files were gone, `claude -p --resume <id>` failed with "No
-conversation found". Once the files were back, it resumed under the same
-session ID and answered from the earlier turns. Resuming from a different
-working directory also worked, and appended to the restored transcript.
+**Restorable?** Yes, as a conversation, in the terminal. Two made-up sessions
+were created headless from new empty folders, archived, deleted, and restored
+(Claude Code 2.1.341, 2026-12-10); each test touched only its own session's
+files.
+
+- While the first session's files were gone, `claude -p --resume <id>` failed
+  with "No conversation found". Once they were back, it resumed under the same
+  session ID and answered from the earlier turns. Resuming by ID from a
+  different working directory also worked, and appended to the restored
+  transcript.
+- The second session read an image. While its files were gone, the
+  interactive `claude --resume` picker, opened in its folder, showed no
+  session. Once they were back, the picker listed it by its first prompt;
+  choosing it opened the session with its history, and it answered a new
+  question from the earlier turns, under the same session ID and in the same
+  transcript.
 
 A restore gives back:
 
-- the transcript, so `claude --resume` continues the conversation with its
-  full history;
+- the transcript, so the conversation can be resumed with its full history,
+  by its session ID or from the `claude --resume` picker;
 - the session's tool results and uploads, where they were packed; and
 - plan files.
 
@@ -96,9 +108,14 @@ A restore does not give back:
   extracted (they stay on disk, unless the owner removes them); and
 - anything the desktop app keeps about a session outside the data directory.
 
-**Desktop app: untested.** Whether the desktop app lists and opens a restored
-session was not checked; doing so means driving the app. The check that would
-settle it:
+**Desktop app: untested, and blocked for agents.** Whether the desktop app
+lists and opens a restored session has not been checked. The check needs the
+app quit and reopened, and quitting it stops every session running in it: the
+agent doing the check, the agents it reports to, and the standing seats. So no
+agent can run it from inside the app; the owner decides whether to run it. A
+second app instance on a throwaway profile would avoid the quit, but it would
+hold none of the main profile's sessions, so it could not show whether a
+restored session comes back. The check:
 
 1. In the desktop app, start a Code session in a new empty folder with
    harmless invented text, and note its session ID (the transcript's file
@@ -108,9 +125,9 @@ settle it:
 3. Quit the app again, restore the files, reopen it, and check that the
    session is listed, opens with its history, and can continue.
 
-So these are usable backups of the conversation, not only forensic copies.
-They do not restore the session's working state: the files it changed, its
-checkpoints, or its worktree.
+So these are usable backups of the conversation, not only forensic copies, at
+least in the terminal. They do not restore the session's working state: the
+files it changed, its checkpoints, or its worktree.
 
 Restoring has one trap. A resume attempt while the files are gone recreates
 the session's `file-history/<session>/` and `session-env/<session>/` folders
@@ -214,8 +231,12 @@ Options:
 
 Every run uses two scanners, both fully offline: **gitleaks** and
 **trufflehog**. A file that either one flags is left out. ggshield and
-detect-secrets are never used. Both scanners are run so that nothing leaves
-the host and no setting inside the scanned data can change what they report:
+detect-secrets are never used. Each scanner checks two trees, the staging
+folder and the text folder (see
+[Images, PDFs, and other binary files](#images-pdfs-and-other-binary-files)),
+and each scan writes its own report, so that the second does not overwrite
+the first. Both are run so that nothing leaves the host and no comment or
+setting inside the scanned data can hide a finding:
 
 - gitleaks makes no network requests. Run it from an empty working
   directory, with `GITLEAKS_CONFIG` and `GITLEAKS_CONFIG_TOML` unset, so it
@@ -223,58 +244,99 @@ the host and no setting inside the scanned data can change what they report:
   folder, so no `.gitleaksignore` applies. The staging folder's top level
   holds only kind folders, so it has no `.gitleaks.toml` of its own.
   `--ignore-gitleaks-allow` keeps an inline `gitleaks:allow` comment in the
-  data from hiding a finding:
+  data from hiding a finding. gitleaks also exits `1` on a fatal error, such
+  as a missing tree or an unwritable report, so `--exit-code 99` gives a
+  finding its own status:
 
   ```shell
-  gitleaks dir --no-banner --redact --ignore-gitleaks-allow \
+  gitleaks dir --no-banner --redact --ignore-gitleaks-allow --exit-code 99 \
     --gitleaks-ignore-path <empty-folder> \
-    --report-format json --report-path <reports>/gitleaks.json <staging>
+    --report-format json --report-path <reports>/gitleaks-<tree>.json <tree>
   ```
 
 - trufflehog checks for updates and verifies each finding against its
   provider unless told not to. `--no-update` and `--no-verification` turn
-  both off, so a finding is reported as unverified and still counts:
+  both off, so a finding is reported as unverified and still counts.
+  `--no-ignore-tag` keeps a `trufflehog:ignore` tag in the data from hiding a
+  finding; one transcript line holds a whole message, so a single tag would
+  otherwise hide every finding in that message:
 
   ```shell
-  trufflehog filesystem --no-verification --no-update --json \
-    --fail --fail-on-scan-errors <staging> > <reports>/trufflehog.jsonl
+  trufflehog filesystem --no-verification --no-update --no-ignore-tag --json \
+    --fail --fail-on-scan-errors <tree> > <reports>/trufflehog-<tree>.jsonl
   ```
 
-Their reports can hold the matched values (trufflehog's always do), so the
-reports folder follows the staging folder's rule, and only the file paths are
-taken from them: gitleaks's `File` and trufflehog's
+`<tree>` is `staging` or `text`. A scan's result is read only when gitleaks
+exits `0` (nothing found) or `99` (found), or trufflehog exits `0` or `183`,
+and when its report exists and parses: a JSON array for gitleaks, JSON lines
+for trufflehog (an empty file means nothing found). Any other exit, a scan
+error, or a missing or unreadable report stops the run before anything is
+packed. The reports can hold the matched values (trufflehog's always do), so
+the reports folder follows the staging folder's rule, and only the file paths
+are taken from them: gitleaks's `File` and trufflehog's
 `SourceMetadata.Data.Filesystem.file`. Each report is deleted as soon as the
-paths are read. gitleaks exits `1` and trufflehog exits `183` when they find
-something; that is a result, not a failure. Any other non-zero exit, or a
-scan error, stops the run before anything is packed.
+paths are read.
+
+**Paths gitleaks skips.** gitleaks's built-in rules skip some paths whatever
+they hold: images, PDFs, lock files such as `yarn.lock`, `*.svg`, and anything
+under `node_modules/`, among others. Only trufflehog would then check such a
+file, and it has no rule for passwords or generic keys. So a canary probe
+finds those paths before the scans. For every file in either tree, except
+staged images and PDFs (which are checked through their extracted text),
+write a file at the same relative path in a canary folder that follows the
+staging folder's rule, holding one fabricated generic key line, such as
+`service_api_key = "<32 random letters and digits>"`. Run the gitleaks
+command on the canary folder. A path whose canary is not flagged is one
+gitleaks skips: the staged file it belongs to is left out, and listed with
+the files whose text could not be extracted.
 
 ### Images, PDFs, and other binary files
 
 The scanners read text. Leaving out every image and PDF would leave out
 material the owner considers crucial, so their text is extracted and scanned
-instead:
+instead. Each piece of text goes into a text folder beside the staging folder,
+under the same rule, at the staged path with `.txt` appended, never replacing
+a suffix: `uploads/<session>/photo.png` gives
+`<text>/uploads/<session>/photo.png.txt`. Under the image's own name,
+gitleaks would skip the text.
 
 - **Images** (PNG, JPEG, GIF, WebP, TIFF, BMP): run `tesseract` on each, with
-  English text data, and keep its text.
-- **PDFs**: run `pdftotext` on each. A PDF with no text layer, such as a scan,
-  has each page rendered with `pdftoppm` and run through `tesseract`.
+  English text data.
+- **PDFs**: run `pdftotext` on each for its text layer, and also render every
+  page with `pdftoppm` and run each page through `tesseract`, appending to the
+  same text file. A PDF with a text layer can still hold pages that are
+  images.
+- **Images and documents inside transcripts and tool results.** Claude Code
+  stores an image that was pasted, or that a tool read, inside the `.jsonl`
+  transcript and in `.json` tool results, as base64. Two forms were seen in a
+  made-up session: a content block
+  `{"type": "image", "source": {"type": "base64", "media_type": …, "data": …}}`
+  (a PDF uses the same form with `"type": "document"`), and a tool result's
+  `{"type": "image", "file": {"base64": …, "type": …}}`. Decode each one,
+  extract its text as for a standalone file, and write it to
+  `<text>/<staged path>.block-<n>.txt`. A finding in that text drops the file
+  that holds the block, and a dropped transcript drops its whole session. A
+  block that cannot be decoded, or that is neither an image nor a PDF, counts
+  as text that cannot be extracted. If a file holds more image or document
+  objects than were decoded, the run stops.
 
-The text goes into a text folder beside the staging folder, under the same
-rule, mirroring the staged paths, and both scanners check it as they check
-the staging folder. An image or PDF whose text is clean is packed. One whose
-text shows a credential is left out. One whose text cannot be extracted (the
-tool fails, the PDF is encrypted, or the format is not one of those above) is
-left out too. A photo with no text in it, where `tesseract` succeeds and finds
-nothing, is clean. Other binary files, such as archives and office documents,
-count as files whose text cannot be extracted.
+An image, PDF, or embedded block whose text is clean is packed with its file.
+One whose text shows a credential is left out. One whose text cannot be
+extracted (the tool fails, the PDF is encrypted, or the format is not one of
+those above) is left out too. A photo with no text in it, where `tesseract`
+succeeds and finds nothing, is clean. Other binary files, such as archives
+and office documents, count as files whose text cannot be extracted.
 
 Each run lists for the owner, by path, every file whose text showed a
 credential and every file whose text could not be extracted. They stay on
-disk until the owner decides. OCR can misread text, so a credential in a
-blurry or stylized image can pass; that risk is the owner's to accept or not.
+disk until the owner decides. OCR misreads text even in a sharp screenshot:
+it often loses underscores and other punctuation, so a provider token such as
+`ghp_…`, `github_pat_…`, or `sk_live_…` shown in an image can pass both
+scanners. Whether to accept that risk is an open question for the owner.
 
 The run needs `gitleaks`, `trufflehog`, `tesseract` with English text data,
-`pdftotext`, and `pdftoppm`. If any is missing, the run stops before staging.
+`pdftotext`, `pdftoppm`, and `jq`. If any is missing, the run stops before
+staging.
 
 ## Procedure
 
@@ -290,8 +352,10 @@ Each run covers the kinds the owner agreed to, with the age cutoff in force
    older than the cutoff; for the removed kinds, files older than the cutoff.
    Leave out everything of a session that is still running or was used since
    the cutoff, and every session of a standing seat that has not been
-   recycled. The paste cache is a candidate only once its precondition has
-   been met.
+   recycled. An idle seat can pass the age rule, so until the owner has
+   said how a run tells which sessions belong to a standing seat (see the
+   open questions), a run cannot select sessions and stops here. The paste
+   cache is a candidate only once its precondition has been met.
 3. **Find citations.** Search the places that cite these files by path (local
    notes, agent memory, the owner's repositories, and their issues and pull
    requests) for the candidates' paths and session IDs. Mark each cited file
@@ -300,16 +364,18 @@ Each run covers the kinds the owner agreed to, with the age cutoff in force
    the owner can read, outside every repository and synced folder. Copy the
    archive candidates into it, with paths relative to the data directory,
    and record the SHA-256 of each copy in a hash list kept beside the
-   staging folder, not in it. Extract the text of every image and PDF into
-   the text folder, as
+   staging folder, not in it. Extract the text of every image and PDF, and of
+   every image or document embedded in a transcript or tool result, into the
+   text folder, as
    [Images, PDFs, and other binary files](#images-pdfs-and-other-binary-files)
-   says. Check the staging folder and the text folder with both scanners, as
-   [Credential scanners](#credential-scanners) says; neither writes into
+   says. Run the canary probe, then check the staging folder and the text
+   folder with both scanners, as
+   [Credential scanners](#credential-scanners) says; none of them writes into
    either folder. Each staged file that a scanner flags, directly or through
-   its extracted text, and each file whose text cannot be extracted, is
-   deleted from the staging folder, dropped from the hash list, and listed
-   by path. A session whose transcript is dropped is dropped whole. Never
-   print, quote, or log a matched value.
+   extracted text, each file whose path gitleaks skips, and each file whose
+   text cannot be extracted, is deleted from the staging folder, dropped from
+   the hash list, and listed by path. A session whose transcript is dropped
+   is dropped whole. Never print, quote, or log a matched value.
 5. **Pack.** Pack the staging folder, and nothing else, into one tarball per
    effort in the README's layout, with its `MANIFEST.md` and `.sha256` file.
    Build them in a folder under the same rule as the staging folder: private
@@ -345,10 +411,12 @@ Each run covers the kinds the owner agreed to, with the age cutoff in force
 9. **Leave pointers.** In local notes and agent memory, name the store
    entry. In public text, write "the cold archive" and `<project>/<effort>`
    only.
-10. **Clean up and report.** Delete the staging folder, the text folder, the
-    hash list, the scanners' reports, the local tarball with its
-    `MANIFEST.md` and `.sha256` copies, and the read-back folder, unless the
-    cold archive's README says to keep one of them. Do the same at whatever
+10. **Clean up and report.** First rename back any live file still under an
+    aside name from step 8, as step 8's item 3 says. Then delete the staging
+    folder, the text folder, the canary folder, the hash list, the scanners'
+    reports, the local tarball with its `MANIFEST.md` and `.sha256` copies,
+    and the read-back folder, unless the cold archive's README says to keep
+    one of them. Do the same at whatever
     step a run stops, before reporting: these hold copies of private data,
     and a run that stops during step 4 can leave files that hold
     credentials. Then tell the owner, in a private channel: the entry, what
@@ -368,8 +436,22 @@ Each run covers the kinds the owner agreed to, with the age cutoff in force
 - How a run tells that a session is running, for steps 2 and 8 (for
   example, from the running-session records in `sessions/` in the data
   directory).
-- Where the staging folder lives: it must be private and local, and it
-  briefly holds a full copy of every candidate, credentials included.
+- How should a run tell which sessions belong to a standing seat that has
+  not been recycled: from the seat records, or from a list you give for each
+  run?
+- A run needs room for about one and a half times the size of what it
+  archives. Should staging go on a filesystem other than home, or should runs
+  work in smaller batches? (Staging must also be private and local: it
+  briefly holds a full copy of every candidate, credentials included. A run
+  started because space is short could otherwise fill the home filesystem,
+  and running sessions could then lose writes to their transcripts.)
+- Text recognition often reads `ghp_` as `ghp ` even in a sharp screenshot,
+  so a token shown in an image can pass both scanners. Do you accept that
+  risk, or should each run also hold back, for you to look at, every image
+  whose text contains a long random-looking string?
 - Approve the paste cache's precondition: removal waits until a fabricated
   session shows that the transcript keeps the full text of a large paste.
-- Whether to run the desktop-app check above before the first run.
+- The desktop-app restore check is blocked for agents: it needs the app quit
+  and reopened, and quitting it stops every session running in it, the
+  standing seats included. Until the owner runs it, the desktop result stays
+  untested.
