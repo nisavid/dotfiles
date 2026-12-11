@@ -21,16 +21,23 @@ Dot-prefixed ciphertext files are source-only data. Chezmoi ignores them as targ
 - `home/.private-privacy-denylist.txt.age` supplies exact private identifiers to the local privacy scan. Hosted CI runs the generic scan without decrypting this file.
 - `home/.private-prd-01.toml.age` is a source-only private requirements catalog with no plaintext target. Its model, migration, repository, and workflow selections are empty; disclosure guards remain encrypted.
 
-Antigravity reads Ivan's global agent rules from three files. Only
-`~/.gemini/config/AGENTS.md` carries private text; `~/.gemini/GEMINI.md`
-and `~/.gemini/AGENTS.md` carry public rules alone, because Gemini CLI
-reads `~/.gemini/GEMINI.md` by default. Antigravity's documentation
-lists all three as global rules, so their text, the private file's
-included, can reach its models in any run; when its rules budget runs
-short, it may list a file by path only. Gemini CLI can be set to read
-the other files, so the `run_after_warn-gemini-cli-reads-agent-rules.sh`
-script warns on every apply when a `gemini` command is on the path, and
-Ivan decides before Gemini CLI receives the private text.
+Ivan's global agent rules reach Antigravity in three files, which
+Antigravity's built-in documentation and changelog list as global rules.
+Only `~/.gemini/config/AGENTS.md`, mode `0600`, receives private text
+from this repository. `~/.gemini/AGENTS.md` holds public rules alone. In
+`~/.gemini/GEMINI.md`, this repository writes only the managed block at
+the top, also public rules alone, because Gemini CLI reads that file by
+default; it keeps the rest of the file, such as an installer's Context7
+block, unchanged and does not check it. The text of all three files, the
+private one included, can reach Antigravity's models in any run; when
+its rules budget runs short, it may list a file by path only. Gemini CLI
+can be set to read the other two files as well. So
+`run_after_warn-gemini-cli-reads-agent-rules.sh` warns when a `gemini`
+command is on the path, saying that Ivan's decision is needed before
+Gemini CLI receives the private text. A full `chezmoi apply` runs it,
+and so does the post-merge procedure's step for always-run scripts; an
+apply limited to other targets does not. The warning neither removes the
+file nor stops a read.
 
 Do not add a plaintext private partial, deployment catalog, identity registry,
 skill path, or skill body to the source tree.
