@@ -16,15 +16,14 @@
 # sets), and, in a file `agy` can read, passes every other entry and setting
 # through unchanged, in their order. Output is two-space JSON with a final
 # newline, as `agy mcp add` writes it, so a file that `agy` last wrote comes
-# back unchanged in meaning once it holds the managed entry, and byte for byte
-# when no value needs JSON escaping (`agy` escapes `&`, `<`, and `>`; jq writes
-# them raw). A second run changes nothing. An absent or empty file gains only
-# the managed entry, and a null or false mcpServers counts as missing. A file
-# that jq cannot read as one JSON document, or whose mcpServers is present and
-# is not an object, null or false, fails the apply with no output. jq also
-# reads some forms that strict JSON rejects (NaN, Infinity, a leading-zero
-# number such as 01) and writes them back as valid JSON; `agy` cannot read such
-# a file at all.
+# back unchanged in meaning once it holds the managed entry, though jq may
+# write some string escapes and numbers in a different form from `agy`. A
+# second run changes nothing. An absent or empty file gains only the managed
+# entry, and a null or false mcpServers counts as missing. A file that jq
+# cannot read as one JSON document, or whose mcpServers is present and is not
+# an object, null or false, fails the apply with no output. jq also reads some
+# forms that strict JSON rejects (NaN, Infinity, a leading-zero number such as
+# 01) and writes them back as valid JSON; `agy` cannot read such a file at all.
 set -euo pipefail
 
 command={{ joinPath .chezmoi.homeDir ".local/bin/secret-exec" | quote }}
