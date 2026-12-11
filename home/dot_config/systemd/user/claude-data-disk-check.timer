@@ -4,7 +4,6 @@ Description=Check free space for Claude Code data daily
 # session: it starts at login and stops at logout. A run missed meanwhile
 # happens at the next login, when the desktop can show it.
 PartOf=graphical-session.target
-After=graphical-session.target
 
 [Timer]
 OnCalendar=daily

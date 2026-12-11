@@ -209,6 +209,9 @@ grep -Fqx -- 'SuccessExitStatus=1' $service || fail 'the service must treat the 
 grep -Fqx -- 'OnCalendar=daily' $timer || fail 'the timer must run daily'
 grep -Fqx -- 'Persistent=true' $timer || fail 'the timer must catch up missed runs'
 grep -Fqx -- 'PartOf=graphical-session.target' $timer || fail 'the timer must stop with the desktop session'
+# A timer is ordered before timers.target by default, so ordering it after
+# the session target can close a cycle when both start together.
+! grep -q '^After=' $timer || fail 'the timer must not order itself after another unit'
 grep -Fqx -- 'WantedBy=graphical-session.target' $timer ||
   fail 'the timer must be wanted by graphical-session.target'
 [[ $(<$wants) == '../claude-data-disk-check.timer' ]] ||
@@ -253,13 +256,23 @@ run_start() {
 run_start $start_script
 (( code == 0 )) && [[ $(<$syslog) == $'--user show-environment\n--user daemon-reload\n--user is-active --quiet graphical-session.target\n--user start claude-data-disk-check.timer' ]] ||
   fail "the start script did not reload the units and start the timer: $code $(<$syslog)"
+# Each skip names what starts the timer instead: after the reload, the next
+# login; before it, only a later apply, because the manager has not read the
+# units or the link that enables the timer.
 NO_DESKTOP=1 run_start $start_script
-(( code == 0 )) && [[ $(<$syslog) != *'start claude-data-disk-check.timer'* ]] &&
-  grep -Fq 'the desktop session is not running' $test_dir/start.err ||
-  fail "the start script must not start the timer without a desktop session: $code $(<$syslog)"
+(( code == 0 )) && [[ $(<$syslog) != *'start claude-data-disk-check.timer'* &&
+  $(<$test_dir/start.err) == 'claude-data-disk-check: the desktop session is not running; this run did not start claude-data-disk-check.timer, and the next login starts it' ]] ||
+  fail "the start script must not start the timer without a desktop session: $code $(<$syslog) $(<$test_dir/start.err)"
 MANAGER_DOWN=1 run_start $start_script
-(( code == 0 )) && [[ $(<$syslog) == '--user show-environment' ]] ||
-  fail "the start script must skip when the user manager is unreachable: $code $(<$syslog)"
+(( code == 0 )) && [[ $(<$syslog) == '--user show-environment' &&
+  $(<$test_dir/start.err) == 'claude-data-disk-check: the user service manager is unreachable; this run did not start claude-data-disk-check.timer, and the next apply that reaches the user manager starts it' ]] ||
+  fail "the start script must skip when the user manager is unreachable: $code $(<$syslog) $(<$test_dir/start.err)"
+mkdir -p -- $test_dir/no-systemctl
+code=0
+PATH=$test_dir/no-systemctl /bin/sh $start_script 2>$test_dir/start.err || code=$?
+(( code == 0 )) &&
+  [[ $(<$test_dir/start.err) == 'claude-data-disk-check: systemctl is unavailable on PATH; this run did not start claude-data-disk-check.timer, and the next apply that reaches the user manager starts it' ]] ||
+  fail "the start script must skip without systemctl: $code $(<$test_dir/start.err)"
 runtime_dir=$test_dir/runtime
 mkdir -p -- $runtime_dir/systemd
 : >$runtime_dir/systemd/private

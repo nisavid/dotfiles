@@ -83,7 +83,9 @@ runs `claude-data-disk-check.service` once a day, and enables it under
 and stops when you log out. A running user manager does not start a newly
 enabled unit, so after an apply chezmoi runs a script that reloads the units
 and starts the timer if the desktop session is running; otherwise the next
-login starts it. After the first apply that brings the timer, confirm it with
+login starts it. If the script cannot reach the user manager at all, it
+reloads nothing, and the timer starts only after a later apply that reaches
+it. After the first apply that brings the timer, confirm it with
 `systemctl --user list-timers claude-data-disk-check.timer`, which shows the
 next run. The timer is persistent: a run missed while the machine was off or
 you were logged out happens at your next desktop login, not at boot, when no

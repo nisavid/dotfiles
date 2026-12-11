@@ -19,13 +19,17 @@ set -eu
 timer=claude-data-disk-check.timer
 expected_manager={{ $manager }}
 
+# $1 says why; $2 says what starts the timer instead.
 skip() {
-  printf 'claude-data-disk-check: %s; this run did not start %s, and the next login starts it\n' \
-    "$1" "$timer" >&2
+  printf 'claude-data-disk-check: %s; this run did not start %s, and %s starts it\n' \
+    "$1" "$timer" "$2" >&2
   exit 0
 }
+# Without a reload, the user manager does not read the units or the link that
+# enables the timer, so a later login alone does not start it.
+before_reload='the next apply that reaches the user manager'
 
-command -v systemctl >/dev/null 2>&1 || skip 'systemctl is unavailable on PATH'
+command -v systemctl >/dev/null 2>&1 || skip 'systemctl is unavailable on PATH' "$before_reload"
 if ! systemctl --user show-environment >/dev/null 2>&1; then
   # A skip here would be recorded as a completed run and never retried, so
   # fail when the manager was reachable as this script was rendered.
@@ -34,12 +38,12 @@ if ! systemctl --user show-environment >/dev/null 2>&1; then
       "$timer" >&2
     exit 1
   fi
-  skip 'the user service manager is unreachable'
+  skip 'the user service manager is unreachable' "$before_reload"
 fi
 
 systemctl --user daemon-reload
 systemctl --user is-active --quiet graphical-session.target ||
-  skip 'the desktop session is not running'
+  skip 'the desktop session is not running' 'the next login'
 systemctl --user start "$timer"
 {{- else -}}
 #!/bin/sh
