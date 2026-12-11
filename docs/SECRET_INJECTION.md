@@ -1024,11 +1024,15 @@ Antigravity starts it with; `secret-exec` then finds `npx` on the `PATH` it
 inherits. The modifier removes `type`, `url`, `serverUrl`, `httpUrl`, `auth`,
 `oauth`, `authProviderType`, `env`, `envFile`, `env_vars`, `headers`,
 `http_headers`, and `bearer_token_env_var` from the entry, and keeps its other
-metadata, including the `disabled` flag that `agy mcp disable` sets. Every
-other entry and setting passes through unchanged and in order. A missing or
-empty file gains only the managed entry; a file that is not one JSON document,
-or whose `mcpServers` is not an object, fails the apply and leaves the file as
-it was. The file becomes private (mode `0600`).
+metadata, including the `disabled` flag that `agy mcp disable` sets. In a
+file `agy` can read, every other entry and setting passes through unchanged and
+in order. A missing or empty file gains only the managed entry, and a null or
+false `mcpServers` counts as missing. A file that jq cannot read as one JSON
+document, or whose `mcpServers` is present and is not an object, null or false,
+fails the apply and leaves the file as it was. jq also reads some forms that
+strict JSON rejects (`NaN`, `Infinity`, a leading-zero number such as `01`) and
+writes them back as valid JSON; `agy` cannot read such a file at all. The file
+becomes private (mode `0600`).
 
 The output is two-space JSON with a final newline, the form `agy mcp add`
 writes. When `agy` writes the file it also sorts the keys; the modifier keeps
