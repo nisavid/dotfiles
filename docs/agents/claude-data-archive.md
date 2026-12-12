@@ -408,17 +408,20 @@ above, such as HEIC, and opaque blobs such as thinking signatures) barely has.
 gitleaks reads single-byte text only, and trufflehog, which also reads UTF-16,
 has no rule for a generic password or key, so a generic credential in UTF-16
 text, whether a staged file or a decoded run, is not found, and UTF-16 text
-inside content read for its strings is not read at all. A run shorter than 256
+inside content read for its strings is not extracted. A run shorter than 256
 characters (about 190 bytes), base64 next to or split by an escape other than
 `\/` (such as `\n` inside a JSON string), base64 wrapped in lines that hold
-anything else or that are not 60 to 76 characters wide, base64 in the URL-safe
-alphabet, and other encodings, such as hex, are scanned only as the text they
-are. Two wrapped dumps of the same width printed back to back, the first
-ending on a full line with no padding, are joined into one run, and so is a
-base64-alphabet line of that width just above a dump; only the payload at the
-start of such a run is classified, so a second payload in it is not read.
-Whether to accept these risks, OCR's, and the scanners' own misses is an open
-question for the owner.
+anything else or that are narrower than 60 or 77 to 255 characters wide,
+base64 in the URL-safe alphabet, and other encodings, such as hex, are scanned
+only as the text they are. The join cannot tell where one payload ends and the
+next begins. A wrapped dump that comes directly below a line that leaves a
+join open (a full-width line of another dump, or a single line of 60 to 76
+base64 characters that does not end in `=`), and is no wider than that line,
+has its first line joined to the run above. A dump as wide as that line is
+carried inside its run, and only the payload at the start of a run is
+classified; a narrower dump loses its first line and is decoded without its
+start. Either way, the dump's payload is not read. Whether to accept these
+risks, OCR's, and the scanners' own misses is an open question for the owner.
 
 **Reviewing this step.** A review checks that the rule does what this section
 says and that the limits above are stated truly. An encoding listed above as
@@ -552,10 +555,18 @@ Each run covers the kinds the owner agreed to, with the age cutoff in force
   plain text, can pass both scanners. The search for base64 runs has limits
   too: content inside a run that is not an image, a PDF, or text is read only
   for printable strings, generic credentials in UTF-16 text are not found, and
-  short runs, other escapes, other wrapping, back-to-back dumps, URL-safe
-  base64, and other encodings are scanned only as written, as [Images, PDFs,
-  and other binary files](#images-pdfs-and-other-binary-files) lists. Do you
-  accept those risks, or should each run also hold back, for you to look at,
-  every image whose text contains a long random-looking string?
+  short runs, other escapes, other wrapping, a dump directly below another
+  base64 line, URL-safe base64, and other encodings are scanned only as
+  written, as [Images, PDFs, and other binary
+  files](#images-pdfs-and-other-binary-files) lists. Do you accept those
+  risks, or should each run also hold back, for you to look at, every image
+  whose text contains a long random-looking string?
+- trufflehog's provider rules can match the random text of thinking
+  signatures, and a match leaves the whole session out. With fabricated
+  transcripts holding 400 random signatures, that happened in 3 of 6 test runs
+  (real signatures were not tested), so a run may leave out many sessions that
+  used extended thinking and reclaim less space than expected; such sessions
+  appear in the run's list of flagged files. Do you accept that, or should the
+  procedure change before you approve it?
 - Approve the paste cache's precondition: removal waits until a fabricated
   session shows that the transcript keeps the full text of a large paste.
