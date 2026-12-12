@@ -263,7 +263,7 @@ assert_plain_claude_rule "Claude question-cards rule" \
 
 assert_plain_claude_rule "Claude Auto-fix rule" \
   dot_claude/rules/auto-fix.md .claude/rules/auto-fix.md \
-  55bbfd17299a70aff8c76615e6877bb65c2ec9cc62de3a8dddc0071547b0ef49
+  158985e313594ddd9daa191b9c43841fe7fee803fdb26a13e01f0b2dd584ff13
 
 # Only Claude loads the Loom kit here, as skills, so its rule is a plain
 # Claude-only file, for use of the kit and for work that changes the kit's
