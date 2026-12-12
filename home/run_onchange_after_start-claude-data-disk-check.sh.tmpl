@@ -26,7 +26,8 @@ skip() {
   exit 0
 }
 # Without a reload, the user manager does not read the units or the link that
-# enables the timer, so a later login alone does not start it.
+# enables the timer, so while it keeps running, a later login alone does not
+# start it.
 before_reload='the next apply that reaches the user manager'
 
 command -v systemctl >/dev/null 2>&1 || skip 'systemctl is unavailable on PATH' "$before_reload"

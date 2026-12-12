@@ -87,14 +87,17 @@ it:
   were gone, the interactive `claude --resume` picker, opened in its folder,
   showed no session. Once the packed files were back, `claude -p --resume
   <id>` resumed it under the same session ID, and it read the restored
-  tool-result file to answer. The picker listed it too; choosing it opened the
-  session with its history, and it answered a new question from the earlier
-  turns. The resumes recreated `file-history/<session>/` themselves.
+  tool-result file to answer. After that resume, the picker listed the
+  session too, and choosing it resumed it. The resumes recreated
+  `file-history/<session>/` themselves.
 - In the first test, while the files were gone, `claude -p --resume <id>`
-  failed with "No conversation found". Resuming by ID from a different
-  working directory also worked, and appended to the restored transcript.
-- In the second test, the picker check passed the same way for a session that
-  had read an image.
+  failed with "No conversation found". Once the files were restored, it
+  resumed, also from a different working directory, and appended to the
+  restored transcript.
+- In the second test, the picker was the first to open the restored session,
+  which had read an image: it listed the session, choosing it opened the
+  session with its history, and it answered a new question from the earlier
+  turns.
 
 No test had uploads, so whether a resumed session reads restored uploads is
 untested.
@@ -135,9 +138,11 @@ does:
    there, stop and record that, because a run would then not reach desktop
    sessions at all.
 2. Quit the app. Archive the transcript, with the session folder beside it
-   (its tool results) and `uploads/<session>/`, where they exist. Delete those
-   and `file-history/<session>/`, and leave `session-env/<session>/` in place.
-   Reopen the app and confirm that it no longer opens the session.
+   (its tool results) and `uploads/<session>/`, where they exist, but leave
+   out the session folder's `mcp-tasks/`, which a run never packs. Delete what
+   was archived and `file-history/<session>/`, and leave
+   `session-env/<session>/` and any `mcp-tasks/` in place. Reopen the app and
+   confirm that it no longer opens the session.
 3. Quit the app again and restore the archived files as the restoring trap
    below says: reopening the app may have recreated some of the session's
    folders. Reopen the app and check that the session is listed, opens with
@@ -150,9 +155,13 @@ files it changed, its checkpoints, or its worktree.
 Restoring has one trap. Opening or resuming the session while its files are
 gone can recreate some of its folders, such as `file-history/<session>/` or
 the session folder beside the transcript, with new contents. Before
-restoring, move any recreated folder aside, then extract the tarball into
-paths that do not exist, never over existing files. The tarball holds no
-`session-env/<session>/`, so leave that folder as it is.
+restoring, move any recreated folder aside, except the session folder: a run
+leaves that folder in place when it holds `mcp-tasks/`, so a restorer cannot
+tell one the session recreated from the one the run left. Extract the
+tarball without overwriting anything, into the session folder if it still
+exists: for example with `tar --keep-old-files`, which reports an existing
+path as an error and leaves it as it is. The tarball holds no
+`session-env/<session>/` and no `mcp-tasks/`, so leave those as they are.
 
 ## Rules
 
@@ -313,6 +322,13 @@ the files whose text could not be extracted.
 
 ### Images, PDFs, and other binary files
 
+**The governing rule.** A staged file is packed only if all of its content
+was accounted for: an image or PDF whose text was extracted; text that is not
+a JSON record; or a JSON record that parsed and whose every image or document
+object was decoded. Any other file is left out and listed as text that cannot
+be extracted. The items below apply this rule; judge a file of any other
+shape against the rule, not against the items.
+
 The scanners read text. Leaving out every image and PDF would leave out
 material the owner considers crucial, so their text is extracted and scanned
 instead. Each piece of text goes into a text folder beside the staging folder,
@@ -327,15 +343,24 @@ its user gave it, and a tool result can hold binary bytes behind a
 text-looking name.
 
 - **Images** (`image/png`, `image/jpeg`, `image/gif`, `image/webp`,
-  `image/tiff`, `image/bmp`): run `tesseract` on each, with English text data.
+  `image/tiff`, `image/bmp`, `image/x-ms-bmp`): run `tesseract` on each, with
+  English text data.
 - **PDFs** (`application/pdf`): run `pdftotext` on each for its text layer,
   and also render every page with `pdftoppm` and run each page through
   `tesseract`, appending to the same text file. A PDF with a text layer can
   still hold pages that are images.
 - **Text** (`text/*`, `application/json`, `application/x-ndjson`, and an empty
   file, `inode/x-empty`): scanned as it is. Each is also parsed with `jq` and
-  searched for embedded payloads, as the next item says. A file classified as
-  JSON that `jq` cannot parse stops the run.
+  searched for embedded payloads, as the next item says; one that parses is a
+  JSON record. Every file classified as JSON, and every text file whose name
+  ends in `.json` or `.jsonl`, must parse with `jq`, whether `file` calls it
+  JSON or plain text: the name is used here only to add a check, never to skip
+  one. One that does not is left out and listed as text that cannot be
+  extracted; a transcript left out drops its whole session, which stays on
+  disk. (`file` calls a transcript `text/plain` when, for example, it holds
+  only one complete line before a line cut short, or one of its first two
+  lines runs past the part of the file that `file` reads.) Any other text file
+  that `jq` cannot parse is not a JSON record, and is scanned as it is.
 - **Anything else**, such as HEIC or AVIF photos, archives, and office
   documents, counts as a file whose text cannot be extracted.
 - **Payloads inside transcripts and tool results.** Claude Code stores an
@@ -352,8 +377,10 @@ text-looking name.
   and write the result to `<text>/<staged path>.block-<n>.txt`. A finding in
   that text drops the file that holds the payload, and a dropped transcript
   drops its whole session. A payload that cannot be decoded, or that decodes
-  to anything else, counts as text that cannot be extracted. If a file holds
-  more payloads than were decoded, the run stops.
+  to anything else, counts as text that cannot be extracted. An object whose
+  `type` is `image` or `document` and that holds neither payload form leaves
+  its file out, listed as text that cannot be extracted, so an image stored in
+  a form not seen here is never packed unscanned.
 
 An image, PDF, or embedded payload whose text is clean is packed with its
 file. One whose text shows a credential is left out. One whose text cannot be
@@ -398,11 +425,14 @@ Each run covers the kinds the owner agreed to, with the age cutoff in force
    as kept in place.
 4. **Stage and check for credentials.** Create a new staging folder that only
    the owner can read, outside every repository and synced folder. Copy the
-   archive candidates into it, with paths relative to the data directory,
-   and record the SHA-256 of each copy in a hash list kept beside the
-   staging folder, not in it. Classify every staged file by its content, and
-   extract the text of every image and PDF, and of every payload embedded in
-   a transcript or tool result, into the text folder, as
+   archive candidates into it, with paths relative to the data directory.
+   Each copy is an independent file, never a hard link to the live file (so
+   not `cp -l` or `rsync --link-dest`): a session that writes to a linked
+   file would change the staged bytes after their check. Record the SHA-256
+   of each copy in a hash list kept beside the staging folder, not in it.
+   Classify every staged file by its content, and extract the text of every
+   image and PDF, and of every payload embedded in a transcript or tool
+   result, into the text folder, as
    [Images, PDFs, and other binary files](#images-pdfs-and-other-binary-files)
    says. Run the canary probe, then check the staging folder and the text
    folder with both scanners, as
@@ -418,8 +448,12 @@ Each run covers the kinds the owner agreed to, with the age cutoff in force
    to the owner, outside every repository and synced folder. The manifest
    says which kinds, which age cutoff, which sessions, and which files were
    left out and why. Read the tarball's file list back and compare it with
-   the hash list: they must name the same files. If they differ, stop: store
-   nothing, remove nothing, then clean up and report as step 10 says.
+   the hash list: they must name the same files. Then hash each file in the
+   local tarball and compare with the hash list: each must have its recorded
+   hash. Step 7's check that the read-back tarball hashes the same as the
+   local one then carries this proof to the store. If either comparison
+   fails, stop: store nothing, remove nothing, then clean up and report as
+   step 10 says.
 6. **Store.** Store the entry with the README's commands. Entries are
    write-once: a later run makes a new dated tarball.
 7. **Verify.** Read the tarball back from the store into an empty folder
@@ -428,7 +462,8 @@ Each run covers the kinds the owner agreed to, with the age cutoff in force
    each file in the read-back tarball and compare with the hash list: the
    tarball must hold exactly the hash list's files, each with its recorded
    hash. If anything differs or the read-back fails, stop: remove nothing,
-   then clean up and report as step 10 says.
+   then clean up and report as step 10 says. Report an entry already stored
+   that fails this check to the owner as possibly holding unscanned bytes.
 8. **Remove.** For each file that the verified tarball holds, other than
    the files kept in place by step 3:
    1. Rename the live file aside, in its own directory, to a name no session
