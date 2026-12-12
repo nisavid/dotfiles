@@ -154,7 +154,7 @@ files it changed, its checkpoints, or its worktree.
 
 Restoring has one trap. Opening or resuming the session while its files are
 gone can recreate some of its folders, such as `file-history/<session>/` or
-the session folder beside the transcript, and even its transcript, with new
+the session folder beside the transcript, and possibly its transcript, with new
 contents. Before restoring, move any recreated folder or transcript aside,
 except the session folder: a run leaves that folder in place when it holds
 `mcp-tasks/`, so a restorer cannot tell one the session recreated from the
@@ -359,9 +359,11 @@ text-looking name.
   payloads can be stored the same way. So in every staged text file, whatever
   its name and whether or not it parses as JSON:
   1. Replace the JSON escape `\/` with `/`.
-  2. Join consecutive lines that hold only base64 characters into one line,
-     as long as every line but the last holds 60 or more of them, as in the
-     wrapped output of `base64`.
+  2. Join consecutive lines that hold only base64 characters when they have
+     the shape of wrapped `base64` output: every line but the last has the
+     same length, from 60 to 76 characters, and the last is no longer and may
+     end in `=` padding. A line that is shorter than the ones before it, or
+     that ends in `=`, is the last one joined.
   3. Find every run of 256 or more standard base64 characters (`A–Z`, `a–z`,
      `0–9`, `+`, `/`), with any `=` padding after it.
   4. Decode each run, restoring its padding if it lacks it; a single leftover
@@ -372,7 +374,8 @@ text-looking name.
      - an image or a PDF has its text extracted as above, and if extraction
        fails, the file is left out;
      - text or JSON is scanned, and searched for runs the same way;
-     - anything else has its printable strings (`strings -n 8`) scanned.
+     - anything else has its printable strings (`strings -n 8`) scanned, and
+       searched for runs the same way.
 
   Each result goes to `<text>/<staged path>.block-<n>.txt`. A finding in it
   drops the file that holds the run, and a dropped transcript drops its whole
@@ -386,22 +389,36 @@ is a staged file of any other class. A photo with no text in it, where
 `tesseract` succeeds and finds nothing, is clean.
 
 Each run lists for the owner, by path, every file whose text showed a
-credential and every file whose text could not be extracted. They stay on
-disk until the owner decides. OCR misreads text even in sharp screenshots,
-dropping or inserting characters. In a test with sharp images of generic
-passwords, about one in ten was missed (between 1 in 40 and 1 in 5 per batch),
-and provider tokens such as `ghp_…` fare worse. A credential shown in an image
-can therefore pass both scanners.
+credential and every file whose text could not be extracted. They stay on disk
+until the owner decides. OCR misreads text even in sharp screenshots, dropping
+or inserting characters, and the scanners themselves pass some credentials
+that are read correctly: gitleaks skips some generic passwords, such as ones
+that contain a common word, and trufflehog has no rule for a generic password.
+In a test with sharp images of generic passwords, about one in ten was not
+flagged (between 1 in 40 and 1 in 5 per batch); the test did not separate OCR
+misreads from scanner misses, and both occurred. OCR reads provider tokens
+such as `ghp_…` worse. A credential shown in an image can therefore pass both
+scanners, and so can a generic password in plain text.
 
 The search for base64 runs has limits of its own. Content inside a decoded run
-that is compressed or encrypted (archives, audio, image formats other than
-those listed above, such as HEIC, and opaque blobs such as thinking
-signatures) is read only for its printable strings. A run shorter than 256
+that `file` classes as neither an image, a PDF, nor text is read only for its
+printable strings of 8 or more single-byte characters, which compressed or
+encrypted content (archives, audio, image formats other than those listed
+above, such as HEIC, and opaque blobs such as thinking signatures) barely has.
+gitleaks reads single-byte text only, and trufflehog, which also reads UTF-16,
+has no rule for a generic password or key, so a generic credential in UTF-16
+text, whether a staged file or a decoded run, is not found, and UTF-16 text
+inside content read for its strings is not read at all. A run shorter than 256
 characters (about 190 bytes), base64 next to or split by an escape other than
 `\/` (such as `\n` inside a JSON string), base64 wrapped in lines that hold
-anything else or fall short of 60 characters, base64 in the URL-safe alphabet,
-and other encodings, such as hex, are scanned only as the text they are.
-Whether to accept these risks, and OCR's, is an open question for the owner.
+anything else or that are not 60 to 76 characters wide, base64 in the URL-safe
+alphabet, and other encodings, such as hex, are scanned only as the text they
+are. Two wrapped dumps of the same width printed back to back, the first
+ending on a full line with no padding, are joined into one run, and so is a
+base64-alphabet line of that width just above a dump; only the payload at the
+start of such a run is classified, so a second payload in it is not read.
+Whether to accept these risks, OCR's, and the scanners' own misses is an open
+question for the owner.
 
 **Reviewing this step.** A review checks that the rule does what this section
 says and that the limits above are stated truly. An encoding listed above as
@@ -527,17 +544,18 @@ Each run covers the kinds the owner agreed to, with the age cutoff in force
   briefly holds a full copy of every candidate, credentials included. A run
   started because space is short could otherwise fill the home filesystem,
   and running sessions could then lose writes to their transcripts.)
-- Text recognition misreads text even in sharp screenshots, dropping or
-  inserting characters. In a test with sharp images of generic passwords,
-  about one in ten was missed (between 1 in 40 and 1 in 5 per batch), and
-  provider tokens such as `ghp_…` fare worse, so a credential shown in an
-  image can pass both scanners. The search for base64 runs has limits too:
-  compressed or encrypted content inside a run is read only for its printable
-  strings, and short runs, other escapes, other wrapping, URL-safe base64,
-  and other encodings are scanned only as written, as
-  [Images, PDFs, and other binary files](#images-pdfs-and-other-binary-files)
-  lists. Do you accept those risks, or should each run also hold back, for
-  you to look at, every image whose text contains a long random-looking
-  string?
+- Text recognition misreads text even in sharp screenshots, and the scanners
+  pass some credentials that are read correctly, such as some generic
+  passwords. In a test with sharp images of generic passwords, about one in
+  ten was not flagged (between 1 in 40 and 1 in 5 per batch), from the two
+  causes together, so a credential shown in an image, or a generic password in
+  plain text, can pass both scanners. The search for base64 runs has limits
+  too: content inside a run that is not an image, a PDF, or text is read only
+  for printable strings, generic credentials in UTF-16 text are not found, and
+  short runs, other escapes, other wrapping, back-to-back dumps, URL-safe
+  base64, and other encodings are scanned only as written, as [Images, PDFs,
+  and other binary files](#images-pdfs-and-other-binary-files) lists. Do you
+  accept those risks, or should each run also hold back, for you to look at,
+  every image whose text contains a long random-looking string?
 - Approve the paste cache's precondition: removal waits until a fabricated
   session shows that the transcript keeps the full text of a large paste.
