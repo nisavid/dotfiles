@@ -85,9 +85,10 @@ enabled unit, so after an apply chezmoi runs a script that reloads the units
 and starts the timer if the desktop session is running; otherwise the next
 login starts it. If the script cannot reach the user manager at all, it
 reloads nothing, and the timer starts after a later apply that reaches it, or
-after the user manager restarts (a reboot, or a logout on a host without
-lingering) and the desktop session starts. After the first apply that brings
-the timer, confirm it with `systemctl --user list-timers claude-data-disk-check.timer`, which shows the
+after the user manager restarts (at a reboot, or when your last login session
+ends, on a host without lingering) and the desktop session starts. After the
+first apply that brings the timer, confirm it with
+`systemctl --user list-timers claude-data-disk-check.timer`, which shows the
 next run. The timer is persistent: a run missed while the machine was off or
 you were logged out happens at your next desktop login, not at boot, when no
 desktop could show the warning. The service runs

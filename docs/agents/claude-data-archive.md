@@ -154,14 +154,15 @@ files it changed, its checkpoints, or its worktree.
 
 Restoring has one trap. Opening or resuming the session while its files are
 gone can recreate some of its folders, such as `file-history/<session>/` or
-the session folder beside the transcript, with new contents. Before
-restoring, move any recreated folder aside, except the session folder: a run
-leaves that folder in place when it holds `mcp-tasks/`, so a restorer cannot
-tell one the session recreated from the one the run left. Extract the
-tarball without overwriting anything, into the session folder if it still
-exists: for example with `tar --keep-old-files`, which reports an existing
-path as an error and leaves it as it is. The tarball holds no
-`session-env/<session>/` and no `mcp-tasks/`, so leave those as they are.
+the session folder beside the transcript, and even its transcript, with new
+contents. Before restoring, move any recreated folder or transcript aside,
+except the session folder: a run leaves that folder in place when it holds
+`mcp-tasks/`, so a restorer cannot tell one the session recreated from the
+one the run left. Extract the tarball without overwriting anything, into the
+session folder if it still exists: for example with `tar --keep-old-files`,
+which reports an existing file as an error and leaves it as it is. The
+tarball holds no `session-env/<session>/` and no `mcp-tasks/`, so leave those
+as they are.
 
 ## Rules
 
@@ -322,12 +323,11 @@ the files whose text could not be extracted.
 
 ### Images, PDFs, and other binary files
 
-**The governing rule.** A staged file is packed only if all of its content
-was accounted for: an image or PDF whose text was extracted; text that is not
-a JSON record; or a JSON record that parsed and whose every image or document
-object was decoded. Any other file is left out and listed as text that cannot
-be extracted. The items below apply this rule; judge a file of any other
-shape against the rule, not against the items.
+**The governing rule.** A staged file is packed only if the text of every
+image and PDF in it (the file itself, or a decoded base64 run) was extracted,
+and all its text, as written and as decoded, scanned clean. A staged file
+that is neither an image, a PDF, nor text is left out and listed as text that
+cannot be extracted.
 
 The scanners read text. Leaving out every image and PDF would leave out
 material the owner considers crucial, so their text is extracted and scanned
@@ -350,43 +350,40 @@ text-looking name.
   `tesseract`, appending to the same text file. A PDF with a text layer can
   still hold pages that are images.
 - **Text** (`text/*`, `application/json`, `application/x-ndjson`, and an empty
-  file, `inode/x-empty`): scanned as it is. Each is also parsed with `jq` and
-  searched for embedded payloads, as the next item says; one that parses is a
-  JSON record. Every file classified as JSON, and every text file whose name
-  ends in `.json` or `.jsonl`, must parse with `jq`, whether `file` calls it
-  JSON or plain text: the name is used here only to add a check, never to skip
-  one. One that does not is left out and listed as text that cannot be
-  extracted; a transcript left out drops its whole session, which stays on
-  disk. (`file` calls a transcript `text/plain` when, for example, it holds
-  only one complete line before a line cut short, or one of its first two
-  lines runs past the part of the file that `file` reads.) Any other text file
-  that `jq` cannot parse is not a JSON record, and is scanned as it is.
+  file, `inode/x-empty`): scanned as it is, and searched for base64 runs, as
+  the next item says.
 - **Anything else**, such as HEIC or AVIF photos, archives, and office
   documents, counts as a file whose text cannot be extracted.
-- **Payloads inside transcripts and tool results.** Claude Code stores an
-  image that was pasted, or that a tool read, inside the `.jsonl` transcript
-  and in `.json` tool results, as base64. Two forms were seen in a made-up
-  session: a content block
-  `{"type": "image", "source": {"type": "base64", "media_type": …, "data": …}}`
-  and a tool result's `{"type": "image", "file": {"base64": …, "type": …}}`.
-  A PDF is expected to use the content-block form with `"type": "document"`,
-  but that was not observed. Decode every base64 payload, meaning a `source`
-  whose `type` is `base64` or a `file` object with a `base64` string, whatever
-  the surrounding `type` says, and classify the decoded bytes by content as
-  above. Extract the text of an image or a PDF, keep text or JSON as it is,
-  and write the result to `<text>/<staged path>.block-<n>.txt`. A finding in
-  that text drops the file that holds the payload, and a dropped transcript
-  drops its whole session. A payload that cannot be decoded, or that decodes
-  to anything else, counts as text that cannot be extracted. An object whose
-  `type` is `image` or `document` and that holds neither payload form leaves
-  its file out, listed as text that cannot be extracted, so an image stored in
-  a form not seen here is never packed unscanned.
+- **Base64 runs in text.** Claude Code stores an image that was pasted, or
+  that a tool read, as base64 inside transcripts and tool results, and other
+  payloads can be stored the same way. So in every staged text file, whatever
+  its name and whether or not it parses as JSON:
+  1. Replace the JSON escape `\/` with `/`.
+  2. Join consecutive lines that hold only base64 characters into one line,
+     as long as every line but the last holds 60 or more of them, as in the
+     wrapped output of `base64`.
+  3. Find every run of 256 or more standard base64 characters (`A–Z`, `a–z`,
+     `0–9`, `+`, `/`), with any `=` padding after it.
+  4. Decode each run, restoring its padding if it lacks it; a single leftover
+     character, which cannot be decoded, is dropped. Keep the decoded bytes
+     even when the decoder rejects the run's last group, as GNU `base64 -d`
+     does when that group's unused bits are not zero.
+  5. Classify the decoded bytes by content, as above:
+     - an image or a PDF has its text extracted as above, and if extraction
+       fails, the file is left out;
+     - text or JSON is scanned, and searched for runs the same way;
+     - anything else has its printable strings (`strings -n 8`) scanned.
 
-An image, PDF, or embedded payload whose text is clean is packed with its
-file. One whose text shows a credential is left out. One whose text cannot be
-extracted (the tool fails, the PDF is encrypted, or the content is not one of
-those above) is left out too. A photo with no text in it, where `tesseract`
-succeeds and finds nothing, is clean.
+  Each result goes to `<text>/<staged path>.block-<n>.txt`. A finding in it
+  drops the file that holds the run, and a dropped transcript drops its whole
+  session. No payload's shape, label, or file name decides whether it is
+  looked at.
+
+An image, PDF, or decoded run whose text is clean is packed with its file. One
+whose text shows a credential is left out. An image or PDF whose text cannot
+be extracted (the tool fails, or the PDF is encrypted) is left out too, and so
+is a staged file of any other class. A photo with no text in it, where
+`tesseract` succeeds and finds nothing, is clean.
 
 Each run lists for the owner, by path, every file whose text showed a
 credential and every file whose text could not be extracted. They stay on
@@ -394,12 +391,26 @@ disk until the owner decides. OCR misreads text even in sharp screenshots,
 dropping or inserting characters. In a test with sharp images of generic
 passwords, about one in ten was missed (between 1 in 40 and 1 in 5 per batch),
 and provider tokens such as `ghp_…` fare worse. A credential shown in an image
-can therefore pass both scanners. Whether to accept that risk is an open
-question for the owner.
+can therefore pass both scanners.
 
-The run needs `file`, `gitleaks`, `trufflehog`, `tesseract` with English text
-data, `pdftotext`, `pdftoppm`, and `jq`. If any is missing, the run stops
-before staging.
+The search for base64 runs has limits of its own. Content inside a decoded run
+that is compressed or encrypted (archives, audio, image formats other than
+those listed above, such as HEIC, and opaque blobs such as thinking
+signatures) is read only for its printable strings. A run shorter than 256
+characters (about 190 bytes), base64 next to or split by an escape other than
+`\/` (such as `\n` inside a JSON string), base64 wrapped in lines that hold
+anything else or fall short of 60 characters, base64 in the URL-safe alphabet,
+and other encodings, such as hex, are scanned only as the text they are.
+Whether to accept these risks, and OCR's, is an open question for the owner.
+
+**Reviewing this step.** A review checks that the rule does what this section
+says and that the limits above are stated truly. An encoding listed above as
+a limit is not a finding, and neither is a payload's shape, label, or file
+name, because the rule uses none of them.
+
+The run needs `file`, `base64`, `strings`, `gitleaks`, `trufflehog`,
+`tesseract` with English text data, `pdftotext`, `pdftoppm`, and `jq`. If any
+is missing, the run stops before staging.
 
 ## Procedure
 
@@ -431,8 +442,8 @@ Each run covers the kinds the owner agreed to, with the age cutoff in force
    file would change the staged bytes after their check. Record the SHA-256
    of each copy in a hash list kept beside the staging folder, not in it.
    Classify every staged file by its content, and extract the text of every
-   image and PDF, and of every payload embedded in a transcript or tool
-   result, into the text folder, as
+   image and PDF, and of every base64 run in a text file, into the text
+   folder, as
    [Images, PDFs, and other binary files](#images-pdfs-and-other-binary-files)
    says. Run the canary probe, then check the staging folder and the text
    folder with both scanners, as
@@ -520,8 +531,13 @@ Each run covers the kinds the owner agreed to, with the age cutoff in force
   inserting characters. In a test with sharp images of generic passwords,
   about one in ten was missed (between 1 in 40 and 1 in 5 per batch), and
   provider tokens such as `ghp_…` fare worse, so a credential shown in an
-  image can pass both scanners. Do you accept that risk, or should each run
-  also hold back, for you to look at, every image whose text contains a long
-  random-looking string?
+  image can pass both scanners. The search for base64 runs has limits too:
+  compressed or encrypted content inside a run is read only for its printable
+  strings, and short runs, other escapes, other wrapping, URL-safe base64,
+  and other encodings are scanned only as written, as
+  [Images, PDFs, and other binary files](#images-pdfs-and-other-binary-files)
+  lists. Do you accept those risks, or should each run also hold back, for
+  you to look at, every image whose text contains a long random-looking
+  string?
 - Approve the paste cache's precondition: removal waits until a fabricated
   session shows that the transcript keeps the full text of a large paste.
