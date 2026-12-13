@@ -250,7 +250,12 @@ print -r -- '#!/bin/sh
 printf "%s\n" "$*" >>"$SYSTEMCTL_LOG"
 case "$*" in
   "--user show-environment") [ -z "${MANAGER_DOWN:-}" ] ;;
-  "--user is-active --quiet graphical-session.target") [ -z "${NO_DESKTOP:-}" ] ;;
+  "--user is-active --quiet graphical-session.target")
+    [ -z "${NO_DESKTOP:-}" ] || exit 1
+    # DESKTOP_ENDS: the session is up for the first check and gone after it.
+    [ -z "${DESKTOP_ENDS:-}" ] && exit 0
+    [ -e "$SYSTEMCTL_LOG.ended" ] && exit 1
+    : >"$SYSTEMCTL_LOG.ended" ;;
 esac' >$sysbin/systemctl
 chmod -- +x $sysbin/systemctl
 start_script=$test_dir/start.sh
@@ -270,8 +275,15 @@ run_start() {
   SYSTEMCTL_LOG=$syslog PATH=$sysbin:/usr/bin:/bin /bin/sh "$@" 2>$test_dir/start.err || code=$?
 }
 run_start $start_script
-(( code == 0 )) && [[ $(<$syslog) == $'--user show-environment\n--user daemon-reload\n--user is-active --quiet graphical-session.target\n--user start claude-data-disk-check.timer' ]] ||
+(( code == 0 )) && [[ $(<$syslog) == $'--user show-environment\n--user daemon-reload\n--user is-active --quiet graphical-session.target\n--user start claude-data-disk-check.timer\n--user is-active --quiet graphical-session.target' ]] ||
   fail "the start script did not reload the units and start the timer: $code $(<$syslog)"
+# A session that ends between the check and the start: the timer is stopped
+# again, since PartOf acts only on a session stop that comes after the start.
+rm -f -- $syslog.ended
+DESKTOP_ENDS=1 run_start $start_script
+(( code == 0 )) && [[ $(<$syslog) == *$'--user start claude-data-disk-check.timer\n--user is-active --quiet graphical-session.target\n--user stop claude-data-disk-check.timer' &&
+  $(<$test_dir/start.err) == 'claude-data-disk-check: the desktop session ended as the timer started; this run did not start claude-data-disk-check.timer, and the next login starts it' ]] ||
+  fail "the start script must stop a timer started as the session ended: $code $(<$syslog) $(<$test_dir/start.err)"
 # Each skip names what starts the timer instead: after the reload, the next
 # login; before it, only a later apply, because the manager has not read the
 # units or the link that enables the timer.

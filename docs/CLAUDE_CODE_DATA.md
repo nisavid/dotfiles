@@ -84,7 +84,9 @@ runs `claude-data-disk-check.service` once a day, and enables it under
 and stops when you log out. A running user manager does not start a newly
 enabled unit, so after an apply chezmoi runs a script that reloads the units
 and starts the timer if the desktop session is running; otherwise the next
-login starts it. If the script cannot reach the user manager at all, it
+login starts it. If the session ends as the script starts the timer, the
+script stops the timer again, and the next login starts it. If the script
+cannot reach the user manager at all, it
 reloads nothing, and the timer starts after a later apply that reaches it, or
 after the user manager restarts (at a reboot, or when your last login session
 ends, on a host without lingering) and the desktop session starts. After the

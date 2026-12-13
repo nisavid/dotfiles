@@ -46,6 +46,12 @@ systemctl --user daemon-reload
 systemctl --user is-active --quiet graphical-session.target ||
   skip 'the desktop session is not running' 'the next login'
 systemctl --user start "$timer"
+# The session can end between the check above and the start. PartOf stops the
+# timer only when the session stops after it, so check again and stop it here.
+if ! systemctl --user is-active --quiet graphical-session.target; then
+  systemctl --user stop "$timer"
+  skip 'the desktop session ended as the timer started' 'the next login'
+fi
 {{- else -}}
 #!/bin/sh
 exit 0
