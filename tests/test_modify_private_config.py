@@ -375,8 +375,9 @@ class DynamicSkillDisableModifierTests(unittest.TestCase):
 
     def test_leaves_providers_and_profiles_alone_on_listed_hosts(self) -> None:
         # The local-inference go-to (dotfiles#646) lives in its own profile
-        # file; Codex refuses a [profiles] table in config.toml, so the
-        # modifier must not write one, on any host.
+        # file; Codex 0.134.0 and later refuse a [profiles] table in
+        # config.toml (https://developers.openai.com/codex/config-advanced#profiles),
+        # so the modifier must not write one, on any host.
         host = tomllib.loads(LOCAL_INFERENCE_DATA.read_text())["localInference"]["hosts"][0]
         listed = rendered_modifier(self.home, hostname=host)
         inputs = {

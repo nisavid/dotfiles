@@ -67,6 +67,8 @@ class DataAndRecordTests(unittest.TestCase):
                         "Gemini CLI", "Antigravity", "Cursor", "Crush", "Goose", "Hermes",
                         "Continue", "Zed"):
             self.assertIn(harness, record)
+        # The source for how Codex finds the profile file.
+        self.assertIn("https://developers.openai.com/codex/config-advanced#profiles", record)
 
     def test_record_serves_the_context_the_harnesses_expect(self) -> None:
         self.assertIn(f"--context {local_inference()['goTo']['contextTokens']}", RECORD.read_text())

@@ -172,7 +172,7 @@ and `"response_format": {"type": "json_schema", ...}` for structured answers.
 
 | Harness | What it gets | Where |
 | --- | --- | --- |
-| Codex | An opt-in profile, `codex --profile local-inference`, which Codex 0.177.3 reads from `~/.codex/local-inference.config.toml` (it refuses a `[profiles]` table in `config.toml`), with its own provider, a 131,072-token window, and a compaction limit that leaves room for one full reply. `config.toml` and the default provider are untouched. | [`home/dot_codex/private_local-inference.config.toml.tmpl`](../../home/dot_codex/private_local-inference.config.toml.tmpl) |
+| Codex | An opt-in profile, `codex --profile local-inference`, which Codex 0.177.3 reads from `~/.codex/local-inference.config.toml`: since 0.134.0, Codex reads a profile only from its own `<name>.config.toml` and refuses a `[profiles]` table in `config.toml` ([Codex docs](https://developers.openai.com/codex/config-advanced#profiles)), with its own provider, a 131,072-token window, and a compaction limit that leaves room for one full reply. `config.toml` and the default provider are untouched. | [`home/dot_codex/private_local-inference.config.toml.tmpl`](../../home/dot_codex/private_local-inference.config.toml.tmpl) |
 | OpenCode | Provider `local-inference` with model `Qwen4-35B-A3B`: pick `local-inference/Qwen4-35B-A3B`. The default model is unchanged. | [`home/run_after_update-opencode-local-inference.sh.tmpl`](../../home/run_after_update-opencode-local-inference.sh.tmpl) |
 | Claude Code | Nothing. Its only switch is `ANTHROPIC_BASE_URL`, which moves every session; Gufo serves the Messages API, so a one-off `ANTHROPIC_BASE_URL=http://127.0.0.1:8646 claude` is possible but untested. | — |
 | shell_gpt | Nothing. It has one endpoint; override it per run with `OPENAI_BASE_URL=http://127.0.0.1:8646/v1 DEFAULT_MODEL=Qwen4-35B-A3B sgpt …`. | — |
@@ -196,9 +196,10 @@ input tokens from an empty Codex home and 18,687 with this host's global
 include. The 131,072-token context leaves room for that and for history.
 
 Codex reaches out on its own. With its update check, analytics, feedback,
-and web search turned off and no login, Codex 0.177.3 running on this profile
-looked up `github.com`, `api.github.com`, and `chatgpt.com`; the profile does
-not change that. In a test where names resolved, it tried to connect to a
+and web search turned off in the test's own `config.toml` (this repository
+does not set them) and no login, Codex 0.177.3 running on this profile looked
+up `github.com`, `api.github.com`, and `chatgpt.com`; the profile does not
+change that. In a test where names resolved, it tried to connect to a
 GitHub address. In a test where every lookup was refused, it connected
 nowhere. A normal run, where names resolve, may contact `chatgpt.com`.
 OpenCode 2.5.0 looked up nothing and connected nowhere in a run with
