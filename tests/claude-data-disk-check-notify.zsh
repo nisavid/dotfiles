@@ -269,6 +269,17 @@ case "$*" in
     [ -z "${DESKTOP_ENDS:-}" ] && exit 0
     [ -e "$SYSTEMCTL_LOG.ended" ] && exit 1
     : >"$SYSTEMCTL_LOG.ended" ;;
+  "--user list-jobs --no-legend graphical-session.target")
+    # STOP_QUEUED: a job on the session target, as systemctl lists it, queued
+    # from the start (now), only once the timer has started (after-start), or
+    # a job that is not a stop (verify).
+    case "${STOP_QUEUED:-}" in
+      now) echo "41 graphical-session.target stop waiting" ;;
+      after-start) grep -q "^--user start " "$SYSTEMCTL_LOG" &&
+        echo "42 graphical-session.target stop waiting" ;;
+      verify) echo "43 graphical-session.target verify-active waiting" ;;
+    esac
+    exit 0 ;;
 esac' >$sysbin/systemctl
 chmod -- +x $sysbin/systemctl
 start_script=$test_dir/start.sh
@@ -288,15 +299,31 @@ run_start() {
   SYSTEMCTL_LOG=$syslog PATH=$sysbin:/usr/bin:/bin /bin/sh "$@" 2>$test_dir/start.err || code=$?
 }
 run_start $start_script
-(( code == 0 )) && [[ $(<$syslog) == $'--user show-environment\n--user daemon-reload\n--user is-active --quiet graphical-session.target\n--user start claude-data-disk-check.timer\n--user is-active --quiet graphical-session.target' ]] ||
+(( code == 0 )) && [[ $(<$syslog) == $'--user show-environment\n--user daemon-reload\n--user is-active --quiet graphical-session.target\n--user list-jobs --no-legend graphical-session.target\n--user start claude-data-disk-check.timer\n--user is-active --quiet graphical-session.target\n--user list-jobs --no-legend graphical-session.target' ]] ||
   fail "the start script did not reload the units and start the timer: $code $(<$syslog)"
 # A session that ends between the check and the start: the timer is stopped
-# again, since PartOf acts only on a session stop that comes after the start.
+# again, since PartOf acts only on a session stop queued after the start.
 rm -f -- $syslog.ended
 DESKTOP_ENDS=1 run_start $start_script
 (( code == 0 )) && [[ $(<$syslog) == *$'--user start claude-data-disk-check.timer\n--user is-active --quiet graphical-session.target\n--user stop claude-data-disk-check.timer' &&
   $(<$test_dir/start.err) == 'claude-data-disk-check: the desktop session ended as the timer started; this run did not start claude-data-disk-check.timer, and the next login starts it' ]] ||
   fail "the start script must stop a timer started as the session ended: $code $(<$syslog) $(<$test_dir/start.err)"
+# A session whose stop is queued is still active until the units ordered after
+# it stop. A stop queued before the check: the timer is not started. One queued
+# after the check and before the start: the timer is stopped again. A queued
+# job that is not a stop does not count.
+STOP_QUEUED=now run_start $start_script
+(( code == 0 )) && [[ $(<$syslog) != *'start claude-data-disk-check.timer'* &&
+  $(<$test_dir/start.err) == 'claude-data-disk-check: the desktop session is not running; this run did not start claude-data-disk-check.timer, and the next login starts it' ]] ||
+  fail "the start script must not start the timer while a session stop is queued: $code $(<$syslog) $(<$test_dir/start.err)"
+STOP_QUEUED=after-start run_start $start_script
+(( code == 0 )) && [[ $(<$syslog) == *$'--user start claude-data-disk-check.timer\n--user is-active --quiet graphical-session.target\n--user list-jobs --no-legend graphical-session.target\n--user stop claude-data-disk-check.timer' &&
+  $(<$test_dir/start.err) == 'claude-data-disk-check: the desktop session ended as the timer started; this run did not start claude-data-disk-check.timer, and the next login starts it' ]] ||
+  fail "the start script must stop a timer started as a session stop was queued: $code $(<$syslog) $(<$test_dir/start.err)"
+STOP_QUEUED=verify run_start $start_script
+(( code == 0 )) && [[ $(<$syslog) == *'start claude-data-disk-check.timer'* &&
+  $(<$syslog) != *'stop claude-data-disk-check.timer'* && -z $(<$test_dir/start.err) ]] ||
+  fail "a queued job that is not a stop must not count as the session ending: $code $(<$syslog) $(<$test_dir/start.err)"
 # Each skip names what starts the timer instead: after the reload, the next
 # login; before it, only a later apply, because the manager has not read the
 # units or the link that enables the timer.

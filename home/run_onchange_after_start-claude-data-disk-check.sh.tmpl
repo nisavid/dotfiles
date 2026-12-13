@@ -42,13 +42,22 @@ if ! systemctl --user show-environment >/dev/null 2>&1; then
   skip 'the user service manager is unreachable' "$before_reload"
 fi
 
+# The desktop session counts as running while graphical-session.target is
+# active and no stop of it is queued. A queued stop leaves the target active
+# until the units ordered after it have stopped.
+session_running() {
+  systemctl --user is-active --quiet graphical-session.target || return 1
+  ! systemctl --user list-jobs --no-legend graphical-session.target |
+    awk '$2 == "graphical-session.target" && $3 == "stop" { f = 1 } END { exit !f }'
+}
+
 systemctl --user daemon-reload
-systemctl --user is-active --quiet graphical-session.target ||
-  skip 'the desktop session is not running' 'the next login'
+session_running || skip 'the desktop session is not running' 'the next login'
 systemctl --user start "$timer"
-# The session can end between the check above and the start. PartOf stops the
-# timer only when the session stops after it, so check again and stop it here.
-if ! systemctl --user is-active --quiet graphical-session.target; then
+# PartOf stops the timer only for a session stop queued while the timer runs.
+# A stop queued, or a session ended, before the start leaves it running, so
+# check again and stop it here.
+if ! session_running; then
   systemctl --user stop "$timer"
   skip 'the desktop session ended as the timer started' 'the next login'
 fi
