@@ -61,7 +61,7 @@ class DataAndRecordTests(unittest.TestCase):
         self.assertIn(go_to["model"], record)
         self.assertIn(f"Reviewed {local_inference()['reviewed']}", record)
 
-    def test_record_names_every_harness_left_out(self) -> None:
+    def test_record_names_every_harness_wired_or_left_out(self) -> None:
         record = RECORD.read_text()
         for harness in ("Codex", "OpenCode", "Claude Code", "shell_gpt", "Pi", "Open WebUI",
                         "Gemini CLI", "Antigravity", "Cursor", "Crush", "Goose", "Hermes",
