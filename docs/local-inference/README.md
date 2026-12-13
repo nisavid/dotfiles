@@ -60,9 +60,10 @@ change the missing constrained output, which is a property of the server.
 ## Smoke checks
 
 Each runtime that could run got the same checks, one server at a time, bound
-to `127.0.0.1`, one request slot, thinking off. Checks 1 to 5 ran at a
-32,768-token context; Gufo passed them again at 131,072, the context it now
-serves.
+to `127.0.0.1`, thinking off. Gufo and Radiance ran checks 1 to 5 at a
+32,768-token context with one request slot; HRX Loom's server takes no
+context or slot setting, so it ran at its package's own. Gufo passed them
+again at 131,072, the context it now serves.
 
 1. **One prompt.** The reply is correct.
 2. **Constrained output.** A request with `response_format` `json_schema`
@@ -112,8 +113,10 @@ once if it is unset. Gufo has no folder option: without the variable,
 If that folder's parent is root-owned, create the folder first:
 
 ```sh
+(
 : "${GUFO_MODELS_DIR:?set GUFO_MODELS_DIR to a folder outside /home first}"
 sudo install -d -o "$USER" -g "$(id -gn)" -m 0755 "$GUFO_MODELS_DIR"
+)
 ```
 
 ### Download and serve
@@ -123,16 +126,19 @@ Download the model with no Hugging Face token in reach: Gufo reads
 folder.
 
 ```sh
+(
 : "${GUFO_MODELS_DIR:?set GUFO_MODELS_DIR to a folder outside /home first}"
 mkdir -p "$GUFO_MODELS_DIR/.hf-home"
 env -u HF_TOKEN GUFO_MODELS_DIR="$GUFO_MODELS_DIR" HF_HOME="$GUFO_MODELS_DIR/.hf-home" \
   gufo model install qwen4-35b-a3b-q4
+)
 ```
 
 The download is 37.4 GB. Start the server as a transient user unit and wait
 until it is ready:
 
 ```sh
+(
 : "${GUFO_MODELS_DIR:?set GUFO_MODELS_DIR to a folder outside /home first}"
 systemd-run --user --unit=local-inference-go-to --collect \
   -E GUFO_MODELS_DIR="$GUFO_MODELS_DIR" -E HF_HOME="$GUFO_MODELS_DIR/.hf-home" -E HF_TOKEN= \
@@ -142,6 +148,7 @@ systemd-run --user --unit=local-inference-go-to --collect \
     --dflash-model "$GUFO_MODELS_DIR/qwen4-35b-a3b-q4/Qwen4-35B-A3B-DFlash2-Q4_K_M.gguf" \
     --log-level info
 curl -fsS --retry 30 --retry-connrefused --retry-delay 2 http://127.0.0.1:8646/ready
+)
 ```
 
 Stop it when done:

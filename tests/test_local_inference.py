@@ -79,7 +79,11 @@ class DataAndRecordTests(unittest.TestCase):
         blocks = [block for block in shell_blocks() if "GUFO_MODELS_DIR" in block]
         self.assertTrue(blocks)
         for block in blocks:
-            self.assertEqual(block.splitlines()[0], GUARD, block)
+            lines = block.splitlines()
+            # A subshell, so an unset variable stops the whole block even when it
+            # is pasted into an interactive shell.
+            self.assertEqual(lines[:2], ["(", GUARD], block)
+            self.assertEqual(lines[-1], ")", block)
         install = " ".join(block for block in blocks if "gufo model install" in block)
         self.assertIn('GUFO_MODELS_DIR="$GUFO_MODELS_DIR"', install)
 
