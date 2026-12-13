@@ -5,6 +5,7 @@ tests/test_modify_private_config.py."""
 from __future__ import annotations
 
 import json
+import re
 import subprocess
 import tempfile
 import tomllib
@@ -19,6 +20,7 @@ HOOK = ROOT / "home/run_after_update-opencode-local-inference.sh.tmpl"
 CODEX_PROFILE = ROOT / "home/dot_codex/private_local-inference.config.toml.tmpl"
 IGNORE = ROOT / "home/.chezmoiignore"
 CODEX_PROFILE_TARGET = ".codex/local-inference.config.toml"
+GUARD = ': "${GUFO_MODELS_DIR:?set GUFO_MODELS_DIR to a folder outside /home first}"'
 
 
 def local_inference() -> dict:
@@ -31,6 +33,10 @@ def render(template: Path, home: Path, hostname: str) -> str:
         ["chezmoi", "-S", str(ROOT / "home"), "execute-template", "--override-data", json.dumps(data)],
         input=template.read_text(), text=True, capture_output=True, check=True, timeout=10,
     ).stdout
+
+
+def shell_blocks() -> list[str]:
+    return re.findall(r"```sh\n(.*?)```", RECORD.read_text(), re.S)
 
 
 def rendered_hook(home: Path, hostname: str) -> str:
@@ -67,6 +73,21 @@ class DataAndRecordTests(unittest.TestCase):
 
     def test_record_names_no_host_paths(self) -> None:
         self.assertNotIn("/srv/", RECORD.read_text())
+
+    # Static checks only: never execute the blocks, which run sudo.
+    def test_run_steps_require_and_pass_on_gufo_models_dir(self) -> None:
+        blocks = [block for block in shell_blocks() if "GUFO_MODELS_DIR" in block]
+        self.assertTrue(blocks)
+        for block in blocks:
+            self.assertEqual(block.splitlines()[0], GUARD, block)
+        install = " ".join(block for block in blocks if "gufo model install" in block)
+        self.assertIn('GUFO_MODELS_DIR="$GUFO_MODELS_DIR"', install)
+
+    def test_serve_block_leaves_the_server_running(self) -> None:
+        serve = [block for block in shell_blocks() if "systemd-run" in block]
+        self.assertEqual(len(serve), 1)
+        self.assertNotIn("systemctl --user stop", serve[0])
+        self.assertTrue(any("systemctl --user stop" in block for block in shell_blocks()))
 
 
 class CodexProfileTests(unittest.TestCase):

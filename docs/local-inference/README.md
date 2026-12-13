@@ -25,9 +25,12 @@ Why Gufo:
 - It never writes request or reply text to its log at any log level; only the
   opt-in `--trace` flag records bodies. Radiance keeps prompt text out of its
   log only at level `info` or quieter.
-- It was the quicker of the two that passed: a 30,425-token prompt in 10.0 s
-  against Radiance's 13.0 s, and 64- to 80-token replies at 64 to 71 tokens
-  per second against 42 to 61.
+- At the 32,768-token smoke setting it was the quicker of the two that
+  passed on the long prompt: 30,425 tokens in 10.0 s against Radiance's
+  13.0 s. Short-reply decode rates swung too much between first and later
+  runs to rank the two. At the 131,072 tokens it now serves, Gufo took
+  16.5 s for that prompt; Radiance was not run at 131,072, so the two are not
+  compared there.
 - It serves the Responses API, which Codex needs: Codex accepts only
   `wire_api = "responses"` for a custom provider. Real Codex turns ran
   against it (check 6).
@@ -99,13 +102,17 @@ no change to the package's system service. That file bound it to
 ## Run the go-to
 
 The model lives in one folder, `GUFO_MODELS_DIR`: a folder outside `/home` on
-a filesystem with at least 40 GB free.
+a filesystem with at least 40 GB free. Export it in the shell you run these
+steps from (`export GUFO_MODELS_DIR=<that folder>`); each block below stops at
+once if it is unset. Gufo has no folder option: without the variable,
+`gufo model install` writes under your home folder.
 
 ### Root step
 
 If that folder's parent is root-owned, create the folder first:
 
 ```sh
+: "${GUFO_MODELS_DIR:?set GUFO_MODELS_DIR to a folder outside /home first}"
 sudo install -d -o "$USER" -g "$(id -gn)" -m 0755 "$GUFO_MODELS_DIR"
 ```
 
@@ -116,14 +123,17 @@ Download the model with no Hugging Face token in reach: Gufo reads
 folder.
 
 ```sh
+: "${GUFO_MODELS_DIR:?set GUFO_MODELS_DIR to a folder outside /home first}"
 mkdir -p "$GUFO_MODELS_DIR/.hf-home"
-env -u HF_TOKEN HF_HOME="$GUFO_MODELS_DIR/.hf-home" gufo model install qwen4-35b-a3b-q4
+env -u HF_TOKEN GUFO_MODELS_DIR="$GUFO_MODELS_DIR" HF_HOME="$GUFO_MODELS_DIR/.hf-home" \
+  gufo model install qwen4-35b-a3b-q4
 ```
 
-The download is 37.4 GB. Start the server as a transient user unit, wait for
-it, and stop it when done:
+The download is 37.4 GB. Start the server as a transient user unit and wait
+until it is ready:
 
 ```sh
+: "${GUFO_MODELS_DIR:?set GUFO_MODELS_DIR to a folder outside /home first}"
 systemd-run --user --unit=local-inference-go-to --collect \
   -E GUFO_MODELS_DIR="$GUFO_MODELS_DIR" -E HF_HOME="$GUFO_MODELS_DIR/.hf-home" -E HF_TOKEN= \
   /usr/bin/gufo serve llm --model qwen4-35b-a3b-q4 \
@@ -132,6 +142,11 @@ systemd-run --user --unit=local-inference-go-to --collect \
     --dflash-model "$GUFO_MODELS_DIR/qwen4-35b-a3b-q4/Qwen4-35B-A3B-DFlash2-Q4_K_M.gguf" \
     --log-level info
 curl -fsS --retry 30 --retry-connrefused --retry-delay 2 http://127.0.0.1:8646/ready
+```
+
+Stop it when done:
+
+```sh
 systemctl --user stop local-inference-go-to
 ```
 
