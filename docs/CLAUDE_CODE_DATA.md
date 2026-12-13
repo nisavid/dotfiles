@@ -90,7 +90,10 @@ login starts it. The script counts the session as ending once a stop of
 `graphical-session.target` is queued, because the target stays active until
 the units ordered after it have stopped. If the session ends, or its stop is
 queued, as the script starts the timer, the script stops the timer again, and
-the next login starts it.
+the next login starts it. If a new login starts the session in the moment
+between that check and the stop, the stop applies to the new session's timer
+too, and it waits for the login after; `systemctl --user start
+claude-data-disk-check.timer` starts it sooner.
 If the script cannot reach the user manager at all, it
 reloads nothing, and the timer starts after a later apply that reaches it, or
 after the user manager restarts (at a reboot, or when your last login session
