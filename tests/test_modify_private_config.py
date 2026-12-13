@@ -16,6 +16,7 @@ from pathlib import Path
 ROOT = Path(__file__).parents[1]
 TEMPLATE = ROOT / "home/dot_codex/modify_private_config.toml.tmpl"
 INSTRUCTIONS_DATA = ROOT / "home/.chezmoidata/codex-instructions.toml"
+LOCAL_INFERENCE_DATA = ROOT / "home/.chezmoidata/local-inference.toml"
 RETIRED = (
     ("github", "yeet"),
     ("superpowers", "finishing-a-development-branch"),
@@ -42,9 +43,10 @@ def skill_entries(config: str) -> list[dict[str, object]]:
     return entries
 
 
-def rendered_modifier(home: Path, darwin: bool = False, *, source: Path | None = None) -> str:
+def rendered_modifier(home: Path, darwin: bool = False, *, source: Path | None = None,
+                      hostname: str = "test-host") -> str:
     data = {
-        "chezmoi": {"homeDir": str(home), "os": "darwin" if darwin else "linux", "hostname": "test-host"},
+        "chezmoi": {"homeDir": str(home), "os": "darwin" if darwin else "linux", "hostname": hostname},
         # Supply the one tracked copy of the instruction budget, so a render from a
         # substituted source tree still has it.
         "codexInstructions": tomllib.loads(INSTRUCTIONS_DATA.read_text())["codexInstructions"],
@@ -370,6 +372,44 @@ class DynamicSkillDisableModifierTests(unittest.TestCase):
                 if "# keep comment" in config:
                     self.assertIn("# keep comment", once)
                 self.assertEqual(self.apply(once), once)
+
+    def test_leaves_providers_and_profiles_alone_on_listed_hosts(self) -> None:
+        # The local-inference go-to (dotfiles#646) lives in its own profile
+        # file. Since Codex 0.134.0, --profile <name> reads <name>.config.toml,
+        # not [profiles.<name>] in config.toml
+        # (https://developers.openai.com/codex/config-advanced#profiles), and
+        # 0.177.3 refuses --profile local-inference while that table is there,
+        # so the modifier must not write one, on any host.
+        host = tomllib.loads(LOCAL_INFERENCE_DATA.read_text())["localInference"]["hosts"][0]
+        listed = rendered_modifier(self.home, hostname=host)
+        inputs = {
+            "empty file": "",
+            "other provider and profile": textwrap.dedent(
+                """\
+                model_provider = "other"
+
+                [model_providers.other]
+                name = "Other"
+                base_url = "http://127.0.0.1:9/v1"
+                wire_api = "responses"
+
+                [profiles.other]
+                model = "m"
+                """
+            ),
+            "inline tables": (
+                'model_providers = { a = { name = "A", base_url = "http://127.0.0.1:9/v1" } }\n'
+                'profiles = { p = { model = "m" } }\n'
+            ),
+        }
+        for name, config in inputs.items():
+            with self.subTest(name):
+                result = self.run_modifier(config, script=listed)
+                self.assertEqual(result.returncode, 0, result.stderr)
+                parsed = tomllib.loads(result.stdout)
+                baseline = tomllib.loads(config)
+                for key in ("model_provider", "model_providers", "profiles"):
+                    self.assertEqual(parsed.get(key), baseline.get(key))
 
     def test_adds_linux_roots_and_explicit_private_paths(self) -> None:
         self.work = base64.b64encode(

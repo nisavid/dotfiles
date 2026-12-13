@@ -164,6 +164,7 @@ group_python_checks() {
     tests.test_provingkit_recovery \
     tests.test_provingkit_deployment
   python3 -m unittest tests.test_codex_quota_safeguard_deployment
+  python3 -m unittest tests.test_local_inference
   python3 -m unittest tests.test_proton_drive_desktop tests.test_proton_drive_desktop_deployment
   python3 -m unittest tests.test_memory_telemetry
   python3 -m unittest tests/test_agent_equipment_acceptance.py
