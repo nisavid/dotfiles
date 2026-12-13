@@ -1,0 +1,46 @@
+#!/usr/bin/env bash
+{{- $localInference := get . "localInference" }}
+{{- if and $localInference (has .chezmoi.hostname $localInference.hosts) }}
+{{- $goTo := $localInference.goTo }}
+# Sets OpenCode's local-inference provider to the host's go-to (dotfiles#646),
+# from home/.chezmoidata/local-inference.toml. It adds a provider and a model;
+# OpenCode's default model stays as it is. The entry is replaced whole on each
+# apply, so edit the data file, not the live entry. The endpoint takes no key.
+set -euo pipefail
+
+config={{ joinPath .chezmoi.homeDir ".config/opencode/opencode.json" | quote }}
+
+[[ -f $config && ! -L $config ]] || exit 0
+
+umask 077
+tmp=$(mktemp "${config}.tmp.XXXXXX")
+trap 'rm -f -- "$tmp"' EXIT
+jq \
+  --arg id {{ $goTo.providerId | quote }} \
+  --arg name {{ $goTo.name | quote }} \
+  --arg base_url {{ $goTo.baseUrl | quote }} \
+  --arg model {{ $goTo.model | quote }} \
+  --argjson context {{ $goTo.contextTokens | int }} \
+  --argjson output {{ $goTo.outputTokens | int }} '
+  .providers = (.providers // {}) |
+  .providers[$id] = {
+    name: $name,
+    package: "@opencode/ai/providers/openai-compatible",
+    settings: {baseURL: $base_url},
+    models: {
+      ($model): {
+        modelID: $model,
+        capabilities: {tools: true, input: ["text"], output: ["text"]},
+        limit: {context: $context, output: $output}
+      }
+    }
+  }
+' "$config" > "$tmp"
+chmod 600 "$tmp"
+mv -- "$tmp" "$config"
+trap - EXIT
+{{- else }}
+# This host is not listed in home/.chezmoidata/local-inference.toml, so
+# OpenCode gets no local-inference provider here.
+exit 0
+{{- end }}

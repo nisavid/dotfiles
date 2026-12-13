@@ -16,6 +16,7 @@ from pathlib import Path
 ROOT = Path(__file__).parents[1]
 TEMPLATE = ROOT / "home/dot_codex/modify_private_config.toml.tmpl"
 INSTRUCTIONS_DATA = ROOT / "home/.chezmoidata/codex-instructions.toml"
+LOCAL_INFERENCE_DATA = ROOT / "home/.chezmoidata/local-inference.toml"
 RETIRED = (
     ("github", "yeet"),
     ("superpowers", "finishing-a-development-branch"),
@@ -42,9 +43,10 @@ def skill_entries(config: str) -> list[dict[str, object]]:
     return entries
 
 
-def rendered_modifier(home: Path, darwin: bool = False, *, source: Path | None = None) -> str:
+def rendered_modifier(home: Path, darwin: bool = False, *, source: Path | None = None,
+                      hostname: str = "test-host") -> str:
     data = {
-        "chezmoi": {"homeDir": str(home), "os": "darwin" if darwin else "linux", "hostname": "test-host"},
+        "chezmoi": {"homeDir": str(home), "os": "darwin" if darwin else "linux", "hostname": hostname},
         # Supply the one tracked copy of the instruction budget, so a render from a
         # substituted source tree still has it.
         "codexInstructions": tomllib.loads(INSTRUCTIONS_DATA.read_text())["codexInstructions"],
@@ -370,6 +372,65 @@ class DynamicSkillDisableModifierTests(unittest.TestCase):
                 if "# keep comment" in config:
                     self.assertIn("# keep comment", once)
                 self.assertEqual(self.apply(once), once)
+
+    def test_adds_local_inference_go_to_on_listed_hosts_only(self) -> None:
+        local = tomllib.loads(LOCAL_INFERENCE_DATA.read_text())["localInference"]
+        go_to = local["goTo"]
+        host = local["hosts"][0]
+        inputs = {
+            "empty file": "",
+            "other provider and profile": textwrap.dedent(
+                """\
+                model_provider = "other"
+
+                [model_providers.other]
+                name = "Other"
+                base_url = "http://127.0.0.1:9/v1"
+                wire_api = "responses"
+
+                [profiles.other]
+                model = "m"
+                """
+            ),
+            "stale managed entry": textwrap.dedent(
+                f"""\
+                [model_providers.{go_to["providerId"]}]
+                name = "old"
+                base_url = "http://127.0.0.1:1/v1"
+                wire_api = "responses"
+                """
+            ),
+        }
+        listed = rendered_modifier(self.home, hostname=host)
+        unlisted = rendered_modifier(self.home)
+        for name, config in inputs.items():
+            with self.subTest(name):
+                result = self.run_modifier(config, script=listed)
+                self.assertEqual(result.returncode, 0, result.stderr)
+                parsed = tomllib.loads(result.stdout)
+                self.assertEqual(
+                    parsed["model_providers"][go_to["providerId"]],
+                    {"name": go_to["name"], "base_url": go_to["baseUrl"], "wire_api": go_to["wireApi"]},
+                )
+                self.assertEqual(
+                    parsed["profiles"][go_to["providerId"]],
+                    {"model": go_to["model"], "model_provider": go_to["providerId"]},
+                )
+                baseline = tomllib.loads(config)
+                # The default provider and other entries are left alone.
+                self.assertEqual(parsed.get("model_provider"), baseline.get("model_provider"))
+                for table in ("model_providers", "profiles"):
+                    for key, value in baseline.get(table, {}).items():
+                        if key != go_to["providerId"]:
+                            self.assertEqual(parsed[table][key], value)
+                again = self.run_modifier(result.stdout, script=listed)
+                self.assertEqual(again.stdout, result.stdout)
+
+                result = self.run_modifier(config, script=unlisted)
+                self.assertEqual(result.returncode, 0, result.stderr)
+                parsed = tomllib.loads(result.stdout)
+                self.assertEqual(parsed.get("profiles", {}), baseline.get("profiles", {}))
+                self.assertEqual(parsed.get("model_providers", {}), baseline.get("model_providers", {}))
 
     def test_adds_linux_roots_and_explicit_private_paths(self) -> None:
         self.work = base64.b64encode(

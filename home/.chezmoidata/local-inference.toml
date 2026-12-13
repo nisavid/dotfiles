@@ -1,0 +1,21 @@
+# The local-inference go-to for agent harnesses (dotfiles#646). The record of
+# every option, its smoke result, and the reasons for the choice is
+# docs/local-inference/README.md; change both together.
+#
+# Managed harness entries read goTo: Codex gets a provider and an opt-in
+# profile, OpenCode a provider and a model. Hosts not listed in hosts get
+# neither. Nothing here starts the server; the record says how.
+[localInference]
+reviewed = "2026-12-13"
+hosts = ["hatchery"]
+
+[localInference.goTo]
+runtime = "gufo"
+providerId = "local-inference"
+name = "Local go-to: Gufo, Qwen4 35B-A3B Q4"
+baseUrl = "http://127.0.0.1:8646/v1"
+model = "Qwen4-35B-A3B"
+# Chat Completions and Responses both work on Gufo; Codex uses Responses.
+wireApi = "responses"
+contextTokens = 32768
+outputTokens = 8192

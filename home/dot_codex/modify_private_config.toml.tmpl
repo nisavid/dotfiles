@@ -12,6 +12,8 @@
 #   - [tui] theme, [desktop] git-branch-prefix   (portable prefs)
 #   - [desktop.open-in-target-preferences] global (parametrized editor target)
 #   - [features] daemon_auto_start = false        (no auto-started app-server daemon)
+#   - the host's local-inference go-to: one [model_providers] entry and one
+#     opt-in [profiles] entry, on listed hosts only (dotfiles#646)
 #   - process-scoped Firecrawl and GitHub MCP launchers
 #   - Context7's remote server, its key printed as a header by a helper that
 #     runs under secret-exec (dotfiles#522)
@@ -98,6 +100,32 @@ ensure_table(desk, "open-in-target-preferences")["global"] = editor
 # A managed app-server daemon keeps the sign-in it started with, and nothing
 # here uses it; Codex can still start one on demand.
 ensure_table(doc, "features")["daemon_auto_start"] = False
+
+# The host's local-inference go-to (dotfiles#646), from
+# home/.chezmoidata/local-inference.toml: a provider and an opt-in profile
+# (`codex --profile local-inference`). The default provider stays as it is.
+# Hosts outside the data file's list get neither table, and an entry left by
+# an earlier apply on such a host is not removed.
+{{- $localInference := get . "localInference" }}
+{{- if and $localInference (has .chezmoi.hostname $localInference.hosts) }}
+{{- $goTo := $localInference.goTo }}
+local_inference = {{ dict "id" $goTo.providerId "name" $goTo.name "base_url" $goTo.baseUrl "wire_api" $goTo.wireApi "model" $goTo.model | toJson | b64enc | quote }}
+{{- else }}
+local_inference = None
+{{- end }}
+if local_inference is not None:
+    import json
+    local_inference = json.loads(base64.b64decode(local_inference))
+    providers = ensure_table(doc, "model_providers")
+    provider = tomlkit.table()
+    provider["name"] = local_inference["name"]
+    provider["base_url"] = local_inference["base_url"]
+    provider["wire_api"] = local_inference["wire_api"]
+    providers[local_inference["id"]] = provider
+    profile = tomlkit.table()
+    profile["model"] = local_inference["model"]
+    profile["model_provider"] = local_inference["id"]
+    ensure_table(doc, "profiles")[local_inference["id"]] = profile
 
 def rebuilt_table(parent, key):
     # Rebuild parent[key] as one plain table from its values and remove the old
