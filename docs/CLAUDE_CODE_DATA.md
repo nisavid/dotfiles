@@ -5,9 +5,8 @@ Claude Code keeps session transcripts and other application data under
 sweep deletes them. The managed settings set that period to ten years (#650,
 #662), so the sweep no longer bounds how much of it stays on disk.
 `claude-data-disk-check` shows how much there is, by kind, and warns when the
-home filesystem runs low (#663). Moving old data off the host is a separate
-procedure, still a draft awaiting the owner's approval:
-[Archiving old Claude Code data](agents/claude-data-archive.md).
+home filesystem runs low (#663). Nothing in this repository moves old data
+off the host or removes it yet.
 
 chezmoi installs the check as `~/.local/bin/claude-data-disk-check` on Linux
 and macOS. On Linux, a user timer also runs it daily and shows a desktop
