@@ -44,11 +44,14 @@ fi
 
 # The desktop session counts as running while graphical-session.target is
 # active and no stop of it is queued. A queued stop leaves the target active
-# until the units ordered after it have stopped.
+# until the units ordered after it have stopped. The jobs are read first: a
+# stop stays listed until the target is inactive, so a stop queued before the
+# first read shows either as a listed job or as an inactive target.
 session_running() {
-  systemctl --user is-active --quiet graphical-session.target || return 1
   ! systemctl --user list-jobs --no-legend graphical-session.target |
-    awk '$2 == "graphical-session.target" && $3 == "stop" { f = 1 } END { exit !f }'
+    awk '$2 == "graphical-session.target" && $3 == "stop" { f = 1 } END { exit !f }' ||
+    return 1
+  systemctl --user is-active --quiet graphical-session.target
 }
 
 systemctl --user daemon-reload
