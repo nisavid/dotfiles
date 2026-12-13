@@ -140,7 +140,7 @@ class OpenCodeHookTests(unittest.TestCase):
             "mcp": {"context7": {"type": "remote"}},
             "providers": {
                 "other": {"name": "Other"},
-                "local-inference": {"name": "stale", "settings": {"apiKey": "x"}},
+                "local-inference": {"name": "stale", "settings": {"apiKey": "__STALE_API_KEY__"}},
             },
         }
         self.config.write_text(json.dumps(original))
