@@ -5,7 +5,7 @@
 #
 # A warning that cannot be shown is retried, because a run that catches up at
 # login can come before the desktop's notification service is up. A failure
-# is shown once and not retried.
+# is shown once and not retried, unless it carries a low-space warning.
 #
 # Exit status: the check's own status (0 or 1 when it ran; 2, 3 or another
 # status when it did not), or 4 when a warning could not be shown as a
@@ -74,6 +74,16 @@ case $rc in
       exit 4
     exit 1
     ;;
+  3)
+    # A failed inventory still reports free space found below the threshold,
+    # as its last line; that is shown as the warning, and retried like one.
+    if [[ $last == 'warning: '* && $first != 'warning: '* ]]; then
+      notify_warning 'Low disk space for Claude Code data' \
+        "${last#warning: }. The check also failed: $first. $journal_hint" ||
+        exit 4
+      exit $rc
+    fi
+    ;|
   *)
     [[ -n $first ]] || first="exited with status $rc"
     notify 'Claude Code disk check failed' "$first. $journal_hint" || true

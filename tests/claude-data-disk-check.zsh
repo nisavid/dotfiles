@@ -460,6 +460,18 @@ if (( EUID != 0 )); then
     (( code == 3 )) && [[ -z $out && $err == "claude-data-disk-check: cannot read ~/${spec#*:}" ]] ||
       fail "expected exit 3 for an unreadable ${spec#*:}, got $code: $out$err"
   done
+  # Free space below the threshold is still reported when the data cannot be
+  # read: the failure's cause first, then the warning, and still exit 3. Above
+  # the threshold, only the cause is printed.
+  locked=$home5/.claude/paste-cache/sub
+  chmod 000 $locked
+  run_check HOME=$home5 --bytes --min-free 409600001
+  (( code == 3 )) && [[ -z $out && $err == 'claude-data-disk-check: cannot read ~/.claude/paste-cache/sub'$'\n''claude-data-disk-check: warning: 409600000 free on the home filesystem, below the 409600001 threshold' ]] ||
+    fail "expected the low-space warning after an unreadable directory, got $code: $out$err"
+  run_check HOME=$home5 --bytes --min-free 409600000
+  chmod 755 $locked
+  (( code == 3 )) && [[ -z $out && $err == 'claude-data-disk-check: cannot read ~/.claude/paste-cache/sub' ]] ||
+    fail "expected no warning at the threshold after an unreadable directory, got $code: $out$err"
   rm -rf -- $home5
 fi
 

@@ -112,6 +112,19 @@ FAKE_RC=3 FAKE_OUT= FAKE_ERR='claude-data-disk-check: cannot read ~/.claude/proj
 expect_notification 'Claude Code disk check failed' \
   'cannot read ~/.claude/projects. See journalctl --user -u claude-data-disk-check.'
 
+# A failed check that still found free space below the threshold: its status,
+# and the low-space notification, naming the failure too, retried like any
+# warning; exit 4 when it cannot be shown.
+both=$'claude-data-disk-check: cannot read ~/.claude/projects\nclaude-data-disk-check: warning: 1.0 GiB free on the home filesystem, below the 46.6 GiB threshold'
+NOTIFY_FAILS=1 FAKE_RC=3 FAKE_OUT= FAKE_ERR=$both run_notifier
+(( code == 3 && calls == 2 )) &&
+  [[ $err == "$both"$'\nclaude-data-disk-check-notify: notify-send failed; cannot show: Low disk space for Claude Code data' ]] ||
+  fail "expected exit 3 after a retried warning, got $code, $calls calls: $err"
+expect_notification 'Low disk space for Claude Code data' \
+  '1.0 GiB free on the home filesystem, below the 46.6 GiB threshold. The check also failed: cannot read ~/.claude/projects. See journalctl --user -u claude-data-disk-check.'
+CLAUDE_DATA_NOTIFY_ATTEMPTS=2 NOTIFY_RC=1 FAKE_RC=3 FAKE_OUT= FAKE_ERR=$both run_notifier
+(( code == 4 && calls == 2 )) || fail "expected exit 4 for an unshown warning after a failure, got $code, $calls calls"
+
 # A usage error names its first line, not the help hint after it.
 FAKE_RC=2 FAKE_OUT= FAKE_ERR=$'claude-data-disk-check: unknown argument: -x\nTry \'claude-data-disk-check --help\'.' run_notifier
 (( code == 2 )) || fail "expected exit 2, got $code"

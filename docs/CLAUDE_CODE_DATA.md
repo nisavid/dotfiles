@@ -72,9 +72,11 @@ Exit status: `0` when free space is at or above the threshold or no threshold
 is set, `1` when it is below (with a warning on standard error), `2` for a
 usage error, and `3` for any other failure, such as free space that cannot be
 read, a `HOME` that is not a directory, data that cannot be read, or output
-that cannot be written. Free space can be negative when blocks reserved for
-the superuser are in use; it is reported as such, and it is below any
-threshold.
+that cannot be written. When free space was read and is below the threshold
+but Claude Code data then cannot be read, the check still exits `3`, and
+prints the warning on standard error after the failure's cause. Free space can
+be negative when blocks reserved for the superuser are in use; it is reported
+as such, and it is below any threshold.
 
 ## Daily check on Linux
 
@@ -107,7 +109,8 @@ check prints sizes in binary units, so the warning names the threshold as
 The notifier shows a critical desktop notification through `notify-send`:
 
 - **Low disk space for Claude Code data** when the check warns (exit `1`),
-  with the warning text; and
+  with the warning text, or when it fails after finding free space below the
+  threshold (exit `3`), with the warning text and the failure's cause; and
 - **Claude Code disk check failed** when the check fails for any other
   reason (a usage error, unreadable data, a missing check, or a signal), with
   the first line of its error output.

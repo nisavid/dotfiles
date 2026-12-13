@@ -16,7 +16,20 @@ set -euo pipefail
 # Any failure errexit would act on is exit 3, so that exit 1 always means low
 # free space. With SIGPIPE ignored, output to a closed pipe is a write error,
 # which is exit 3 too, not a signal death.
-TRAPZERR() { exit 3 }
+# Free space below the threshold, once it is known, so that a failure later in
+# the run still reports it.
+typeset -g low_warning=
+
+# Exit 3. If free space was already found below the threshold, the warning is
+# printed too, as the last line, so a failed inventory never hides it.
+fail_exit() {
+  if [[ -n $low_warning ]]; then
+    print -ru2 -- "$program: warning: $low_warning" || :
+  fi
+  exit 3
+}
+
+TRAPZERR() { fail_exit }
 trap '' PIPE
 
 zmodload -F zsh/stat b:zstat
@@ -53,7 +66,7 @@ directory, or data that cannot be read.'
 # exit, not return, so the status ends the script from any function depth.
 die() {
   print -ru2 -- "$program: $1"
-  exit 3
+  fail_exit
 }
 
 usage_error() {
@@ -358,6 +371,15 @@ main() {
   local claude_dir=${${CLAUDE_CONFIG_DIR:-$home/.claude}:a}
 
   read_free_space $home
+  local -i threshold=-1
+  if (( min_free_bytes >= 0 )); then
+    threshold=$min_free_bytes
+  elif (( min_free_percent >= 0 )); then
+    threshold=$(( fs_total * min_free_percent / 100 ))
+  fi
+  if (( threshold >= 0 && fs_free < threshold )); then
+    low_warning="$(show_size $fs_free) free on the home filesystem, below the $(show_size $threshold) threshold"
+  fi
 
   # Kinds, in report order. docs/CLAUDE_CODE_DATA.md ("Kinds") owns the
   # paths and their sources; change both together.
@@ -448,12 +470,9 @@ main() {
   (( fs_total > 0 )) && percent=$(( fs_free * 100 / fs_total )) || percent=0
   print -r -- "Home filesystem: $(show_size $fs_free) free of $(show_size $fs_total) ($percent%)"
 
-  local -i threshold=-1
   if (( min_free_bytes >= 0 )); then
-    threshold=$min_free_bytes
     print -r -- "Warning threshold: $(show_size $threshold) free"
   elif (( min_free_percent >= 0 )); then
-    threshold=$(( fs_total * min_free_percent / 100 ))
     print -r -- "Warning threshold: $min_free_percent% free ($(show_size $threshold))"
   else
     print -r -- 'Warning threshold: not set (use --min-free or CLAUDE_DATA_MIN_FREE)'
@@ -477,8 +496,8 @@ main() {
   done
   print -r -- "Worktree roots counted: ${(j:, :)shown_roots}"
 
-  if (( threshold >= 0 && fs_free < threshold )); then
-    print -ru2 -- "$program: warning: $(show_size $fs_free) free on the home filesystem, below the $(show_size $threshold) threshold"
+  if [[ -n $low_warning ]]; then
+    print -ru2 -- "$program: warning: $low_warning"
     exit 1
   fi
 }
