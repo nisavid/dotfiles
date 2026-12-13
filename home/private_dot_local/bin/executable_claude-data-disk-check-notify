@@ -18,7 +18,9 @@
 emulate -R zsh -o no_unset
 
 readonly program=claude-data-disk-check-notify
-readonly check=${0:A:h}/claude-data-disk-check
+# :P, not :A, so that .. after a link in the path that ran this script leads
+# where the link leads.
+readonly check=${0:P:h}/claude-data-disk-check
 readonly app='Claude Code disk check'
 readonly journal_hint='See journalctl --user -u claude-data-disk-check.'
 

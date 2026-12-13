@@ -61,10 +61,12 @@ claude-data-disk-check --bytes          # exact byte counts
 The owner sets the threshold. `CLAUDE_DATA_MIN_FREE` gives a default for
 `--min-free`, and the option overrides it; an empty `--min-free` is a usage
 error, and an empty `CLAUDE_DATA_MIN_FREE` means no threshold. With neither,
-the check reports and never warns. The daily timer passes its own threshold;
-a check you run by hand has none unless you give one. `CLAUDE_CONFIG_DIR`, the variable
-Claude Code itself reads, moves the data directory; the default is
-`~/.claude`.
+the check reports and never warns. The daily timer passes its own threshold; a
+check you run by hand has none unless you give one. `CLAUDE_CONFIG_DIR`, the
+variable Claude Code itself reads, moves the data directory; the default is
+`~/.claude`. The check takes `CLAUDE_CONFIG_DIR` and `HOME` as Claude Code
+does, with `..` dropped as text, so `<link>/..` names the directory that holds
+the link; unlike `--repo`, they do not follow the link before `..`.
 
 Exit status: `0` when free space is at or above the threshold or no threshold
 is set, `1` when it is below (with a warning on standard error), `2` for a

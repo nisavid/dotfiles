@@ -62,17 +62,37 @@ usage_error() {
   exit 2
 }
 
+# Set REPLY to $1 as an absolute path that names the directory entry the
+# system reaches. :a drops doubled and trailing slashes and drops .. as text,
+# keeping links, so that a path under a linked home still shows under ~. When
+# .. follows a link, that text names another entry, so the resolved path (:P,
+# where .. leads where the link leads) is used instead.
+# Used for --repo and for paths shown in messages. HOME and CLAUDE_CONFIG_DIR
+# do not use it: Claude Code drops their .. as text (see main).
+system_path() {
+  emulate -L zsh -o no_unset
+  if [[ ${${1:a}:P} == ${1:P} ]]; then
+    REPLY=${1:a}
+  else
+    REPLY=${1:P}
+  fi
+}
+
 # Print a path with the home directory shown as ~, so pasted output names no
-# account. Its leading parts, after :a, are resolved (:A) one more at a time,
-# and the first that is the home directory, or lies under it, becomes ~; the
-# rest is shown in its :a form, as is a path with no such part. So a path that
-# reaches the home directory by any spelling, through a link or by its
-# resolved form, is shown under ~, and one that leaves it by .. does not
-# name it.
+# account. The home directory is HOME as the check reads it (:a), resolved
+# (:A). The path's leading parts, after system_path, are resolved (:A) one
+# more at a time, and the first that is the home directory, or lies under it,
+# becomes ~; the rest is shown as system_path gave it, as is a path with no
+# such part.
+# So a path that reaches the home directory by any spelling, through a link
+# or by its resolved form, is shown under ~, and one that leaves it by .. does
+# not name it.
 show_path() {
   emulate -L zsh -o no_unset
-  local p=$1 h=${HOME:A} lead r
-  local -a parts=(${(s:/:)${p:a}})
+  local REPLY h=${HOME:A} lead r p
+  system_path $1
+  p=$REPLY
+  local -a parts=(${(s:/:)p})
   local -i i
   for (( i = 0; i <= ${#parts}; i++ )); do
     lead=/${(j:/:)parts[1,i]}
@@ -86,7 +106,7 @@ show_path() {
       return
     fi
   done
-  print -r -- ${p:a}
+  print -r -- $p
 }
 
 # Print a command-line word for a message. A word that is an absolute path,
@@ -328,8 +348,12 @@ main() {
     [[ -d $repo ]] || usage_error "--repo is not a directory: $(show_path $repo)"
   done
 
-  # :a makes the paths absolute and drops doubled or trailing slashes without
-  # resolving symbolic links, so they still show under ~.
+  # HOME and CLAUDE_CONFIG_DIR are taken as Claude Code takes them. It drops
+  # .. as text when it builds its paths (observed with Claude Code 2.1.346),
+  # so <link>/.. names the directory that holds the link, and that is where
+  # its data is. :a does the same and keeps links, so these paths still show
+  # under ~. A --repo goes through system_path instead: it names a directory
+  # that the system resolves.
   local home=${HOME:a}
   local claude_dir=${${CLAUDE_CONFIG_DIR:-$home/.claude}:a}
 
@@ -353,22 +377,17 @@ main() {
   # are found by repository, not under the data directory.
   # Roots are compared and read where they resolve (:A), so a root that is a
   # symbolic link is counted, and a root named twice, even through a link, is
-  # counted once. A repository is resolved as the directory check above
-  # resolved it (:P), so .. after a link leads where the link leads; :a and :A
-  # drop .. as text first. Roots are shown as given (:a), so they show under
-  # ~, unless that spelling names another directory; then the resolved path
-  # is shown.
+  # counted once. A repository is taken as the directory check above took it
+  # (system_path), so .. after a link leads where the link leads, and it is
+  # shown that way.
   local root=$home/.claude/worktrees
   local -a worktree_roots=($root) seen=(${root:A})
   for repo in $repos; do
-    root=${repo:P}/.claude/worktrees
+    system_path $repo
+    root=$REPLY/.claude/worktrees
     (( ${seen[(Ie)${root:A}]} )) && continue
     seen+=(${root:A})
-    if [[ ${${repo:a}:P} == ${repo:P} ]]; then
-      worktree_roots+=(${repo:a}/.claude/worktrees)
-    else
-      worktree_roots+=($root)
-    fi
+    worktree_roots+=($root)
   done
 
   # Session transcripts and set-aside transcripts, and everything else in

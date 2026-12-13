@@ -322,7 +322,31 @@ run_check --bytes --repo $home/to-app/..
 expect_kind worktrees 5081 3
 [[ $out == *'Worktree roots counted: ~/.claude/worktrees, ~/deep/.claude/worktrees' ]] ||
   fail "expected the resolved repository's worktrees: $out"
-rm -rf -- $home/deep $home/to-app
+# A CLAUDE_CONFIG_DIR with .. after a link is read where Claude Code writes:
+# it drops .. as text, so the system's target is not counted.
+fabricate $home/deep/claude-data/plans/plan.md 43
+fabricate $home/claude-data/plans/plan.md 44
+run_check CLAUDE_CONFIG_DIR=$home/to-app/../claude-data --bytes
+(( code == 0 )) || fail "expected exit 0 for a data directory after a link and .., got $code: $err"
+expect_kind plans 44 1
+[[ $out == *'Claude Code data in ~/claude-data:'* ]] ||
+  fail "expected the data directory Claude Code writes to: $out"
+# So is a HOME with .. after a link: its data directory is the one Claude
+# Code writes to, beside the link, not the full one the system reaches.
+ln -s -- $home/deep $test_dir/via-home
+fabricate $test_dir/.claude/plans/plan.md 45
+run_check HOME=$test_dir/via-home/.. --bytes
+(( code == 0 )) || fail "expected exit 0 for a HOME after a link and .., got $code: $err"
+expect_kind plans 45 1
+expect_kind transcripts 0 0
+[[ $out == *'Claude Code data in ~/.claude:'* ]] ||
+  fail "expected the data directory Claude Code writes to: $out"
+# A --repo error names the directory the system looked for.
+code=0
+err=$(launch_check --repo $home/to-app/../missing 2>&1 >/dev/null) || code=$?
+(( code == 2 )) && [[ $err == *'--repo is not a directory: ~/deep/missing'$'\n'* ]] ||
+  fail "expected the missing repository the system looked for: $err"
+rm -rf -- $home/deep $home/to-app $home/claude-data $test_dir/via-home $test_dir/.claude
 
 # A projects directory and a feedback directory that are links are not
 # entered, and neither are the skills or plugins directories.

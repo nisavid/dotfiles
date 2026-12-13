@@ -168,6 +168,22 @@ NOTIFY_RC=1 FAKE_RC=1 FAKE_OUT= FAKE_ERR=$warning run_notifier
 NOTIFY_RC=1 FAKE_RC=3 FAKE_OUT= FAKE_ERR='claude-data-disk-check: cannot read ~/x' run_notifier
 (( code == 3 && calls == 1 )) || fail "expected exit 3 after one try, got $code after $calls calls"
 
+# A notifier reached by a path with .. after a link runs the check beside
+# the file the system reaches, not the one that dropping .. as text would name.
+mkdir -p -- $test_dir/far/deep $test_dir/far/bin
+cp -- $notifier $test_dir/far/bin/claude-data-disk-check-notify
+chmod -- +x $test_dir/far/bin/claude-data-disk-check-notify
+print -r -- '#!/bin/sh
+echo the check beside the notifier' >$test_dir/far/bin/claude-data-disk-check
+chmod -- +x $test_dir/far/bin/claude-data-disk-check
+ln -s -- $test_dir/far/deep $test_dir/via
+code=0
+out=$(FAKE_RC=0 FAKE_OUT='the check the text names' PATH=$fakebin:$PATH \
+  $test_dir/via/../bin/claude-data-disk-check-notify 2>&1) || code=$?
+(( code == 0 )) && [[ $out == 'the check beside the notifier' ]] ||
+  fail "expected the check beside the notifier the system reaches, got $code: $out"
+rm -rf -- $test_dir/far $test_dir/via
+
 # Without notify-send on PATH, a warning is exit 4. PATH then holds only zsh,
 # which the scripts' shebang lines find through env.
 nonotify=$test_dir/nonotify
