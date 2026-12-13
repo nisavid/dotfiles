@@ -201,8 +201,11 @@ looked up `github.com`, `api.github.com`, and `chatgpt.com`; the profile does
 not change that. In a test where names resolved, it tried to connect to a
 GitHub address. In a test where every lookup was refused, it connected
 nowhere. A normal run, where names resolve, may contact `chatgpt.com`.
-OpenCode 2.5.0, with updates and sharing off, looked up nothing and connected
-nowhere.
+OpenCode 2.5.0 looked up nothing and connected nowhere in a run with
+auto-update, sharing, the model-list fetch, free models, project config, and
+Claude Code import off, only this provider enabled, and its shell and web
+tools denied. A normal run was not measured; it may fetch OpenCode's model
+list.
 
 ## Revisit
 
