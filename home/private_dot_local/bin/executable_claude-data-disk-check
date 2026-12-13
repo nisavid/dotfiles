@@ -13,9 +13,6 @@
 # dotfiles repository.
 set -euo pipefail
 
-# Any failure errexit would act on is exit 3, so that exit 1 always means low
-# free space. With SIGPIPE ignored, output to a closed pipe is a write error,
-# which is exit 3 too, not a signal death.
 # Free space below the threshold, once it is known, so that a failure later in
 # the run still reports it.
 typeset -g low_warning=
@@ -29,6 +26,9 @@ fail_exit() {
   exit 3
 }
 
+# Any failure errexit would act on is exit 3, so that exit 1 always means low
+# free space. With SIGPIPE ignored, output to a closed pipe is a write error,
+# which is exit 3 too, not a signal death.
 TRAPZERR() { fail_exit }
 trap '' PIPE
 
