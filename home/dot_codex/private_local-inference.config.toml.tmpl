@@ -1,0 +1,13 @@
+# Managed by chezmoi from home/.chezmoidata/local-inference.toml (dotfiles#646).
+# Opt-in: codex --profile local-inference. Edit the data file, not this file.
+# The compaction limit leaves room for one full reply plus a margin.
+{{- $goTo := .localInference.goTo }}
+model = {{ $goTo.model | quote }}
+model_provider = {{ $goTo.providerId | quote }}
+model_context_window = {{ $goTo.contextTokens }}
+model_auto_compact_token_limit = {{ sub $goTo.contextTokens (add $goTo.outputTokens 1024) }}
+
+[model_providers.{{ $goTo.providerId }}]
+name = {{ $goTo.name | quote }}
+base_url = {{ $goTo.baseUrl | quote }}
+wire_api = {{ $goTo.wireApi | quote }}

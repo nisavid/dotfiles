@@ -373,10 +373,12 @@ class DynamicSkillDisableModifierTests(unittest.TestCase):
                     self.assertIn("# keep comment", once)
                 self.assertEqual(self.apply(once), once)
 
-    def test_adds_local_inference_go_to_on_listed_hosts_only(self) -> None:
-        local = tomllib.loads(LOCAL_INFERENCE_DATA.read_text())["localInference"]
-        go_to = local["goTo"]
-        host = local["hosts"][0]
+    def test_leaves_providers_and_profiles_alone_on_listed_hosts(self) -> None:
+        # The local-inference go-to (dotfiles#646) lives in its own profile
+        # file; Codex refuses a [profiles] table in config.toml, so the
+        # modifier must not write one, on any host.
+        host = tomllib.loads(LOCAL_INFERENCE_DATA.read_text())["localInference"]["hosts"][0]
+        listed = rendered_modifier(self.home, hostname=host)
         inputs = {
             "empty file": "",
             "other provider and profile": textwrap.dedent(
@@ -392,45 +394,19 @@ class DynamicSkillDisableModifierTests(unittest.TestCase):
                 model = "m"
                 """
             ),
-            "stale managed entry": textwrap.dedent(
-                f"""\
-                [model_providers.{go_to["providerId"]}]
-                name = "old"
-                base_url = "http://127.0.0.1:1/v1"
-                wire_api = "responses"
-                """
+            "inline tables": (
+                'model_providers = { a = { name = "A", base_url = "http://127.0.0.1:9/v1" } }\n'
+                'profiles = { p = { model = "m" } }\n'
             ),
         }
-        listed = rendered_modifier(self.home, hostname=host)
-        unlisted = rendered_modifier(self.home)
         for name, config in inputs.items():
             with self.subTest(name):
                 result = self.run_modifier(config, script=listed)
                 self.assertEqual(result.returncode, 0, result.stderr)
                 parsed = tomllib.loads(result.stdout)
-                self.assertEqual(
-                    parsed["model_providers"][go_to["providerId"]],
-                    {"name": go_to["name"], "base_url": go_to["baseUrl"], "wire_api": go_to["wireApi"]},
-                )
-                self.assertEqual(
-                    parsed["profiles"][go_to["providerId"]],
-                    {"model": go_to["model"], "model_provider": go_to["providerId"]},
-                )
                 baseline = tomllib.loads(config)
-                # The default provider and other entries are left alone.
-                self.assertEqual(parsed.get("model_provider"), baseline.get("model_provider"))
-                for table in ("model_providers", "profiles"):
-                    for key, value in baseline.get(table, {}).items():
-                        if key != go_to["providerId"]:
-                            self.assertEqual(parsed[table][key], value)
-                again = self.run_modifier(result.stdout, script=listed)
-                self.assertEqual(again.stdout, result.stdout)
-
-                result = self.run_modifier(config, script=unlisted)
-                self.assertEqual(result.returncode, 0, result.stderr)
-                parsed = tomllib.loads(result.stdout)
-                self.assertEqual(parsed.get("profiles", {}), baseline.get("profiles", {}))
-                self.assertEqual(parsed.get("model_providers", {}), baseline.get("model_providers", {}))
+                for key in ("model_provider", "model_providers", "profiles"):
+                    self.assertEqual(parsed.get(key), baseline.get(key))
 
     def test_adds_linux_roots_and_explicit_private_paths(self) -> None:
         self.work = base64.b64encode(

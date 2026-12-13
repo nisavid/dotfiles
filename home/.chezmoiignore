@@ -66,6 +66,12 @@ start-claude-data-disk-check.sh
 .local/share/applications
 {{ end }}
 
+{{ if not (and (get . "localInference") (has .chezmoi.hostname .localInference.hosts)) }}
+# Listed hosts only (dotfiles#646); ignore leaves an existing file on a host
+# removed from the list, as docs/local-inference/README.md says.
+.codex/local-inference.config.toml
+{{ end }}
+
 {{ if not (and (eq .chezmoi.os "linux") (get (default (dict) (get . "codexQuotaSafeguard")) "enabled")) }}
 # Opt-in binding only; ignore preserves any existing installation when inactive.
 .local/bin/codex-quota-safeguard

@@ -1,5 +1,6 @@
-"""The local-inference go-to (dotfiles#646): its data, its record, and the
-OpenCode hook that reads it. The Codex overlay is covered in
+"""The local-inference go-to (dotfiles#646): its data, its record, the Codex
+profile file, and the OpenCode hook that read it. That the Codex config
+modifier leaves providers and profiles alone is covered in
 tests/test_modify_private_config.py."""
 from __future__ import annotations
 
@@ -15,18 +16,25 @@ ROOT = Path(__file__).parents[1]
 DATA = ROOT / "home/.chezmoidata/local-inference.toml"
 RECORD = ROOT / "docs/local-inference/README.md"
 HOOK = ROOT / "home/run_after_update-opencode-local-inference.sh.tmpl"
+CODEX_PROFILE = ROOT / "home/dot_codex/private_local-inference.config.toml.tmpl"
+IGNORE = ROOT / "home/.chezmoiignore"
+CODEX_PROFILE_TARGET = ".codex/local-inference.config.toml"
 
 
 def local_inference() -> dict:
     return tomllib.loads(DATA.read_text())["localInference"]
 
 
-def rendered_hook(home: Path, hostname: str) -> str:
+def render(template: Path, home: Path, hostname: str) -> str:
     data = {"chezmoi": {"homeDir": str(home), "os": "linux", "hostname": hostname}}
     return subprocess.run(
         ["chezmoi", "-S", str(ROOT / "home"), "execute-template", "--override-data", json.dumps(data)],
-        input=HOOK.read_text(), text=True, capture_output=True, check=True, timeout=10,
+        input=template.read_text(), text=True, capture_output=True, check=True, timeout=10,
     ).stdout
+
+
+def rendered_hook(home: Path, hostname: str) -> str:
+    return render(HOOK, home, hostname)
 
 
 class DataAndRecordTests(unittest.TestCase):
@@ -41,9 +49,49 @@ class DataAndRecordTests(unittest.TestCase):
         go_to = local_inference()["goTo"]
         for runtime in ("Gufo", "HRX Loom", "Radiance", "Lemonade", "Ollama"):
             self.assertIn(runtime, record)
+        for follow_up in ("#685", "#686"):
+            self.assertIn(follow_up, record)
         self.assertIn(go_to["baseUrl"], record)
         self.assertIn(go_to["model"], record)
         self.assertIn(f"Reviewed {local_inference()['reviewed']}", record)
+
+    def test_record_names_every_harness_left_out(self) -> None:
+        record = RECORD.read_text()
+        for harness in ("Codex", "OpenCode", "Claude Code", "shell_gpt", "Pi", "Open WebUI",
+                        "Gemini CLI", "Antigravity", "Cursor", "Crush", "Goose", "Hermes",
+                        "Continue", "Zed"):
+            self.assertIn(harness, record)
+
+    def test_record_serves_the_context_the_harnesses_expect(self) -> None:
+        self.assertIn(f"--context {local_inference()['goTo']['contextTokens']}", RECORD.read_text())
+
+    def test_record_names_no_host_paths(self) -> None:
+        self.assertNotIn("/srv/", RECORD.read_text())
+
+
+class CodexProfileTests(unittest.TestCase):
+    def test_profile_carries_the_go_to_and_its_window(self) -> None:
+        local = local_inference()
+        go_to = local["goTo"]
+        with tempfile.TemporaryDirectory() as home:
+            profile = tomllib.loads(render(CODEX_PROFILE, Path(home), local["hosts"][0]))
+        self.assertEqual(profile["model"], go_to["model"])
+        self.assertEqual(profile["model_provider"], go_to["providerId"])
+        self.assertEqual(profile["model_context_window"], go_to["contextTokens"])
+        self.assertLess(profile["model_auto_compact_token_limit"] + go_to["outputTokens"],
+                        go_to["contextTokens"])
+        self.assertEqual(
+            profile["model_providers"],
+            {go_to["providerId"]: {"name": go_to["name"], "base_url": go_to["baseUrl"],
+                                   "wire_api": go_to["wireApi"]}},
+        )
+
+    def test_profile_deploys_to_listed_hosts_only(self) -> None:
+        with tempfile.TemporaryDirectory() as home:
+            listed = render(IGNORE, Path(home), local_inference()["hosts"][0]).splitlines()
+            unlisted = render(IGNORE, Path(home), "test-host").splitlines()
+        self.assertNotIn(CODEX_PROFILE_TARGET, listed)
+        self.assertIn(CODEX_PROFILE_TARGET, unlisted)
 
 
 class OpenCodeHookTests(unittest.TestCase):
