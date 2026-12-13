@@ -27,7 +27,7 @@ bindir=$test_dir/bin
 fakebin=$test_dir/fakebin
 mkdir -p -- $bindir $fakebin
 cp -- $notifier $bindir/claude-data-disk-check-notify
-chmod +x -- $bindir/claude-data-disk-check-notify
+chmod -- +x $bindir/claude-data-disk-check-notify
 notify_log=$test_dir/notify.log
 args_log=$test_dir/args.log
 
@@ -40,7 +40,7 @@ print -rl -- "\$@" >${(q)args_log}
 [[ -n \${FAKE_ERR-} ]] && print -ru2 -- "\$FAKE_ERR"
 exit \${FAKE_RC:-0}
 EOF
-  chmod +x -- $bindir/claude-data-disk-check
+  chmod -- +x $bindir/claude-data-disk-check
 }
 
 # A fake notify-send. A call that succeeds records one argument per line. Each
@@ -56,7 +56,7 @@ calls=\$(wc -l <${(q)calls_log})
 [ "\${NOTIFY_RC:-0}" -eq 0 ] || exit "\$NOTIFY_RC"
 printf '%s\n' "\$@" >>${(q)notify_log}
 EOF
-  chmod +x -- $fakebin/notify-send
+  chmod -- +x $fakebin/notify-send
 }
 # Retries wait no time in tests.
 export CLAUDE_DATA_NOTIFY_INTERVAL=0
@@ -181,7 +181,7 @@ FAKE_RC=1 FAKE_ERR=$warning PATH=$nonotify $bindir/claude-data-disk-check-notify
 
 # The real check, below the service's 50 GB threshold, as a fake df reports it.
 cp -- $real_check $bindir/claude-data-disk-check
-chmod +x -- $bindir/claude-data-disk-check
+chmod -- +x $bindir/claude-data-disk-check
 home=$test_dir/home
 mkdir -p -- $home/.claude
 cat >$fakebin/df <<'EOF'
@@ -189,7 +189,7 @@ cat >$fakebin/df <<'EOF'
 printf '%s\n' 'Filesystem 1024-blocks Used Available Capacity Mounted on'
 printf '%s\n' 'fixture 100000000 99000000 1000000 99% /mnt/fixture'
 EOF
-chmod +x -- $fakebin/df
+chmod -- +x $fakebin/df
 HOME=$home run_notifier --min-free 50000000000
 (( code == 1 )) || fail "expected the real check to warn, got $code: $err"
 expect_notification 'Low disk space for Claude Code data' \
@@ -236,7 +236,7 @@ case "$*" in
   "--user show-environment") [ -z "${MANAGER_DOWN:-}" ] ;;
   "--user is-active --quiet graphical-session.target") [ -z "${NO_DESKTOP:-}" ] ;;
 esac' >$sysbin/systemctl
-chmod +x -- $sysbin/systemctl
+chmod -- +x $sysbin/systemctl
 start_script=$test_dir/start.sh
 PATH=$sysbin:$PATH XDG_RUNTIME_DIR= render_start linux >$start_script
 for unit in claude-data-disk-check.service claude-data-disk-check.timer; do
