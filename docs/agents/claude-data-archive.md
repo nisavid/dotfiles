@@ -392,13 +392,14 @@ Each run lists for the owner, by path, every file whose text showed a
 credential and every file whose text could not be extracted. They stay on disk
 until the owner decides. OCR misreads text even in sharp screenshots, dropping
 or inserting characters, and the scanners themselves pass some credentials
-that are read correctly: gitleaks skips some generic passwords, such as ones
-that contain a common word, and trufflehog has no rule for a generic password.
-In a test with sharp images of generic passwords, about one in ten was not
-flagged (between 1 in 40 and 1 in 5 per batch); the test did not separate OCR
-misreads from scanner misses, and both occurred. OCR reads provider tokens
-such as `ghp_…` worse. A credential shown in an image can therefore pass both
-scanners, and so can a generic password in plain text.
+that are read correctly: gitleaks skips generic passwords that contain no
+digit (it flagged none of 96 such test values, passphrases among them) and
+some that contain a common word, and trufflehog has no rule for a generic
+password. In a test with sharp images of generic passwords, about one in ten
+was not flagged (between 1 in 40 and 1 in 5 per batch); the test did not
+separate OCR misreads from scanner misses, and both occurred. OCR reads
+provider tokens such as `ghp_…` worse. A credential shown in an image can
+therefore pass both scanners, and so can a generic password in plain text.
 
 The search for base64 runs has limits of its own. Content inside a decoded run
 that `file` classes as neither an image, a PDF, nor text is read only for its
@@ -548,25 +549,25 @@ Each run covers the kinds the owner agreed to, with the age cutoff in force
   started because space is short could otherwise fill the home filesystem,
   and running sessions could then lose writes to their transcripts.)
 - Text recognition misreads text even in sharp screenshots, and the scanners
-  pass some credentials that are read correctly, such as some generic
-  passwords. In a test with sharp images of generic passwords, about one in
-  ten was not flagged (between 1 in 40 and 1 in 5 per batch), from the two
-  causes together, so a credential shown in an image, or a generic password in
-  plain text, can pass both scanners. The search for base64 runs has limits
-  too: content inside a run that is not an image, a PDF, or text is read only
-  for printable strings, generic credentials in UTF-16 text are not found, and
-  short runs, other escapes, other wrapping, a dump directly below another
-  base64 line, URL-safe base64, and other encodings are scanned only as
-  written, as [Images, PDFs, and other binary
+  pass some credentials that are read correctly, such as generic passwords
+  that contain no digit. In a test with sharp images of generic passwords,
+  about one in ten was not flagged (between 1 in 40 and 1 in 5 per batch),
+  from the two causes together, so a credential shown in an image, or a
+  generic password in plain text, can pass both scanners. The search for
+  base64 runs has limits too: content inside a run that is not an image, a
+  PDF, or text is read only for printable strings, generic credentials in
+  UTF-16 text are not found, and short runs, other escapes, other wrapping, a
+  dump directly below another base64 line, URL-safe base64, and other
+  encodings are scanned only as written, as [Images, PDFs, and other binary
   files](#images-pdfs-and-other-binary-files) lists. Do you accept those
   risks, or should each run also hold back, for you to look at, every image
   whose text contains a long random-looking string?
 - trufflehog's provider rules can match the random text of thinking
   signatures, and a match leaves the whole session out. With fabricated
-  transcripts holding 400 random signatures, that happened in 3 of 6 test runs
-  (real signatures were not tested), so a run may leave out many sessions that
-  used extended thinking and reclaim less space than expected; such sessions
-  appear in the run's list of flagged files. Do you accept that, or should the
-  procedure change before you approve it?
+  transcripts holding 400 random signatures, that happened in 5 of 19 test
+  runs (real signatures were not tested), so a run may leave out many sessions
+  that used extended thinking and reclaim less space than expected; such
+  sessions appear in the run's list of flagged files. Do you accept that, or
+  should the procedure change before you approve it?
 - Approve the paste cache's precondition: removal waits until a fabricated
   session shows that the transcript keeps the full text of a large paste.
