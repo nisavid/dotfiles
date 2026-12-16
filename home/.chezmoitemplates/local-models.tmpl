@@ -6,5 +6,5 @@
 */ -}}
 {{- $localInference := get . "localInference" -}}
 {{- if and $localInference (has .chezmoi.hostname $localInference.hosts) -}}
-When a task needs a local model on this host, use the go-to: {{ $localInference.goTo.runtime | title }} serving {{ $localInference.goTo.model }}. Read its record first, `docs/local-inference/README.md` in the `nisavid/dotfiles` repository (checked out at `~/.local/share/chezmoi`), which says how to start, call, and stop the server. Don't probe the host for a runtime: an installed runtime or a running service is not a route, and that includes the Ollama service.
+When a task needs a local model on this host, use the go-to: {{ $localInference.goTo.runtime | title }} serving {{ $localInference.goTo.model }}. Read its record first, `docs/local-inference/README.md` in the `nisavid/dotfiles` repository (checked out at `~/.local/share/chezmoi`), which says how to start, call, and stop the server. Don't probe the host for a runtime: an installed runtime or a running service is not a route unless it is the go-to named here{{ if ne $localInference.goTo.runtime "ollama" }}, and that includes the Ollama service{{ end }}.
 {{- end -}}

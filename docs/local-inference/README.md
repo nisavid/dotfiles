@@ -115,6 +115,10 @@ steps from (`export GUFO_MODELS_DIR=<that folder>`); each block below stops at
 once if it is unset. Gufo has no folder option: without the variable,
 `gufo model install` writes under your home folder.
 
+An agent that has not been given this folder asks Ivan for it. It doesn't pick
+or search for one, and it doesn't download the model. A server that is already
+running can be called without the folder.
+
 ### Root step
 
 If that folder's parent is root-owned, create the folder first:
@@ -127,6 +131,8 @@ sudo install -d -o "$USER" -g "$(id -gn)" -m 0755 "$GUFO_MODELS_DIR"
 ```
 
 ### Download and serve
+
+Download only when the folder has no model yet.
 
 Download the model with no Hugging Face token in reach: Gufo reads
 `$HF_HOME/token` and ignores `HF_TOKEN_PATH`, so point `HF_HOME` at an empty
@@ -190,9 +196,11 @@ and `"response_format": {"type": "json_schema", ...}` for structured answers.
 On listed hosts, the global agent rules
 ([`home/.chezmoitemplates/local-models.tmpl`](../../home/.chezmoitemplates/local-models.tmpl))
 also name the go-to and this record to Claude Code, Codex, the Antigravity
-command line, and Gemini CLI. They add no model entry. OpenCode gets no such
-rule, because this repository manages no rule file for it
-([#425](https://github.com/nisavid/dotfiles/issues/425)).
+command line, and Gemini CLI. They add no model entry. OpenCode, Cursor, and
+the other harnesses above get no such rule, because this repository manages no
+rule file for them
+([#425](https://github.com/nisavid/dotfiles/issues/425) tracks rules for more
+harnesses).
 
 Only the go-to is wired into harnesses. Radiance and HRX Loom are recorded
 but not wired: neither has a lasting install or serve command here, two 35B

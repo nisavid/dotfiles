@@ -318,7 +318,13 @@ if [[ ${GLOBAL_AGENTS_POLICY_PUBLIC_ONLY:-0} == 1 ]]; then
   chmod 644 "$render_antigravity_private_template"
   cp -p -- "$source_root/.chezmoiignore" "$render_fixture/.chezmoiignore"
   mkdir -m 700 "$render_fixture/.chezmoidata"
-  cp -p -- "$source_root/.chezmoidata/local-inference.toml" "$render_fixture/.chezmoidata/"
+  # The local-models rule renders only on a listed host. List this one, so CI
+  # renders and checks the section too.
+  test_host=$(chezmoi -S "$source_root" execute-template '{{ .chezmoi.hostname }}')
+  sed "s/^hosts = .*/hosts = [\"$test_host\"]/" \
+    "$source_root/.chezmoidata/local-inference.toml" > "$render_fixture/.chezmoidata/local-inference.toml"
+  grep -Fxq "hosts = [\"$test_host\"]" "$render_fixture/.chezmoidata/local-inference.toml" ||
+    fail "public fixture did not list the test host for local inference"
   sed 's/^publicFixture = false$/publicFixture = true/' \
     "$source_root/.chezmoidata/git-identity.toml" > "$render_fixture/.chezmoidata/git-identity.toml"
   grep -Fxq 'publicFixture = true' "$render_fixture/.chezmoidata/git-identity.toml" ||
@@ -1218,12 +1224,20 @@ while todo:
         continue
     seen.add(name)
     todo += names((templates / name).read_text(encoding="utf-8"))
+host_listed = subprocess.run(
+    ["chezmoi", "-S", render_root, "execute-template",
+     '{{ has .chezmoi.hostname .localInference.hosts }}'],
+    cwd=render_root, check=True, capture_output=True, text=True,
+).stdout.strip() == "true"
 for name in sorted(seen):
     text = subprocess.run(
         ["chezmoi", "-S", render_root, "execute-template", '{{ includeTemplate "%s" . | trim }}' % name],
         cwd=render_root, check=True, capture_output=True, text=True,
     ).stdout
     if not text.strip():
+        # Without the public fixture, an unlisted host has no go-to to name.
+        if name == "local-models.tmpl" and not host_listed:
+            continue
         sys.exit(f"global AGENTS policy: {name} renders empty")
     if combined.count(text) != 1:
         sys.exit(f"global AGENTS policy: Antigravity must carry the {name} partial exactly once")
