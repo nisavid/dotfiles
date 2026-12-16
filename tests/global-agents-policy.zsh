@@ -56,6 +56,7 @@ gemini_warning_script="$source_root/run_after_warn-gemini-cli-reads-agent-rules.
 policy_section_partials=(
   development-work.tmpl git-publication.tmpl writing.tmpl question-follow-through.tmpl
   checklists.tmpl delegation.tmpl tool-routing.tmpl captures-and-sites.tmpl general-policy.tmpl
+  local-models.tmpl
 )
 rendered=$(mktemp "${TMPDIR:-/tmp}/global-agents-policy.XXXXXX")
 antigravity_scratch=$(mktemp -d "${TMPDIR:-/tmp}/global-agents-antigravity.XXXXXX")
@@ -317,6 +318,7 @@ if [[ ${GLOBAL_AGENTS_POLICY_PUBLIC_ONLY:-0} == 1 ]]; then
   chmod 644 "$render_antigravity_private_template"
   cp -p -- "$source_root/.chezmoiignore" "$render_fixture/.chezmoiignore"
   mkdir -m 700 "$render_fixture/.chezmoidata"
+  cp -p -- "$source_root/.chezmoidata/local-inference.toml" "$render_fixture/.chezmoidata/"
   sed 's/^publicFixture = false$/publicFixture = true/' \
     "$source_root/.chezmoidata/git-identity.toml" > "$render_fixture/.chezmoidata/git-identity.toml"
   grep -Fxq 'publicFixture = true' "$render_fixture/.chezmoidata/git-identity.toml" ||
@@ -1282,6 +1284,9 @@ antigravity_foreign_crlf=${antigravity_foreign//$'\n'/$antigravity_crlf}
 antigravity_fixture="$antigravity_scratch/apply"
 mkdir -p "$antigravity_fixture/source/dot_gemini" "$antigravity_fixture/home/.gemini"
 cp -pR -- "$render_source_root/.chezmoitemplates" "$antigravity_fixture/source/"
+# The local-models rule reads the go-to from this data file.
+mkdir "$antigravity_fixture/source/.chezmoidata"
+cp -p -- "$render_source_root/.chezmoidata/local-inference.toml" "$antigravity_fixture/source/.chezmoidata/"
 cp -p -- "$antigravity_gemini_modifier" "$antigravity_fixture/source/dot_gemini/"
 touch "$antigravity_fixture/config.toml"
 antigravity_chezmoi=(env HOME="$antigravity_fixture/home" chezmoi --config "$antigravity_fixture/config.toml"

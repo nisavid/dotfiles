@@ -20,6 +20,10 @@ HOOK = ROOT / "home/run_after_update-opencode-local-inference.sh.tmpl"
 CODEX_PROFILE = ROOT / "home/dot_codex/private_local-inference.config.toml.tmpl"
 IGNORE = ROOT / "home/.chezmoiignore"
 CODEX_PROFILE_TARGET = ".codex/local-inference.config.toml"
+RULE_PARTIAL = "local-models.tmpl"
+CLAUDE_RULE = ROOT / "home/dot_claude/rules/local-models.md.tmpl"
+GEMINI_RULES = ROOT / "home/.chezmoitemplates/antigravity-gemini-md.tmpl"
+CODEX_AGENTS = ROOT / "home/dot_codex/private_AGENTS.md.tmpl"
 GUARD = ': "${GUFO_MODELS_DIR:?set GUFO_MODELS_DIR to a folder outside /home first}"'
 
 
@@ -119,6 +123,40 @@ class CodexProfileTests(unittest.TestCase):
             unlisted = render(IGNORE, Path(home), "test-host").splitlines()
         self.assertNotIn(CODEX_PROFILE_TARGET, listed)
         self.assertIn(CODEX_PROFILE_TARGET, unlisted)
+
+
+class GlobalRuleTests(unittest.TestCase):
+    def rule(self, template: Path, hostname: str) -> str:
+        with tempfile.TemporaryDirectory() as home:
+            return render(template, Path(home), hostname)
+
+    def test_listed_host_is_told_the_go_to_its_record_and_what_is_not_a_route(self) -> None:
+        local = local_inference()
+        rule = self.rule(CLAUDE_RULE, local["hosts"][0])
+        self.assertTrue(rule.startswith("# Local Models\n\n"))
+        for text in (local["goTo"]["runtime"].title(), local["goTo"]["model"],
+                     str(RECORD.relative_to(ROOT)), "nisavid/dotfiles", "Ollama"):
+            self.assertIn(text, rule)
+
+    def test_antigravity_and_gemini_cli_get_the_same_words_in_the_inlined_file(self) -> None:
+        host = local_inference()["hosts"][0]
+        body = self.rule(CLAUDE_RULE, host).removeprefix("# Local Models\n\n").strip()
+        self.assertIn(f"## Local Models\n\n{body}\n", self.rule(GEMINI_RULES, host))
+
+    def test_codex_includes_the_same_section(self) -> None:
+        # The whole Codex template needs the private envelopes, so compare the
+        # block that includes the rule with the one Antigravity renders.
+        block = re.compile(r'\{\{- with includeTemplate "' + re.escape(RULE_PARTIAL) + r'".*?\{\{- end \}\}', re.S)
+        codex = block.findall(CODEX_AGENTS.read_text())
+        self.assertEqual(len(codex), 1)
+        self.assertEqual(codex, block.findall(GEMINI_RULES.read_text()))
+
+    def test_unlisted_host_is_told_nothing(self) -> None:
+        self.assertEqual(self.rule(CLAUDE_RULE, "test-host"), "")
+        self.assertNotIn("Local Models", self.rule(GEMINI_RULES, "test-host"))
+
+    def test_record_says_ollama_is_not_a_route_for_agents(self) -> None:
+        self.assertIn("Ollama is not a route for agents", " ".join(RECORD.read_text().split()))
 
 
 class OpenCodeHookTests(unittest.TestCase):

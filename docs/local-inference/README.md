@@ -15,6 +15,13 @@ change that file and this record together.
 drafter, at `http://127.0.0.1:8646/v1`, model id `Qwen4-35B-A3B`, with a
 131,072-token context.**
 
+An agent that needs a local model uses the go-to. An installed runtime or a
+running service is not a route. In particular, Ollama is not a route for
+agents, although an Ollama service runs on the host; it stays in the backlog as
+one more runtime to compare
+([#685](https://github.com/nisavid/dotfiles/issues/685)). Ivan's global agent
+rules say the same to the harnesses that receive them.
+
 Why Gufo:
 
 - It passed every smoke check below. Radiance passed the scanner checks too;
@@ -51,7 +58,7 @@ comparisons disagree with each other and are not independent
 | **HRX Loom** | `hrx-loom` 0.3.0-1 (AUR) | `loom-fun/Qwen4-35B-A3B-UD-Q4_K_XL-loom` at `da364845` (same UD-Q4_K_XL shards, plus Unsloth MTP and `loom-fun` DFlash2 Q8_0) | Runs and is repeatable, but has **no constrained output**: not usable for the scanner. Not wired; its model files are not kept. |
 | **Radiance** | `radiance-inference` 2.9.0-1 (AUR) | `StillDeadcode/qwen4-35b-a3b-iq8r-rtn` at `7e3f4bfd`: `qwen4-35b-a3b-iq8r-df2.rad`, 8-bit with a merged DFlash2 drafter, 58.2 GB | **Passes** the scanner checks, as an alternative. The installed build carries `gfx1151` code objects (earlier builds were `gfx1201`-only). Slower than Gufo here, and safe for private text only at log level `info` or quieter. Not wired; its model files are not kept. |
 | **Lemonade** (our fork) | `lemonade-server` 11.9.0-1 | none | **Not yet.** Its llama.cpp backends are b9442, which predates Qwen4 support in llama.cpp ([PR 33626](https://github.com/ggml-org/llama.cpp/pull/33626), merged 2026-12-03, first in a release thousands of builds later). Not smoke-tested. Tracked in [#686](https://github.com/nisavid/dotfiles/issues/686). |
-| **Ollama** | `ollama`/`ollama-rocm` 0.40.21-1.1 (CachyOS) | Ollama's own `qwen4` library entry | **Not tested here.** 0.40.21 vendors llama.cpp b12973, which includes PR 33626, and its release notes announce Qwen4-35B-A3B. Not among #646's three runtimes; tracked in [#685](https://github.com/nisavid/dotfiles/issues/685). |
+| **Ollama** | `ollama`/`ollama-rocm` 0.40.21-1.1 (CachyOS) | Ollama's own `qwen4` library entry | **Not a route for agents; not tested here.** 0.40.21 vendors llama.cpp b12973, which includes PR 33626, and its release notes announce Qwen4-35B-A3B. Not among #646's three runtimes; to be compared under [#685](https://github.com/nisavid/dotfiles/issues/685). |
 
 HRX Loom's other Qwen4 packages were not tried: `loom-fun/Qwen-Qwen4-35B-A3B-loom`
 (Q4_K_M) is greedy-only by its own card, and the UD-Q6_K_XL package would not
@@ -179,6 +186,13 @@ and `"response_format": {"type": "json_schema", ...}` for structured answers.
 | Pi, Open WebUI | Nothing: their model settings are unmanaged host state. Add the go-to's URL by hand there if wanted. | — |
 | Gemini CLI, the Antigravity command line, Cursor | Nothing. This repository manages their rules or MCP servers but no model endpoint, and none is set up for a local model. | — |
 | Crush, Goose, Hermes, Continue, Zed | Nothing. [#644](https://github.com/nisavid/dotfiles/issues/644) found no provider setting for them on this host. | — |
+
+On listed hosts, the global agent rules
+([`home/.chezmoitemplates/local-models.tmpl`](../../home/.chezmoitemplates/local-models.tmpl))
+also name the go-to and this record to Claude Code, Codex, the Antigravity
+command line, and Gemini CLI. They add no model entry. OpenCode gets no such
+rule, because this repository manages no rule file for it
+([#425](https://github.com/nisavid/dotfiles/issues/425)).
 
 Only the go-to is wired into harnesses. Radiance and HRX Loom are recorded
 but not wired: neither has a lasting install or serve command here, two 35B
