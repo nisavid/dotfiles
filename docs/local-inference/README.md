@@ -164,7 +164,8 @@ curl -fsS --retry 30 --retry-connrefused --retry-delay 2 http://127.0.0.1:8646/r
 )
 ```
 
-Stop it when done:
+Stop it when done, and only if this task started it. A server you found
+running belongs to whoever started it; leave it running.
 
 ```sh
 systemctl --user stop local-inference-go-to
