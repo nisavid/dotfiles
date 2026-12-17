@@ -3,11 +3,13 @@
 # and keep test commands in the script rather than in the workflow. Also check
 # the script's shell syntax check, which checks each listed file on its own.
 #
-# Both CI definitions are pinned below, apart from comments and blank lines.
+# Both CI definitions are pinned. The Buildkite pin omits comments and blank lines.
 # YAML can spell a skip, a condition, a soft fail, a block step, a container
 # override or a different checkout many ways, so a pin is the one check that
-# sees them all. When a CI definition changes on purpose, update its pin here
-# and keep every invariant the pin's comment lists.
+# sees them all. Before updating a pin, review the change and preserve every
+# invariant listed in that pin's comments. The Buildkite pin (expected_pipeline)
+# and the Actions concurrency pin (expected_concurrency) are in this file.
+# The Actions workflow blob ID is in tests/helpers/check-required-ci-workflow.zsh.
 #
 # These checks catch accidental and "temporary" changes, not deliberate evasion
 # of the checks themselves, which review has to catch.
@@ -52,8 +54,8 @@ grep -Fqx -- '-B tests/plugin-sync/run.py' <<<"$discover_calls" ||
 workflow_groups=${(F)${(@)groups/#/          - }}
 pipeline_groups=$workflow_groups
 
-# The pins skip comment lines, but YAML also ends lines at CR, NEL, LS and PS,
-# so such a character could hide live content inside a comment. The Buildkite
+# The Buildkite pin and concurrency pin ignore comment lines. YAML also ends
+# lines at CR, NEL, LS and PS, so a comment could hide live content. The Buildkite
 # pipeline must be printable ASCII. The workflow may hold other UTF-8, such as
 # the job name's middle dot, but no control characters or line breaks other
 # than LF. Offending lines are printed with cat -v, so the bytes show.
@@ -68,273 +70,49 @@ hidden=$(LC_ALL=C grep -anE $'[\x01-\x09\x0b-\x1f\x7f]|\xc2\x85|\xe2\x80[\xa8\xa
 [[ -z $hidden ]] ||
   fail "${portability#$repo_root/} must not hold control characters or line breaks other than LF:"$'\n'"$hidden"
 
-# GitHub Actions pin. Invariants: each platform matrix lists every group with
-# no exclude, include or condition; the checkout is the pull request's own,
+# Pin workflow-level admission separately so a blob refresh cannot hide a
+# change to which events share the running and pending slots.
+expected_concurrency=$(cat <<'PIN'
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event_name }}-${{ github.ref }}-${{ (github.event_name == 'push' || (github.event.action == 'edited' && !github.event.changes.base)) && github.run_id || 'shared' }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+PIN
+)
+actual_concurrency=$(awk '
+  /^concurrency:$/ { block = 1 }
+  block && !/^concurrency:$/ && /^[^[:space:]]/ { exit }
+  block && NF && !/^[[:space:]]*#/ { print }
+' "$portability")
+[[ $actual_concurrency == "$expected_concurrency" ]] ||
+  fail 'the entry workflow differs from the expected_concurrency pin in tests/ci-test-group.zsh: preserve whole PR run replacement and isolate metadata edits and main pushes'
+
+# Portability invariants to preserve when refreshing the Actions workflow blob:
+# each matrix lists every group with no exclude, include or condition;
+# the checkout is the pull request's own,
 # tested in place; the Run test group step runs bash scripts/ci-test-group with
 # GROUP from matrix.group, under shell: bash with no BASH_ENV or defaults; no
 # step continues on error; each named platform aggregate needs only its own
 # matrix job, always runs, and fails unless that entire matrix succeeded.
-# The final gate requires both matrices and both named aggregates. An edit
+# The portability gate requires both matrices and both named aggregates. An edit
 # that leaves the base alone cannot evict a running or pending matrix.
-expected_workflow=$(cat <<'PIN'
-name: Platform portability
-on:
-  pull_request:
-    types: [opened, synchronize, reopened, edited]
-  push:
-    branches:
-      - main
-  workflow_dispatch:
-concurrency:
-  group: ${{ github.workflow }}-${{ github.event.action == 'edited' && !github.event.changes.base && github.run_id || github.ref }}
-  cancel-in-progress: true
-permissions:
-  contents: read
-env:
-  AGE_VERSION: "1.3.1"
-  CHEZMOI_VERSION: "2.71.0"
-jobs:
-  verify:
-    name: macos-15 · ${{ matrix.group }}
-    runs-on: macos-15
-    timeout-minutes: 45
-    strategy:
-      fail-fast: false
-      matrix:
-        group:
-@GROUPS@
-    steps:
-      - name: Check out source
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
-        with:
-          persist-credentials: false
-      - name: Select Python
-        uses: actions/setup-python@5fda3b95a4ea91299a34e894583c3862153e4b97
-        with:
-          python-version: "3.12"
-      - name: Install Python runtime dependencies
-        shell: bash
-        run: python3 -m pip install uv==0.11.32
-      - name: Install macOS dependencies
-        shell: bash
-        env:
-          HOMEBREW_NO_AUTO_UPDATE: "1"
-          HOMEBREW_NO_INSTALL_UPGRADE: "1"
-          HOMEBREW_NO_INSTALLED_DEPENDENTS_CHECK: "1"
-        run: |
-          set -euo pipefail
-          brew install bat flock jq ripgrep
-          case "$(uname -m)" in
-            arm64)
-              archive=chezmoi_${CHEZMOI_VERSION}_darwin_arm64.tar.gz
-              digest=8b03d7be6b5d500a503c712ae6da7dd6817b6c3328223b4ae8be7a8be5a2fa3a
-              age_archive=age-v${AGE_VERSION}-darwin-arm64.tar.gz
-              age_digest=01120ea2cbf0463d4c6bd767f99f3271bbed1cdc8a9aa718a76ba1fe4f01998b
-              ;;
-            x86_64)
-              archive=chezmoi_${CHEZMOI_VERSION}_darwin_amd64.tar.gz
-              digest=12b78b365528597ad701f5117fa71f6c42b5b1e65d8075e19c48472ad81faf30
-              age_archive=age-v${AGE_VERSION}-darwin-amd64.tar.gz
-              age_digest=2b233301ad21ab7b1eabd9ae1198a164005fa4928fcdd745d47c39f8593209d7
-              ;;
-            *)
-              printf 'unsupported macOS architecture: %s\n' "$(uname -m)" >&2
-              exit 1
-              ;;
-          esac
-          package="$RUNNER_TEMP/$archive"
-          curl --fail --location --silent --show-error \
-            --output "$package" \
-            "https://github.com/twpayne/chezmoi/releases/download/v${CHEZMOI_VERSION}/$archive"
-          printf '%s  %s\n' "$digest" "$package" | shasum -a 256 --check
-          mkdir -p "$RUNNER_TEMP/chezmoi-bin"
-          tar -xzf "$package" -C "$RUNNER_TEMP/chezmoi-bin" chezmoi
-          age_package="$RUNNER_TEMP/$age_archive"
-          curl --fail --location --silent --show-error \
-            --output "$age_package" \
-            "https://github.com/FiloSottile/age/releases/download/v${AGE_VERSION}/$age_archive"
-          printf '%s  %s\n' "$age_digest" "$age_package" | shasum -a 256 --check
-          {
-            printf 'AGE_TOOLING_ARCHIVE=%s\n' "$age_package"
-            printf 'AGE_TOOLING_ARCHIVE_SHA256=%s\n' "$age_digest"
-          } >>"$GITHUB_ENV"
-          tar -xzf "$age_package" -C "$RUNNER_TEMP"
-          install -m 0755 \
-            "$RUNNER_TEMP/age/age" \
-            "$RUNNER_TEMP/age/age-keygen" \
-            "$RUNNER_TEMP/age/age-inspect" \
-            "$RUNNER_TEMP/chezmoi-bin"
-          printf '%s\n' "$RUNNER_TEMP/chezmoi-bin" >>"$GITHUB_PATH"
-      - name: Verify chezmoi version
-        shell: bash
-        run: chezmoi --version | grep -Fq "chezmoi version v${CHEZMOI_VERSION},"
-      - name: Verify age parser version
-        shell: bash
-        run: |
-          set -euo pipefail
-          test "$(age --version)" = "v${AGE_VERSION}"
-          test "$(age-inspect --version)" = "v${AGE_VERSION}"
-      - name: Run test group
-        shell: bash
-        env:
-          AGE_TOOLING_DIRECTORY: ${{ runner.temp }}/chezmoi-bin
-          GROUP: ${{ matrix.group }}
-        run: bash scripts/ci-test-group "$GROUP"
-  verify-linux:
-    name: ubuntu-24.04 · ${{ matrix.group }}
-    runs-on: ubuntu-24.04
-    timeout-minutes: 45
-    strategy:
-      fail-fast: false
-      matrix:
-        group:
-@GROUPS@
-    steps:
-      - name: Check out source
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
-        with:
-          persist-credentials: false
-      - name: Select Python
-        uses: actions/setup-python@5fda3b95a4ea91299a34e894583c3862153e4b97
-        with:
-          python-version: "3.12"
-      - name: Install Linux dependencies
-        shell: bash
-        run: |
-          set -euo pipefail
-          sudo apt-get -qq update
-          sudo apt-get -qq install -y --no-install-recommends \
-            acl bat ca-certificates curl dbus-daemon dbus-tests gcc git jq libc6-dev \
-            libglib2.0-bin openssh-client procps psmisc python3 ripgrep systemd util-linux zsh
-          [[ -e /usr/local/bin/bat ]] || sudo ln -s /usr/bin/batcat /usr/local/bin/bat
-          rclone_version=1.75.2
-          rclone_archive=rclone-v${rclone_version}-linux-amd64.zip
-          rclone_package="$RUNNER_TEMP/$rclone_archive"
-          curl --fail --location --silent --show-error \
-            --output "$rclone_package" \
-            "https://downloads.rclone.org/v${rclone_version}/$rclone_archive"
-          printf '%s  %s\n' \
-            349ac8fba6ff65d6247043f1750cdcb518ec5d500ef91463a10d37c0ccdf3702 \
-            "$rclone_package" | sha256sum --check
-          python3 -m zipfile -e "$rclone_package" "$RUNNER_TEMP/rclone"
-          sudo install -m 0755 \
-            "$RUNNER_TEMP/rclone/rclone-v${rclone_version}-linux-amd64/rclone" /usr/bin/rclone
-          rclone_output=$(/usr/bin/rclone version)
-          test "${rclone_output%%$'\n'*}" = "rclone v1.75.2"
-          archive=chezmoi_${CHEZMOI_VERSION}_linux_amd64.tar.gz
-          package="$RUNNER_TEMP/$archive"
-          curl --fail --location --silent --show-error \
-            --output "$package" \
-            "https://github.com/twpayne/chezmoi/releases/download/v${CHEZMOI_VERSION}/$archive"
-          printf '%s  %s\n' \
-            6ea2040ecc0e82d3dac604289e100b0157afefcd94ebb818e5f6e31655156d34 \
-            "$package" | sha256sum --check
-          mkdir -p "$RUNNER_TEMP/chezmoi-bin"
-          tar -xzf "$package" -C "$RUNNER_TEMP/chezmoi-bin" chezmoi
-          age_archive=age-v${AGE_VERSION}-linux-amd64.tar.gz
-          age_digest=bdc69c09cbdd6cf8b1f333d372a1f58247b3a33146406333e30c0f26e8f51377
-          age_package="$RUNNER_TEMP/$age_archive"
-          curl --fail --location --silent --show-error \
-            --output "$age_package" \
-            "https://github.com/FiloSottile/age/releases/download/v${AGE_VERSION}/$age_archive"
-          printf '%s  %s\n' \
-            "$age_digest" \
-            "$age_package" | sha256sum --check
-          {
-            printf 'AGE_TOOLING_ARCHIVE=%s\n' "$age_package"
-            printf 'AGE_TOOLING_ARCHIVE_SHA256=%s\n' "$age_digest"
-          } >>"$GITHUB_ENV"
-          tar -xzf "$age_package" -C "$RUNNER_TEMP"
-          install -m 0755 \
-            "$RUNNER_TEMP/age/age" \
-            "$RUNNER_TEMP/age/age-keygen" \
-            "$RUNNER_TEMP/age/age-inspect" \
-            "$RUNNER_TEMP/chezmoi-bin"
-          printf '%s\n' "$RUNNER_TEMP/chezmoi-bin" >>"$GITHUB_PATH"
-          uv_archive=uv-x86_64-unknown-linux-gnu.tar.gz
-          uv_package="$RUNNER_TEMP/$uv_archive"
-          curl --fail --location --silent --show-error \
-            --output "$uv_package" \
-            "https://github.com/astral-sh/uv/releases/download/0.11.32/$uv_archive"
-          printf '%s  %s\n' \
-            aab924fd522efd06f1c5f3b93a243864fc453132c94b2dc49f1371b528a4b967 \
-            "$uv_package" | sha256sum --check
-          tar -xzf "$uv_package" -C "$RUNNER_TEMP"
-          install -m 0755 \
-            "$RUNNER_TEMP/uv-x86_64-unknown-linux-gnu/uv" \
-            "$RUNNER_TEMP/uv-x86_64-unknown-linux-gnu/uvx" \
-            "$RUNNER_TEMP/chezmoi-bin"
-      - name: Verify chezmoi version
-        shell: bash
-        run: chezmoi --version | grep -Fq "chezmoi version v${CHEZMOI_VERSION},"
-      - name: Verify age parser version
-        shell: bash
-        run: |
-          set -euo pipefail
-          test "$(age --version)" = "v${AGE_VERSION}"
-          test "$(age-inspect --version)" = "v${AGE_VERSION}"
-      - name: Verify uv version
-        shell: bash
-        run: uv --version | grep -Eq '^uv 0\.11\.32( |$)'
-      - name: Run test group
-        shell: bash
-        env:
-          AGE_TOOLING_DIRECTORY: ${{ runner.temp }}/chezmoi-bin
-          GROUP: ${{ matrix.group }}
-        run: bash scripts/ci-test-group "$GROUP"
-  linux-aggregate:
-    name: linux portability
-    if: always()
-    needs:
-      - verify-linux
-    runs-on: ubuntu-24.04
-    timeout-minutes: 5
-    steps:
-      - name: Require every Linux group
-        env:
-          VERIFY_RESULT: ${{ needs.verify-linux.result }}
-        run: test "$VERIFY_RESULT" = success
-  aggregate:
-    name: platform portability
-    if: always()
-    needs:
-      - verify
-    runs-on: ubuntu-24.04
-    timeout-minutes: 5
-    steps:
-      - name: Require every group
-        env:
-          VERIFY_RESULT: ${{ needs.verify.result }}
-        run: test "$VERIFY_RESULT" = success
-  required:
-    name: Platform portability gate
-    needs: [verify, verify-linux, aggregate, linux-aggregate]
-    if: ${{ always() }}
-    runs-on: ubuntu-latest
-    timeout-minutes: 1
-    permissions: {}
-    steps:
-      - name: Check required job results
-        if: ${{ always() }}
-        shell: sh
-        working-directory: .
-        env:
-          NEEDS_RESULTS: ${{ join(needs.*.result, ',') }}
-        run: |
-          printf 'Needed job results: %s\n' "$NEEDS_RESULTS"
-          remaining=$NEEDS_RESULTS
-          while :; do
-            case "$remaining" in
-              success) exit 0 ;;
-              success,*) remaining=${remaining#*,} ;;
-              *) exit 1 ;;
-            esac
-          done
-PIN
-)
-require_pin "$portability" 'the GitHub Actions pin' "${expected_workflow//@GROUPS@/$workflow_groups}"
-# Branch protection matches the check by job name, so no job in another
-# workflow may carry it.
+zsh -f "$repo_root/tests/helpers/check-required-ci-workflow.zsh" "$portability"
+# Compare each pinned matrix with the groups the runner actually provides.
+for matrix_job in verify verify-linux; do
+  matrix_groups=$(awk -v job="  $matrix_job:" '
+    /^  [[:alnum:]_-]+:$/ { in_job = ($0 == job) }
+    in_job && /^        group:$/ { groups = 1; next }
+    groups && /^          - / { print; next }
+    groups { exit }
+  ' "$portability")
+  [[ $matrix_groups == "$workflow_groups" ]] ||
+    fail "$matrix_job must run every group from scripts/ci-test-group --list"
+done
+# Branch protection matches checks by name. Each aggregate name must belong
+# to exactly one job in this workflow and to no job in any other workflow.
+for aggregate_name in 'platform portability' 'linux portability'; do
+  (( $(grep -cF -- "$aggregate_name" "$portability") == 1 )) ||
+    fail "the entry workflow must use '$aggregate_name' exactly once"
+done
 workflows=("$repo_root"/.github/workflows/*.(yml|yaml)(N))
 others=(${workflows:#$portability})
 if (( ${#others} )); then

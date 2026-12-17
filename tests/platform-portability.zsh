@@ -47,8 +47,10 @@ workflow_block() {
 
 # Print one step's `run: |` script with its YAML indentation removed.
 workflow_step_run() {
-  awk -v step="- name: $2" '
+  awk -v step="- name: $2" -v job="${3:-}" '
     function indent(s) { match(s, /^ */); return RLENGTH }
+    job && /^  [[:alnum:]_-]+:$/ { in_job = ($0 == "  " job ":") }
+    job && !in_job { next }
     !in_step && substr($0, indent($0) + 1) == step {
       in_step = 1; step_indent = indent($0); next
     }
@@ -62,39 +64,51 @@ workflow_step_run() {
   ' "$1"
 }
 
-# Pin the complete workflow so an untested Actions setting cannot skip or soften
-# a required check. Review the workflow diff before updating its Git blob ID.
-cocogitto=$repo_root/.github/workflows/cocogitto.yml
-[[ -f $cocogitto && ! -L $cocogitto ]] || fail 'cocogitto.yml must be a regular file'
-cog_blob=$(git -C "$repo_root" hash-object --no-filters -- "$cocogitto")
-[[ $cog_blob == c518b94c33df20b970048f7c3f7d888f113d0726 ]] ||
-  fail "cocogitto.yml differs from its reviewed workflow (got $cog_blob)"
+zsh -f "$repo_root/tests/helpers/check-required-ci-workflow.zsh" "$workflow"
 
-# Branch protection matches a required check by name, so each gate name
-# belongs to one job, and no other workflow uses it.
-for gate_workflow gate_name in cocogitto 'Conventional commits gate' platform-portability 'Platform portability gate'; do
-  gate_file=$repo_root/.github/workflows/$gate_workflow.yml
-  (( $(grep -cFx -- "    name: $gate_name" "$gate_file" || true) == 1 )) ||
-    fail "$gate_workflow must name exactly one job '$gate_name'"
-  others=("$repo_root"/.github/workflows/*.(yml|yaml)(N))
-  others=(${others:#$gate_file})
-  if (( ${#others} )) && grep -Fn -- "$gate_name" "${others[@]}" /dev/null; then
-    fail "only $gate_workflow.yml may use the check name '$gate_name'"
+# Dispatch skips both checkout and Cocogitto. Its no-op needs a truthful check name.
+manual_commit_name="\${{ github.event_name == 'workflow_dispatch' && 'Conventional commit check omitted' || 'check conventional commit compliance' }}"
+grep -Fxq -- "    name: $manual_commit_name" "$workflow" ||
+  fail 'manual dispatch must identify the omitted commit check'
+
+# Branch protection matches the two required checks by job name. Those names
+# belong to the entry workflow alone. The conventional gate has a separate
+# display name on a portability-only dispatch.
+other_workflows=("$repo_root"/.github/workflows/*.(yml|yaml)(N))
+other_workflows=(${other_workflows:#$workflow})
+for gate_name in 'Conventional commits gate' 'Platform portability gate' 'All gates'; do
+  display_name=$gate_name
+  if [[ $gate_name == 'Conventional commits gate' ]]; then
+    display_name="\${{ github.event_name == 'workflow_dispatch' && 'Portability-only dispatch' || 'Conventional commits gate' }}"
+  fi
+  (( $(grep -cFx -- "    name: $display_name" "$workflow" || true) == 1 )) ||
+    fail "the entry workflow must name one '$gate_name' job"
+done
+# Reserve each branch-required name even when a second job quotes it or
+# embeds it in a display-name expression.
+for gate_name in 'Conventional commits gate' 'Platform portability gate'; do
+  (( $(grep -cF -- "$gate_name" "$workflow") == 1 )) ||
+    fail "the entry workflow must use '$gate_name' exactly once"
+  if grep -Fn -- "$gate_name" "${other_workflows[@]}" /dev/null; then
+    fail "only the entry workflow may use the check name '$gate_name'"
   fi
 done
+if grep -En '^[[:space:]]+gate-passed:' "${other_workflows[@]}" /dev/null; then
+  fail 'only the entry workflow may post the gate-passed comment'
+fi
 
 # Exercise each gate's shell step with the dependency results Actions supplies.
-for gate_workflow in cocogitto platform-portability; do
-  gate_command=$(workflow_step_run "$repo_root/.github/workflows/$gate_workflow.yml" 'Check required job results')
-  [[ -n $gate_command ]] || fail "$gate_workflow has no gate step"
+for gate_job in conventional-commits portability required; do
+  gate_command=$(workflow_step_run "$workflow" 'Check required job results' "$gate_job")
+  [[ -n $gate_command ]] || fail "$gate_job has no gate step"
   for results in success success,success; do
     NEEDS_RESULTS=$results sh -e -c "$gate_command" >/dev/null ||
-      fail "$gate_workflow rejects successful dependencies"
+      fail "$gate_job rejects successful dependencies"
   done
   for result in failure cancelled skipped ''; do
     for results in "$result" "success,$result" "$result,success"; do
       if NEEDS_RESULTS=$results sh -e -c "$gate_command" >/dev/null; then
-        fail "$gate_workflow accepts dependency results '$results'"
+        fail "$gate_job accepts dependency results '$results'"
       fi
     done
   done
