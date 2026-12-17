@@ -196,7 +196,9 @@ and `llamacpp:tokens_predicted_total` did not move for over an hour.
 flag for it), and have the client stream so that it sees tokens arrive. It is a
 wedge when `llamacpp:requests_processing` is 1 or more in two readings five
 minutes apart and `llamacpp:tokens_predicted_total`, which counts generated
-tokens, is unchanged between them. Reading a prompt does not move
+tokens, is unchanged between them. The counter rises while a reply streams
+(checked on 2026-12-17), so if any client still sees streamed output, it is
+not a wedge: do not restart. Reading a prompt does not move
 `llamacpp:tokens_predicted_total`, but a 30,425-token prompt was answered in
 16.5 s at this context, so five minutes is far longer than a healthy pause.
 
