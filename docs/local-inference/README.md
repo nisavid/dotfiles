@@ -182,6 +182,35 @@ only metadata: path, status, token counts, and timings.
 Thinking is on by default. Send `"reasoning_effort": "none"` to turn it off,
 and `"response_format": {"type": "json_schema", ...}` for structured answers.
 
+### If a request wedges
+
+A request can stop making progress while the server still looks healthy:
+`/ready` answers, there is no device loss, and the GPU sits at full load. This
+is a known issue and has happened more than once. In one case a 42,879-token
+request, well inside the context, stalled:
+`llamacpp:requests_processing` stayed at 1, `llamacpp:requests_deferred` at 2,
+and `llamacpp:tokens_predicted_total` did not move for over an hour.
+
+`/ready` cannot tell a wedge from work, so while a long request runs, read
+`http://127.0.0.1:8646/metrics` (on by default; the serve command above sets no
+flag for it), and have the client stream so that it sees tokens arrive. It is a
+wedge when `llamacpp:requests_processing` is 1 or more in two readings five
+minutes apart and `llamacpp:tokens_predicted_total`, which counts generated
+tokens, is unchanged between them. Reading a prompt does not move
+`llamacpp:tokens_predicted_total`, but a 30,425-token prompt was answered in
+16.5 s at this context, so five minutes is far longer than a healthy pause.
+
+A wedged server serves no one, so a task may restart it even when it did not
+start it. That is the exception to the stop rule above, and a restart does not
+change who owns the server: if this task did not start the original, the
+restarted one stays up when the task is done. Before touching it, confirm the
+wedge from `/metrics`, that the server on that port is the
+`local-inference-go-to` unit (if not, do not kill it), and that
+`GUFO_MODELS_DIR` is set; if it is not, report the wedge to Ivan and do not
+search for the folder. Then stop the unit, check with `amd-smi process` that
+the GPU memory is free, and run the serve block above again. Requests in flight
+or queued are lost. Afterwards tell whoever started the server, if known.
+
 ## Harnesses
 
 | Harness | What it gets | Where |
