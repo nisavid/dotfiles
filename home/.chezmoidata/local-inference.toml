@@ -4,7 +4,9 @@
 #
 # Managed harness entries read goTo: Codex gets an opt-in profile file that
 # carries its own provider, OpenCode a provider and a model. Hosts not listed
-# in hosts get neither. Nothing here starts the server; the record says how.
+# in hosts get neither. The global agent rule that names the go-to
+# (home/.chezmoitemplates/local-models.tmpl) reads it too, on the same hosts.
+# Nothing here starts the server; the record says how.
 [localInference]
 reviewed = "2026-12-13"
 hosts = ["hatchery"]

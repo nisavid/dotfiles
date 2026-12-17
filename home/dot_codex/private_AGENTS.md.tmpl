@@ -47,6 +47,12 @@ In Plan mode, use `request_user_input` instead. A subagent or a headless run (`c
 ## Tool Routing
 
 {{ includeTemplate "tool-routing.tmpl" . | trim }}
+{{- with includeTemplate "local-models.tmpl" . | trim }}
+
+## Local Models
+
+{{ . }}
+{{- end }}
 
 ## Captures And Sites
 
