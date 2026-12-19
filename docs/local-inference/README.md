@@ -208,10 +208,12 @@ change who owns the server: if this task did not start the original, the
 restarted one stays up when the task is done. Before touching it, confirm the
 wedge from `/metrics`, that the server on that port is the
 `local-inference-go-to` unit (if not, do not kill it), and that
-`GUFO_MODELS_DIR` is set; if it is not, report the wedge to Ivan and do not
-search for the folder. Then stop the unit, check with `amd-smi process` that
-the GPU memory is free, and run the serve block above again. Requests in flight
-or queued are lost. Afterwards tell whoever started the server, if known.
+`GUFO_MODELS_DIR` is set to the folder the running server loaded its model
+from; if it is unset, names another folder, or you cannot tell, report the
+wedge to Ivan and do not search for the folder. Then stop the unit, check with
+`amd-smi process` that the GPU memory is free, and run the serve block above
+again. Requests in flight or queued are lost. Afterwards tell whoever started
+the server, if known.
 
 ## Harnesses
 
