@@ -97,6 +97,7 @@ class CodexProfileTests(unittest.TestCase):
             profile = tomllib.loads(render(CODEX_PROFILE, Path(home), local["hosts"][0]))
         self.assertEqual(profile["model"], go_to["modelId"])
         self.assertEqual(profile["model_provider"], go_to["providerId"])
+        self.assertEqual(profile["features"], {"unbounded_connection_retries": False})
         self.assertEqual(profile["model_context_window"], go_to["contextTokens"])
         self.assertLess(profile["model_auto_compact_token_limit"] + go_to["outputTokens"],
                         go_to["contextTokens"])

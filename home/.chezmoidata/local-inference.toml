@@ -7,8 +7,8 @@
 # in hosts get neither. The global agent rule that names the go-to
 # (home/.chezmoitemplates/local-models.tmpl) reads it too, on the same hosts.
 # The entries point at the maintainer's stock server. An agent asks the Local
-# Inference stack for a turn before it calls that server, and never starts,
-# stops, or restarts it.
+# Inference stack for a turn on that server before it calls it, and never
+# starts, stops, or restarts it.
 [localInference]
 reviewed = "2026-12-24"
 hosts = ["hatchery"]
