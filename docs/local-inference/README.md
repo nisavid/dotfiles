@@ -18,10 +18,10 @@ on one.
 The choice rests on a retired setup, in which a task started its own server:
 Gufo 0.42.0, the Unsloth UD-Q4_K_XL weights with their DFlash2 drafter, at
 `http://127.0.0.1:8646/v1`, model id `Qwen4-35B-A3B`, with a 131,072-token
-context. The Gufo results in this record come from that version and those weights, at
-the context each one states; none was taken on the maintainer's servers, which
-are set up differently. Their context, session count, and drafting mode are not
-recorded here yet.
+context. The Gufo results in this record come from that version and those
+weights, at the context each one states; none was taken on the maintainer's
+servers, which are set up differently. Their context, session count, and
+drafting mode are not recorded here yet.
 
 An agent that needs a local model uses the go-to. Any other installed runtime
 or running service is not a route. In particular, Ollama is not a route for
