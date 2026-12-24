@@ -948,6 +948,26 @@ class TestGeminiMdMigration(unittest.TestCase):
                 f"foo\r\n{self.C7}\r\nUse ctx7\r\n{self.C7}",
                 "foo\r\n",
             ),
+            "stray_dotfiles_begin_before_fenced_end_then_real_managed": (
+                f"{self.BEGIN}\nNOTE\n```md\n{self.END}\n```\n{managed}after\n",
+                f"{self.BEGIN}\nNOTE\n```md\n{self.END}\n```\nafter\n",
+            ),
+            "stray_dotfiles_begin_before_fenced_end_then_real_c7": (
+                f"{self.BEGIN}\nNOTE\n```md\n{self.END}\n```\n{c7}after\n",
+                f"{self.BEGIN}\nNOTE\n```md\n{self.END}\n```\nafter\n",
+            ),
+            "real_managed_with_fenced_begin_stripped": (
+                f"{self.BEGIN}\n```md\n{self.BEGIN}\n```\nretired\n{self.END}\nafter\n",
+                "after\n",
+            ),
+            "real_managed_with_fenced_end_stripped": (
+                f"{self.BEGIN}\n```md\n{self.END}\n```\nretired\n{self.END}\nafter\n",
+                "after\n",
+            ),
+            "real_managed_with_unfenced_c7_marker_stripped": (
+                f"{self.BEGIN}\n{self.C7}\nretired\n{self.END}\nafter\n",
+                "after\n",
+            ),
         }
         for name, (src, expected) in cases.items():
             with self.subTest(case=name):
