@@ -777,52 +777,36 @@ class TestPrivacyAndCanaryIsolation(unittest.TestCase):
 
     def test_repo_agents_md_and_encryption_doc_inventory_are_hygienic(self) -> None:
         repo_agents = REPO_AGENTS_MD.read_text(encoding="utf-8")
+        repo_agents_lower = repo_agents.lower()
         self.assertNotRegex(repo_agents, r"/(?:Users|home)/[A-Za-z0-9._-]+/")
         self.assertNotRegex(repo_agents, r"[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}")
         for forbidden_identity in (
-            "Ivan D Vasin",
+            "ivan d vasin",
             "`ivan/`",
             "`nisavid/`",
             "branch prefix",
             "prefix branches",
-            "GitHub account",
+            "github account",
             "checkpointing-and-publishing-git-work",
         ):
-            self.assertNotIn(forbidden_identity, repo_agents, f"repo AGENTS.md leaked {forbidden_identity!r}")
+            self.assertNotIn(forbidden_identity, repo_agents_lower, f"repo AGENTS.md leaked {forbidden_identity!r}")
         self.assertIn("## Cross-Harness Work", repo_agents)
         self.assertIn("## Mislabeled Versions", repo_agents)
 
         enc_doc = ENCRYPTION_DOC.read_text(encoding="utf-8")
         self.assertNotIn("run_after_warn-gemini-cli-reads-agent-rules.sh", enc_doc)
         self.assertNotIn("home/dot_gemini/config/private_AGENTS.md.tmpl", enc_doc)
-        per_envelope_targets = {
-            ".private-artifact-store.md.age": (
-                "~/.claude/rules/artifact-store.md",
-                "~/.gemini/config/rules/artifact-store.md",
-                "~/.copilot/instructions/artifact-store.instructions.md",
-                "~/.codex/AGENTS.md",
-                "~/.pi/agent/AGENTS.md",
-                "~/.config/opencode/AGENTS.md",
-            ),
-            ".private-cold-archive.md.age": (
-                "~/.claude/rules/cold-archive.md",
-                "~/.gemini/config/rules/cold-archive.md",
-                "~/.copilot/instructions/cold-archive.instructions.md",
-                "~/.codex/AGENTS.md",
-                "~/.pi/agent/AGENTS.md",
-                "~/.config/opencode/AGENTS.md",
-            ),
-            ".private-git-identities.toml.age": (
-                "~/.claude/rules/git-identity-defaults.md",
-                "~/.gemini/config/rules/git-identity-defaults.md",
-                "~/.copilot/instructions/git-identity-defaults.instructions.md",
-                "~/.codex/AGENTS.md",
-                "~/.pi/agent/AGENTS.md",
-                "~/.config/opencode/AGENTS.md",
-            ),
+        envelope_slugs = {
+            ".private-artifact-store.md.age": "artifact-store",
+            ".private-cold-archive.md.age": "cold-archive",
+            ".private-git-identities.toml.age": "git-identity-defaults",
         }
         bullet_lines = [line for line in enc_doc.splitlines() if line.startswith("- `home/")]
-        for env_name, targets in per_envelope_targets.items():
+        for env_name, slug in envelope_slugs.items():
+            targets = [
+                f"~/{dst_dir}/{slug}{suffix}"
+                for _, dst_dir, suffix in MODULAR_HARNESSES.values()
+            ] + [f"~/{dst_rel}" for _, dst_rel in FLAT_HARNESSES.values()]
             matching = [line for line in bullet_lines if f"`home/{env_name}`" in line]
             self.assertEqual(len(matching), 1, f"expected one bullet line for {env_name}")
             for target_ref in targets:
@@ -927,6 +911,42 @@ class TestGeminiMdMigration(unittest.TestCase):
             "stray_marker_before_real_block_preserved": (
                 stray_before_real,
                 f"{self.C7}\nIMPORTANT USER NOTE\n",
+            ),
+            "fenced_dotfiles_managed_block_preserved": (
+                f"# Notes\n```md\n{managed}```\n",
+                f"# Notes\n```md\n{managed}```\n",
+            ),
+            "stray_dotfiles_begin_before_real_managed": (
+                f"{self.BEGIN}\nUSER NOTE\n{managed}after\n",
+                f"{self.BEGIN}\nUSER NOTE\nafter\n",
+            ),
+            "stray_c7_before_fenced_marker_then_real": (
+                f"{self.C7}\nNOTE\n```md\n{self.C7}\nexample\n```\n{c7}after\n",
+                f"{self.C7}\nNOTE\n```md\n{self.C7}\nexample\n```\nafter\n",
+            ),
+            "real_c7_with_fenced_marker_inside": (
+                f"{self.C7}\nUse ctx7\n```md\n{self.C7}\n```\n{self.C7}\nafter\n",
+                "after\n",
+            ),
+            "inline_triple_backtick_before_real_c7": (
+                f"```foo``` is inline code\n\n{c7}",
+                "```foo``` is inline code\n\n",
+            ),
+            "backtick_in_info_string_before_real_c7": (
+                f"```foo`bar\nnot a fence\n\n{c7}",
+                "```foo`bar\nnot a fence\n\n",
+            ),
+            "tilde_info_string_fence_preserved": (
+                f"~~~text~more\n{c7}~~~\n{c7}",
+                f"~~~text~more\n{c7}~~~\n",
+            ),
+            "eof_c7_no_trailing_nl_preserves_lf": (
+                f"foo\n{self.C7}\nUse ctx7\n{self.C7}",
+                "foo\n",
+            ),
+            "eof_c7_no_trailing_nl_preserves_crlf": (
+                f"foo\r\n{self.C7}\r\nUse ctx7\r\n{self.C7}",
+                "foo\r\n",
             ),
         }
         for name, (src, expected) in cases.items():
