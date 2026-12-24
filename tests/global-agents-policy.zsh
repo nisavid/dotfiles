@@ -605,8 +605,8 @@ preflight_required=(
   'When you cannot ask, make no ungoverned convention-dependent write (creating tickets; defining labels, milestones, issue types, or projects; setting or changing labels, assignees, or state; closing; linking parent and sub-issues); make the governed ones (create the ticket unlabeled when only labels are ungoverned) and hand back each would-be ticket as a draft (title, body, proposed labels, and the missing policy) and each ungoverned label, assignee, state, or relation as a proposal.'
   'A subagent hands back to its coordinator, which reruns the lookup; the coordinator is not a policy source.'
   'Whenever the ticket'\''s repo lacks tracker instructions, name the missing setup.'
-  'For a repo Ivan owns and tracks work in (not a fork whose issues live upstream), if you can ask him, first do whatever does not wait on step 5, then run the `setup-matt-pocock-skills` skill yourself in that repo, but put everything it would have him choose or confirm on one card, and have it change nothing until he answers; if your harness lacks or blocks that skill, ask him only to run it there.'
-  'A subagent, or a run that cannot ask, names the missing setup in its handback instead.'
+  'For a repo Ivan owns and tracks work in (not a fork whose issues live upstream), if your task needs a write that waits on step 5 and you can ask him, first do whatever does not wait on step 5, then run the `setup-matt-pocock-skills` skill yourself in that repo, but put everything it would have him choose or confirm on one card, and have it change nothing until he answers; if your harness lacks or blocks that skill, ask him only to run it there.'
+  'A subagent, a run that cannot ask, or a task that needs no such write names the missing setup in its handback instead.'
   'For any other repo, never run the skill: name in the handback the missing policy and where that project would keep it (`CONTRIBUTING.md` or equivalent).'
 )
 
