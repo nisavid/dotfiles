@@ -83,7 +83,8 @@ class DataAndRecordTests(unittest.TestCase):
                      "If a request produces no new tokens for five minutes, stop sending",
                      "has not been shown for the maintainer's servers",
                      "Don't probe the host for a runtime or a server's address",
-                     "A restart ends any request then running"):
+                     "A restart ends any request then running",
+                     "Do not leave OpenCode unattended on this entry"):
             self.assertIn(text, record)
         for command in ("gufo serve", "gufo model install", "systemd-run", "systemctl"):
             self.assertNotIn(command, record)

@@ -8,7 +8,8 @@
 # apply, so edit the data file, not the live entry. The endpoint takes no key.
 # Before an agent uses it, it asks the Local Inference stack for a turn on this
 # server, and it never starts, stops, or restarts it. OpenCode resends a failed
-# request by itself.
+# request by itself, so it is not left unattended on this entry
+# (docs/local-inference/README.md).
 set -euo pipefail
 
 config={{ joinPath .chezmoi.homeDir ".config/opencode/opencode.json" | quote }}

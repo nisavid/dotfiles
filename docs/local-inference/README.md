@@ -140,6 +140,11 @@ again, at most three starts in two hours, counting starts by hand. A restart
 ends any request then running. Treat such a request as having no result, and
 tell the Local Inference stack before you send another.
 
+OpenCode resends a failed request by itself, up to ten times. When you use it
+on this entry, watch the run: if a request fails or the server restarts, stop
+OpenCode at once and tell the Local Inference stack. Do not leave OpenCode
+unattended on this entry.
+
 The no-prompt-logging result under [Smoke checks](#smoke-checks) was measured
 on the retired setup and has not been shown for the maintainer's servers. Ask
 the Local Inference stack before you send private text.
@@ -157,7 +162,7 @@ Send `"response_format": {"type": "json_schema", ...}` for structured answers.
 | Harness | What it gets | Where |
 | --- | --- | --- |
 | Codex | Ask for a turn on the stock server first. An opt-in profile, `codex --profile local-inference`, which Codex reads from `~/.codex/local-inference.config.toml`: since 0.134.0, `--profile <name>` reads `<name>.config.toml`, not `[profiles.<name>]` in `config.toml` ([Codex docs](https://developers.openai.com/codex/config-advanced#profiles)), and 0.177.3 refuses `--profile local-inference` while `config.toml` holds `[profiles.local-inference]`. It has its own provider, a 400,000-token window, a compaction limit that leaves room for one full reply, a ten-minute stream timeout, and no automatic retries. Codex has no built-in entry for this model id and caps its window at 272,000 tokens whatever the profile says, so it compacts at 244,800. `config.toml` and the default provider are untouched. | [`home/dot_codex/private_local-inference.config.toml.tmpl`](../../home/dot_codex/private_local-inference.config.toml.tmpl) |
-| OpenCode | Ask for a turn on the stock server first. Provider `local-inference` with model `qwen4-35b-a3b`: pick `local-inference/qwen4-35b-a3b`. It waits ten minutes for a reply to begin. It resends a failed request by itself, up to ten times, and nothing here turns that off. The default model is unchanged. Not tested against the maintainer's server. | [`home/run_after_update-opencode-local-inference.sh.tmpl`](../../home/run_after_update-opencode-local-inference.sh.tmpl) |
+| OpenCode | Ask for a turn on the stock server first. Provider `local-inference` with model `qwen4-35b-a3b`: pick `local-inference/qwen4-35b-a3b`. It waits ten minutes for a reply to begin. It resends a failed request by itself and nothing here turns that off, so watch the run and never leave it unattended ([Using the go-to](#using-the-go-to)). The default model is unchanged. Not tested against the maintainer's server. | [`home/run_after_update-opencode-local-inference.sh.tmpl`](../../home/run_after_update-opencode-local-inference.sh.tmpl) |
 | Claude Code | Nothing. Its only switch is `ANTHROPIC_BASE_URL`, which moves every session; Gufo serves the Messages API, so a one-off `ANTHROPIC_BASE_URL=<the server's address, without /v1> claude` is possible but untested. | — |
 | shell_gpt | Nothing. It has one endpoint; override it per run with `OPENAI_BASE_URL` and `DEFAULT_MODEL`. | — |
 | Pi, Open WebUI | Nothing: their model settings are unmanaged host state. | — |
