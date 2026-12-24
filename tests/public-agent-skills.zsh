@@ -168,10 +168,8 @@ test_codex_and_retired_skill_guards() {
       "chezmoiremove must prune retired shared skill $retired"
     assert_contains "$repo_dir/home/.chezmoiremove" ".claude/skills/$retired" \
       "chezmoiremove must prune retired Claude skill $retired"
-    if [[ "$retired" != reviewing-others-prs ]]; then
-      [[ ! -e "$repo_dir/home/dot_claude/skills/symlink_$retired" ]] ||
-        fail "retired Claude skill symlink source still exists: $retired"
-    fi
+    [[ ! -e "$repo_dir/home/dot_claude/skills/symlink_$retired" ]] ||
+      fail "retired Claude skill symlink source still exists: $retired"
   done
 
   python3 "$repo_dir/tests/test_modify_hooks.py"
