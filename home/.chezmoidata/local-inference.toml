@@ -6,8 +6,9 @@
 # carries its own provider, OpenCode a provider and a model. Hosts not listed
 # in hosts get neither. The global agent rule that names the go-to
 # (home/.chezmoitemplates/local-models.tmpl) reads it too, on the same hosts.
-# Nothing here starts a server, and no agent starts one: the record says how to
-# get a turn. The address and sizes below are those of the retired setup.
+# The entries point at the maintainer's stock server. An agent asks the Local
+# Inference stack for a turn before it calls that server, and never starts,
+# stops, or restarts it.
 [localInference]
 reviewed = "2026-12-24"
 hosts = ["hatchery"]
@@ -15,11 +16,17 @@ hosts = ["hatchery"]
 [localInference.goTo]
 runtime = "gufo"
 providerId = "local-inference"
-name = "Local go-to: Gufo, Qwen4 35B-A3B Q4"
-baseUrl = "http://127.0.0.1:8646/v1"
+name = "Local go-to (ask Local Inference for a turn): Gufo, Qwen4 35B-A3B"
+baseUrl = "http://127.0.0.1:18084/v1"
+# model names the go-to in the global rules; modelId is the name the server
+# answers to.
 model = "Qwen4-35B-A3B"
+modelId = "qwen4-35b-a3b"
 # Chat Completions and Responses both work on Gufo; Codex uses Responses.
 wireApi = "responses"
-# The context of the retired setup the record measured.
-contextTokens = 131072
+# Per request, prompt and reply together.
+contextTokens = 400000
 outputTokens = 8192
+# The server answers one user at a time or a few, so a request can wait a while
+# before its first token. A client waits at least ten minutes.
+clientTimeoutMs = 600000

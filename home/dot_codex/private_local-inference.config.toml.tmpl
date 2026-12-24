@@ -1,8 +1,11 @@
 # Managed by chezmoi from home/.chezmoidata/local-inference.toml (dotfiles#646).
 # Opt-in: codex --profile local-inference. Edit the data file, not this file.
+# Before you use it, ask the Local Inference stack for a turn. Never start, stop,
+# or restart the server. The retry limits are zero so that Codex does not send a
+# lost request again by itself.
 # The compaction limit leaves room for one full reply plus a margin.
 {{- $goTo := .localInference.goTo }}
-model = {{ $goTo.model | quote }}
+model = {{ $goTo.modelId | quote }}
 model_provider = {{ $goTo.providerId | quote }}
 model_context_window = {{ $goTo.contextTokens }}
 model_auto_compact_token_limit = {{ sub $goTo.contextTokens (add $goTo.outputTokens 1024) }}
@@ -11,3 +14,6 @@ model_auto_compact_token_limit = {{ sub $goTo.contextTokens (add $goTo.outputTok
 name = {{ $goTo.name | quote }}
 base_url = {{ $goTo.baseUrl | quote }}
 wire_api = {{ $goTo.wireApi | quote }}
+stream_idle_timeout_ms = {{ $goTo.clientTimeoutMs | int }}
+request_max_retries = 0
+stream_max_retries = 0

@@ -58,6 +58,7 @@ class DataAndRecordTests(unittest.TestCase):
             self.assertIn(follow_up, record)
         self.assertIn(go_to["baseUrl"], record)
         self.assertIn(go_to["model"], record)
+        self.assertIn(go_to["modelId"], record)
         self.assertIn(f"Reviewed {local_inference()['reviewed']}", record)
 
     def test_record_names_every_harness_wired_or_left_out(self) -> None:
@@ -94,7 +95,7 @@ class CodexProfileTests(unittest.TestCase):
         go_to = local["goTo"]
         with tempfile.TemporaryDirectory() as home:
             profile = tomllib.loads(render(CODEX_PROFILE, Path(home), local["hosts"][0]))
-        self.assertEqual(profile["model"], go_to["model"])
+        self.assertEqual(profile["model"], go_to["modelId"])
         self.assertEqual(profile["model_provider"], go_to["providerId"])
         self.assertEqual(profile["model_context_window"], go_to["contextTokens"])
         self.assertLess(profile["model_auto_compact_token_limit"] + go_to["outputTokens"],
@@ -102,7 +103,9 @@ class CodexProfileTests(unittest.TestCase):
         self.assertEqual(
             profile["model_providers"],
             {go_to["providerId"]: {"name": go_to["name"], "base_url": go_to["baseUrl"],
-                                   "wire_api": go_to["wireApi"]}},
+                                   "wire_api": go_to["wireApi"],
+                                   "stream_idle_timeout_ms": go_to["clientTimeoutMs"],
+                                   "request_max_retries": 0, "stream_max_retries": 0}},
         )
 
     def test_profile_deploys_to_listed_hosts_only(self) -> None:
@@ -184,10 +187,11 @@ class OpenCodeHookTests(unittest.TestCase):
         self.assertEqual(parsed["mcp"], original["mcp"])
         self.assertEqual(parsed["providers"]["other"], {"name": "Other"})
         provider = parsed["providers"][go_to["providerId"]]
-        self.assertEqual(provider["settings"], {"baseURL": go_to["baseUrl"]})
+        self.assertEqual(provider["settings"],
+                         {"baseURL": go_to["baseUrl"], "headerTimeout": go_to["clientTimeoutMs"]})
         self.assertEqual(provider["package"], "@opencode/ai/providers/openai-compatible")
-        model = provider["models"][go_to["model"]]
-        self.assertEqual(model["modelID"], go_to["model"])
+        model = provider["models"][go_to["modelId"]]
+        self.assertEqual(model["modelID"], go_to["modelId"])
         self.assertEqual(model["limit"], {"context": go_to["contextTokens"], "output": go_to["outputTokens"]})
         self.assertEqual(self.config.stat().st_mode & 0o777, 0o600)
         self.run_hook(local["hosts"][0])

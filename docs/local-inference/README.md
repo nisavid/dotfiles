@@ -19,9 +19,14 @@ The choice rests on a retired setup, in which a task started its own server:
 Gufo 0.42.0, the Unsloth UD-Q4_K_XL weights with their DFlash2 drafter, at
 `http://127.0.0.1:8646/v1`, model id `Qwen4-35B-A3B`, with a 131,072-token
 context. The Gufo results in this record come from that version and those
-weights, at the context each one states; none was taken on the maintainer's
-servers, which are set up differently. Their context, session count, and
-drafting mode are not recorded here yet.
+weights, at the context each one states, except where one names the
+maintainer's server.
+
+The managed entries use the maintainer's stock server, at
+`http://127.0.0.1:18084/v1`, model id `qwen4-35b-a3b`. It takes 400,000 tokens
+per request, prompt and reply together, in each of four sessions. The
+per-request limit is from its setup notes; the longest prompt tested on it was
+66,641 tokens. Its drafting mode is not recorded here yet.
 
 An agent that needs a local model uses the go-to. Any other installed runtime
 or running service is not a route. In particular, Ollama is not a route for
@@ -140,15 +145,18 @@ the Local Inference stack before you send private text.
 
 Don't probe the host for a runtime or a server's address: the stack gives you
 the address with your turn. Get the model id and context limit with it too.
-Thinking is on by default. Send `"reasoning_effort": "none"` to turn it off,
-and `"response_format": {"type": "json_schema", ...}` for structured answers.
+Give a client at least ten minutes before it gives up: one request waited 80
+seconds on an idle server. Thinking is on by default. Send
+`"reasoning_effort": "none"` to turn it off; `xhigh` is accepted, and long
+thinking is untested.
+Send `"response_format": {"type": "json_schema", ...}` for structured answers.
 
 ## Harnesses
 
 | Harness | What it gets | Where |
 | --- | --- | --- |
-| Codex | An opt-in profile, `codex --profile local-inference`, which Codex 0.177.3 reads from `~/.codex/local-inference.config.toml`: since 0.134.0, `--profile <name>` reads `<name>.config.toml`, not `[profiles.<name>]` in `config.toml` ([Codex docs](https://developers.openai.com/codex/config-advanced#profiles)), and 0.177.3 refuses `--profile local-inference` while `config.toml` holds `[profiles.local-inference]`, with its own provider, a 131,072-token window, and a compaction limit that leaves room for one full reply. `config.toml` and the default provider are untouched. | [`home/dot_codex/private_local-inference.config.toml.tmpl`](../../home/dot_codex/private_local-inference.config.toml.tmpl) |
-| OpenCode | Provider `local-inference` with model `Qwen4-35B-A3B`: pick `local-inference/Qwen4-35B-A3B`. The default model is unchanged. | [`home/run_after_update-opencode-local-inference.sh.tmpl`](../../home/run_after_update-opencode-local-inference.sh.tmpl) |
+| Codex | An opt-in profile, `codex --profile local-inference`, which Codex reads from `~/.codex/local-inference.config.toml`: since 0.134.0, `--profile <name>` reads `<name>.config.toml`, not `[profiles.<name>]` in `config.toml` ([Codex docs](https://developers.openai.com/codex/config-advanced#profiles)), and 0.177.3 refuses `--profile local-inference` while `config.toml` holds `[profiles.local-inference]`. It has its own provider, a 400,000-token window, a compaction limit that leaves room for one full reply, a ten-minute stream timeout, and no automatic retries. `config.toml` and the default provider are untouched. | [`home/dot_codex/private_local-inference.config.toml.tmpl`](../../home/dot_codex/private_local-inference.config.toml.tmpl) |
+| OpenCode | Provider `local-inference` with model `qwen4-35b-a3b`: pick `local-inference/qwen4-35b-a3b`. It waits ten minutes for a reply to begin. The default model is unchanged. Not tested against the maintainer's server. | [`home/run_after_update-opencode-local-inference.sh.tmpl`](../../home/run_after_update-opencode-local-inference.sh.tmpl) |
 | Claude Code | Nothing. Its only switch is `ANTHROPIC_BASE_URL`, which moves every session; Gufo serves the Messages API, so a one-off `ANTHROPIC_BASE_URL=<the server's address, without /v1> claude` is possible but untested. | — |
 | shell_gpt | Nothing. It has one endpoint; override it per run with `OPENAI_BASE_URL` and `DEFAULT_MODEL`. | — |
 | Pi, Open WebUI | Nothing: their model settings are unmanaged host state. | — |
@@ -168,10 +176,14 @@ Only the go-to is wired into harnesses. Radiance and HRX Loom are recorded but
 not wired: the maintainer's Gufo servers are the only ones, and #646's
 acceptance asks harnesses to use the go-to.
 
-The Codex and OpenCode entries, and the data file, still hold the retired
-setup's address, `http://127.0.0.1:8646/v1`, where nothing now runs. Calling
-the go-to through any harness needs a turn from the Local Inference stack, and
-no agent starts or restarts a server for it.
+Calling the go-to through any harness needs a turn from the Local Inference
+stack, and no agent starts or restarts a server for it.
+
+On 2026-12-24, on the maintainer's stock server (Gufo 0.44.0, kernel 7.3.9-2),
+the Responses API passed all four parts of check 6, and Codex 0.180.0 passed a
+plain turn and a shell turn with a profile that differed from the retired one
+only in port and model id. The window, timeout, and retry settings above were
+not part of that run.
 
 Both managed entries appear only on hosts listed in the data file. An entry
 left on a host that is later removed from the list stays until removed by
@@ -181,8 +193,7 @@ Hatchery's.
 Codex's own prompt is large. Its first request in a fresh session was 8,915
 input tokens from an empty Codex home and 18,687 with this host's global
 `AGENTS.md`. That leaves out MCP tool schemas, which the measurement did not
-include. The retired setup's 131,072-token context left room for that and for
-history.
+include.
 
 Codex reaches out on its own. With its update check, analytics, feedback,
 and web search turned off in the test's own `config.toml` (this repository
