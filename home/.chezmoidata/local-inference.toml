@@ -6,9 +6,10 @@
 # carries its own provider, OpenCode a provider and a model. Hosts not listed
 # in hosts get neither. The global agent rule that names the go-to
 # (home/.chezmoitemplates/local-models.tmpl) reads it too, on the same hosts.
-# Nothing here starts the server; the record says how.
+# Nothing here starts a server, and no agent starts one: the record says how to
+# get a turn. The address and sizes below are those of the retired setup.
 [localInference]
-reviewed = "2026-12-13"
+reviewed = "2026-12-24"
 hosts = ["hatchery"]
 
 [localInference.goTo]
@@ -19,6 +20,6 @@ baseUrl = "http://127.0.0.1:8646/v1"
 model = "Qwen4-35B-A3B"
 # Chat Completions and Responses both work on Gufo; Codex uses Responses.
 wireApi = "responses"
-# The server's --context; the record's serve command must match it.
+# The context of the retired setup the record measured.
 contextTokens = 131072
 outputTokens = 8192

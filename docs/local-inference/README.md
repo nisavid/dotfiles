@@ -5,18 +5,26 @@ This is the host-wide record of the local-inference options on the Hatchery
 answers [dotfiles#646](https://github.com/nisavid/dotfiles/issues/646) under
 the map [dotfiles#642](https://github.com/nisavid/dotfiles/issues/642).
 
-Reviewed 2026-12-13. The managed harness entries read the go-to from
+Reviewed 2026-12-24. The managed harness entries read the go-to from
 [`home/.chezmoidata/local-inference.toml`](../../home/.chezmoidata/local-inference.toml);
 change that file and this record together.
 
 ## The go-to
 
-**Gufo serving Qwen4 35B-A3B (Unsloth UD-Q4_K_XL), with its DFlash2
-drafter, at `http://127.0.0.1:8646/v1`, model id `Qwen4-35B-A3B`, with a
-131,072-token context.** Tested on Gufo 0.42.0.
+**Gufo serving Qwen4 35B-A3B.** The maintainer runs the host's Gufo servers
+as system services; [Using the go-to](#using-the-go-to) says how to get a turn
+on one.
 
-An agent that needs a local model uses the go-to. An installed runtime or a
-running service is not a route. In particular, Ollama is not a route for
+The choice rests on a retired setup, in which a task started its own server:
+Gufo 0.42.0, the Unsloth UD-Q4_K_XL weights with their DFlash2 drafter, at
+`http://127.0.0.1:8646/v1`, model id `Qwen4-35B-A3B`, with a 131,072-token
+context. The Gufo results in this record come from that version and those
+weights, at the context each one states; none was taken on the maintainer's
+servers, which are set up differently. Their context, session count, and
+drafting mode are not recorded here yet.
+
+An agent that needs a local model uses the go-to. Any other installed runtime
+or running service is not a route. In particular, Ollama is not a route for
 agents, although an Ollama service runs on the host; it stays in the backlog as
 one more runtime to compare
 ([#685](https://github.com/nisavid/dotfiles/issues/685)). Ivan's global agent
@@ -35,7 +43,7 @@ Why Gufo:
 - At the 32,768-token smoke setting it was the quicker of the two that
   passed on the long prompt: 30,425 tokens in 10.0 s against Radiance's
   13.0 s. Short-reply decode rates swung too much between first and later
-  runs to rank the two. At the 131,072 tokens it now serves, Gufo took
+  runs to rank the two. At 131,072 tokens, Gufo took
   16.5 s for that prompt; Radiance was not run at 131,072, so the two are not
   compared there.
 - It serves the Responses API, which Codex needs: Codex accepts only
@@ -70,7 +78,7 @@ Each runtime that could run got the same checks, one server at a time, bound
 to `127.0.0.1`, thinking off. Gufo and Radiance ran checks 1 to 5 at a
 32,768-token context with one request slot; HRX Loom's server takes no
 context or slot setting, so it ran at its package's own. Gufo passed them
-again at 131,072, the context it now serves.
+again at 131,072, the context of the retired setup.
 
 1. **One prompt.** The reply is correct.
 2. **Constrained output.** A request with `response_format` `json_schema`
@@ -107,113 +115,33 @@ Radiance ran as an ordinary user with its own configuration file, so it needs
 no change to the package's system service. That file bound it to
 `127.0.0.1:8648`, served one sequence at 32,768 tokens, and set `log: info`.
 
-## Run the go-to
+## Using the go-to
 
-The model lives in one folder, `GUFO_MODELS_DIR`: a folder outside `/home` on
-a filesystem with at least 40 GB free. Export it in the shell you run these
-steps from (`export GUFO_MODELS_DIR=<that folder>`); each block below stops at
-once if it is unset. Gufo has no folder option: without the variable,
-`gufo model install` writes under your home folder.
+Do not start a model server. The maintainer runs the host's Gufo servers as
+system services, and they are the only ones. Until a shared service manages
+access, ask the Local Inference stack for a turn before you send requests: one
+user at a time. Never stop or restart a server. If a request produces no new
+tokens for five minutes, stop sending and tell the Local Inference stack.
 
-An agent that has not been given this folder asks Ivan for it. It doesn't pick
-or search for one, and it doesn't download the model. A server that is already
-running can be called without the folder.
+Stream long requests, so that you can see whether tokens arrive. A server that
+answers `/ready` can still be stalled. If you cannot reach the stack, send
+nothing and tell whoever gave you the task.
 
-### Root step
+On trial since 2026-12-24, on the stock server only: the server may restart by
+itself. Ask the stack whether the server you were given is that one. It exits
+after 20 minutes with no progress or after a crash, and the system starts it
+again, at most three starts in two hours, counting starts by hand. A restart
+ends any request then running. Treat such a request as having no result, and
+tell the Local Inference stack before you send another.
 
-If that folder's parent is root-owned, create the folder first:
+The no-prompt-logging result under [Smoke checks](#smoke-checks) was measured
+on the retired setup and has not been shown for the maintainer's servers. Ask
+the Local Inference stack before you send private text.
 
-```sh
-(
-: "${GUFO_MODELS_DIR:?set GUFO_MODELS_DIR to a folder outside /home first}"
-sudo install -d -o "$USER" -g "$(id -gn)" -m 0755 "$GUFO_MODELS_DIR"
-)
-```
-
-### Download and serve
-
-Download only when the folder has no model yet.
-
-Download the model with no Hugging Face token in reach: Gufo reads
-`$HF_HOME/token` and ignores `HF_TOKEN_PATH`, so point `HF_HOME` at an empty
-folder.
-
-```sh
-(
-: "${GUFO_MODELS_DIR:?set GUFO_MODELS_DIR to a folder outside /home first}"
-mkdir -p "$GUFO_MODELS_DIR/.hf-home"
-env -u HF_TOKEN GUFO_MODELS_DIR="$GUFO_MODELS_DIR" HF_HOME="$GUFO_MODELS_DIR/.hf-home" \
-  gufo model install qwen4-35b-a3b-q4
-)
-```
-
-The download is 37.4 GB. Start the server as a transient user unit and wait
-until it is ready:
-
-```sh
-(
-: "${GUFO_MODELS_DIR:?set GUFO_MODELS_DIR to a folder outside /home first}"
-systemd-run --user --unit=local-inference-go-to --collect \
-  -E GUFO_MODELS_DIR="$GUFO_MODELS_DIR" -E HF_HOME="$GUFO_MODELS_DIR/.hf-home" -E HF_TOKEN= \
-  /usr/bin/gufo serve llm --model qwen4-35b-a3b-q4 \
-    --host 127.0.0.1 --port 8646 --sessions 1 --context 131072 \
-    --speculative dflash2 \
-    --dflash-model "$GUFO_MODELS_DIR/qwen4-35b-a3b-q4/Qwen4-35B-A3B-DFlash2-Q4_K_M.gguf" \
-    --log-level info
-curl -fsS --retry 30 --retry-connrefused --retry-delay 2 http://127.0.0.1:8646/ready
-)
-```
-
-Stop it when done, and only if this task started it. A server you found
-running belongs to whoever started it; leave it running.
-
-```sh
-systemctl --user stop local-inference-go-to
-```
-
-It loads in 9 to 32 s and leaves about 30 GiB of device memory in use at this
-context. Check that no other model server holds the GPU first
-(`amd-smi process`): two 35B servers may not fit.
-
-Keep request text off disk: never pass `--trace` (it writes request and reply
-bodies) or `--cache-disk` (it writes prompt state). Gufo's log lines carry
-only metadata: path, status, token counts, and timings.
-
+Don't probe the host for a runtime or a server's address: the stack gives you
+the address with your turn. Get the model id and context limit with it too.
 Thinking is on by default. Send `"reasoning_effort": "none"` to turn it off,
 and `"response_format": {"type": "json_schema", ...}` for structured answers.
-
-### If a request wedges
-
-A request can stop making progress while the server still looks healthy:
-`/ready` answers, there is no device loss, and the GPU sits at full load. This
-is a known issue and has happened more than once. In one case a 42,879-token
-request, well inside the context, stalled:
-`llamacpp:requests_processing` stayed at 1, `llamacpp:requests_deferred` at 2,
-and `llamacpp:tokens_predicted_total` did not move for over an hour.
-
-`/ready` cannot tell a wedge from work, so while a long request runs, read
-`http://127.0.0.1:8646/metrics` (on by default; the serve command above sets no
-flag for it), and have the client stream so that it sees tokens arrive. It is a
-wedge when `llamacpp:requests_processing` is 1 or more in two readings five
-minutes apart and `llamacpp:tokens_predicted_total`, which counts generated
-tokens, is unchanged between them. The counter rises while a reply streams
-(checked on 2026-12-17), so if any client still sees streamed output, it is
-not a wedge: do not restart. Reading a prompt does not move
-`llamacpp:tokens_predicted_total`, but a 30,425-token prompt was answered in
-16.5 s at this context, so five minutes is far longer than a healthy pause.
-
-A wedged server serves no one, so a task may restart it even when it did not
-start it. That is the exception to the stop rule above, and a restart does not
-change who owns the server: if this task did not start the original, the
-restarted one stays up when the task is done. Before touching it, confirm the
-wedge from `/metrics`, that the server on that port is the
-`local-inference-go-to` unit (if not, do not kill it), and that
-`GUFO_MODELS_DIR` is set to the folder the running server loaded its model
-from; if it is unset, names another folder, or you cannot tell, report the
-wedge to Ivan and do not search for the folder. Then stop the unit, check with
-`amd-smi process` that the GPU memory is free, and run the serve block above
-again. Requests in flight or queued are lost. Afterwards tell whoever started
-the server, if known.
 
 ## Harnesses
 
@@ -221,9 +149,9 @@ the server, if known.
 | --- | --- | --- |
 | Codex | An opt-in profile, `codex --profile local-inference`, which Codex 0.177.3 reads from `~/.codex/local-inference.config.toml`: since 0.134.0, `--profile <name>` reads `<name>.config.toml`, not `[profiles.<name>]` in `config.toml` ([Codex docs](https://developers.openai.com/codex/config-advanced#profiles)), and 0.177.3 refuses `--profile local-inference` while `config.toml` holds `[profiles.local-inference]`, with its own provider, a 131,072-token window, and a compaction limit that leaves room for one full reply. `config.toml` and the default provider are untouched. | [`home/dot_codex/private_local-inference.config.toml.tmpl`](../../home/dot_codex/private_local-inference.config.toml.tmpl) |
 | OpenCode | Provider `local-inference` with model `Qwen4-35B-A3B`: pick `local-inference/Qwen4-35B-A3B`. The default model is unchanged. | [`home/run_after_update-opencode-local-inference.sh.tmpl`](../../home/run_after_update-opencode-local-inference.sh.tmpl) |
-| Claude Code | Nothing. Its only switch is `ANTHROPIC_BASE_URL`, which moves every session; Gufo serves the Messages API, so a one-off `ANTHROPIC_BASE_URL=http://127.0.0.1:8646 claude` is possible but untested. | — |
-| shell_gpt | Nothing. It has one endpoint; override it per run with `OPENAI_BASE_URL=http://127.0.0.1:8646/v1 DEFAULT_MODEL=Qwen4-35B-A3B sgpt …`. | — |
-| Pi, Open WebUI | Nothing: their model settings are unmanaged host state. Add the go-to's URL by hand there if wanted. | — |
+| Claude Code | Nothing. Its only switch is `ANTHROPIC_BASE_URL`, which moves every session; Gufo serves the Messages API, so a one-off `ANTHROPIC_BASE_URL=<the server's address, without /v1> claude` is possible but untested. | — |
+| shell_gpt | Nothing. It has one endpoint; override it per run with `OPENAI_BASE_URL` and `DEFAULT_MODEL`. | — |
+| Pi, Open WebUI | Nothing: their model settings are unmanaged host state. | — |
 | Gemini CLI, the Antigravity command line, Cursor | Nothing. This repository manages their rules or MCP servers but no model endpoint, and none is set up for a local model. | — |
 | Crush, Goose, Hermes, Continue, Zed | Nothing. [#644](https://github.com/nisavid/dotfiles/issues/644) found no provider setting for them on this host. | — |
 
@@ -236,10 +164,14 @@ rule file for them
 ([#425](https://github.com/nisavid/dotfiles/issues/425) tracks rules for more
 harnesses).
 
-Only the go-to is wired into harnesses. Radiance and HRX Loom are recorded
-but not wired: neither has a lasting install or serve command here, two 35B
-servers may not fit together, and #646's acceptance asks harnesses to use the
-go-to. Point a harness at either by hand if wanted.
+Only the go-to is wired into harnesses. Radiance and HRX Loom are recorded but
+not wired: the maintainer's Gufo servers are the only ones, and #646's
+acceptance asks harnesses to use the go-to.
+
+The Codex and OpenCode entries, and the data file, still hold the retired
+setup's address, `http://127.0.0.1:8646/v1`, where nothing now runs. Calling
+the go-to through any harness needs a turn from the Local Inference stack, and
+no agent starts or restarts a server for it.
 
 Both managed entries appear only on hosts listed in the data file. An entry
 left on a host that is later removed from the list stays until removed by
@@ -249,7 +181,8 @@ Hatchery's.
 Codex's own prompt is large. Its first request in a fresh session was 8,915
 input tokens from an empty Codex home and 18,687 with this host's global
 `AGENTS.md`. That leaves out MCP tool schemas, which the measurement did not
-include. The 131,072-token context leaves room for that and for history.
+include. The retired setup's 131,072-token context left room for that and for
+history.
 
 Codex reaches out on its own. With its update check, analytics, feedback,
 and web search turned off in the test's own `config.toml` (this repository
@@ -270,17 +203,18 @@ The go-to changes only on evidence measured on this host and cited here. A
 figure that a project publishes about itself can prompt a look. It never
 decides.
 
-Every candidate first passes the smoke checks above. A candidate then
-replaces the go-to when, measured by the same protocol on the same host, it
-fails no check, shows no material loss in answer quality, and shows at least
-one meaningful gain in answer quality, time to answer, or memory left for the
-rest of the host. The thresholds for "material" and "meaningful" are fixed
-before the comparison and recorded with the result. A measure nobody has
-taken counts as not shown, never as no loss. A candidate that gains on one
-measure and loses on another, or whose answer quality has not been measured,
-does not replace the go-to by this rule: that choice goes to Ivan. The one
-exception is a repair, and where nothing has been measured a repair is the
-only change this rule allows.
+Every candidate first passes the smoke checks above. Arrange any candidate run
+with the Local Inference stack first; the rule against starting a server covers
+candidates too. A candidate then replaces the go-to when, measured by the same
+protocol on the same host, it fails no check, shows no material loss in answer
+quality, and shows at least one meaningful gain in answer quality, time to
+answer, or memory left for the rest of the host. The thresholds for "material"
+and "meaningful" are fixed before the comparison and recorded with the result.
+A measure nobody has taken counts as not shown, never as no loss. A candidate
+that gains on one measure and loses on another, or whose answer quality has not
+been measured, does not replace the go-to by this rule: that choice goes to
+Ivan. The one exception is a repair, and where nothing has been measured a
+repair is the only change this rule allows.
 
 A repair is a change made because the go-to has stopped meeting a
 requirement: it fails a smoke check, it fails in use with no workaround, or
@@ -290,11 +224,10 @@ not been measured, and that is measured as soon as it can be. Until our own
 evaluation panel exists (phase 4 of the map), few measurements exist, so
 most changes before then will be repairs.
 
-A change of serving options for the same runtime and checkpoint (drafting
-mode, context, or sessions) follows these rules and needs no further
-approval. A change of runtime, model, or quantization, repair or not, also
-needs Ivan's approval. Nothing switches by itself: each change is one
-reviewed edit to the table, the reasons, and the data file.
+The maintainer sets the servers' serving options. A change of runtime, model,
+or quantization, repair or not, also needs Ivan's approval. Nothing switches by
+itself: each change is one reviewed edit to the table, the reasons, and the
+data file.
 
 Look again when any of these happens: the go-to fails in use; a new version
 of the go-to's own runtime is installed; a runtime release that adds

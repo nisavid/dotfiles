@@ -24,7 +24,6 @@ RULE_PARTIAL = "local-models.tmpl"
 CLAUDE_RULE = ROOT / "home/dot_claude/rules/local-models.md.tmpl"
 GEMINI_RULES = ROOT / "home/.chezmoitemplates/antigravity-gemini-md.tmpl"
 CODEX_AGENTS = ROOT / "home/dot_codex/private_AGENTS.md.tmpl"
-GUARD = ': "${GUFO_MODELS_DIR:?set GUFO_MODELS_DIR to a folder outside /home first}"'
 
 
 def local_inference() -> dict:
@@ -37,10 +36,6 @@ def render(template: Path, home: Path, hostname: str) -> str:
         ["chezmoi", "-S", str(ROOT / "home"), "execute-template", "--override-data", json.dumps(data)],
         input=template.read_text(), text=True, capture_output=True, check=True, timeout=10,
     ).stdout
-
-
-def shell_blocks() -> list[str]:
-    return re.findall(r"```sh\n(.*?)```", RECORD.read_text(), re.S)
 
 
 def rendered_hook(home: Path, hostname: str) -> str:
@@ -74,30 +69,23 @@ class DataAndRecordTests(unittest.TestCase):
         # The source for how Codex finds the profile file.
         self.assertIn("https://developers.openai.com/codex/config-advanced#profiles", record)
 
-    def test_record_serves_the_context_the_harnesses_expect(self) -> None:
-        self.assertIn(f"--context {local_inference()['goTo']['contextTokens']}", RECORD.read_text())
+    def test_record_states_the_context_the_harnesses_expect(self) -> None:
+        self.assertIn(f"{local_inference()['goTo']['contextTokens']:,}-token", RECORD.read_text())
 
     def test_record_names_no_host_paths(self) -> None:
         self.assertNotIn("/srv/", RECORD.read_text())
 
-    # Static checks only: never execute the blocks, which run sudo.
-    def test_run_steps_require_and_pass_on_gufo_models_dir(self) -> None:
-        blocks = [block for block in shell_blocks() if "GUFO_MODELS_DIR" in block]
-        self.assertTrue(blocks)
-        for block in blocks:
-            lines = block.splitlines()
-            # A subshell, so an unset variable stops the whole block even when it
-            # is pasted into an interactive shell.
-            self.assertEqual(lines[:2], ["(", GUARD], block)
-            self.assertEqual(lines[-1], ")", block)
-        install = " ".join(block for block in blocks if "gufo model install" in block)
-        self.assertIn('GUFO_MODELS_DIR="$GUFO_MODELS_DIR"', install)
-
-    def test_serve_block_leaves_the_server_running(self) -> None:
-        serve = [block for block in shell_blocks() if "systemd-run" in block]
-        self.assertEqual(len(serve), 1)
-        self.assertNotIn("systemctl --user stop", serve[0])
-        self.assertTrue(any("systemctl --user stop" in block for block in shell_blocks()))
+    def test_record_tells_no_agent_to_start_stop_or_restart_a_server(self) -> None:
+        record = " ".join(RECORD.read_text().split())
+        for text in ("Do not start a model server.", "Never stop or restart a server.",
+                     "ask the Local Inference stack for a turn before you send requests",
+                     "If a request produces no new tokens for five minutes, stop sending",
+                     "has not been shown for the maintainer's servers",
+                     "Don't probe the host for a runtime or a server's address",
+                     "A restart ends any request then running"):
+            self.assertIn(text, record)
+        for command in ("gufo serve", "gufo model install", "systemd-run", "systemctl"):
+            self.assertNotIn(command, record)
 
 
 class CodexProfileTests(unittest.TestCase):
@@ -135,7 +123,12 @@ class GlobalRuleTests(unittest.TestCase):
         rule = self.rule(CLAUDE_RULE, local["hosts"][0])
         self.assertTrue(rule.startswith("# Local Models\n\n"))
         for text in (local["goTo"]["runtime"].title(), local["goTo"]["model"],
-                     str(RECORD.relative_to(ROOT)), "nisavid/dotfiles", "Ollama"):
+                     str(RECORD.relative_to(ROOT)), "nisavid/dotfiles", "Ollama",
+                     "Don't start a model server",
+                     "Ask the Local Inference stack for a turn before you send requests",
+                     "never stop or restart a server",
+                     "Don't probe the host for a runtime or a server's address",
+                     "Any other installed runtime or running service is not a route"):
             self.assertIn(text, rule)
 
     def test_antigravity_and_gemini_cli_get_the_same_words_in_the_inlined_file(self) -> None:
