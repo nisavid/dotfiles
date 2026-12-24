@@ -29,6 +29,7 @@
 .claude/skills/ralph-review-until-clean
 .claude/skills/resuming-reviewed-prs
 .claude/skills/reviewing-before-finalizing
+.claude/skills/reviewing-others-prs
 .claude/skills/stacking-pr-fixups
 .claude/skills/subagent-driven-development
 .claude/skills/syncing-forks-with-upstream

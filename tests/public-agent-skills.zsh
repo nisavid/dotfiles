@@ -166,11 +166,11 @@ test_codex_and_retired_skill_guards() {
       fail "retired Surreal-replaced skill source still exists: $retired"
     assert_contains "$repo_dir/home/.chezmoiremove" ".agents/skills/$retired" \
       "chezmoiremove must prune retired shared skill $retired"
+    assert_contains "$repo_dir/home/.chezmoiremove" ".claude/skills/$retired" \
+      "chezmoiremove must prune retired Claude skill $retired"
     if [[ "$retired" != reviewing-others-prs ]]; then
       [[ ! -e "$repo_dir/home/dot_claude/skills/symlink_$retired" ]] ||
         fail "retired Claude skill symlink source still exists: $retired"
-      assert_contains "$repo_dir/home/.chezmoiremove" ".claude/skills/$retired" \
-        "chezmoiremove must prune retired Claude skill $retired"
     fi
   done
 

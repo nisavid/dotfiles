@@ -12,9 +12,17 @@ main() {
 
   is_retired_skill() {
     case $1 in
-    dispatching-parallel-agents | executing-plans | finishing-a-development-branch | \
-      subagent-driven-development | test-driven-development | using-serena-projects | \
-      writing-plans | yeet)
+    checkpointing-and-publishing-git-work | choosing-agent-models | \
+      delegating-cross-agent-work | dispatching-parallel-agents | \
+      executing-plans | finishing-a-development-branch | getting-prs-merged | \
+      getting-prs-ready-for-review | graphite | pr-review-orchestration | \
+      publishing-reviewable-prs | ralph-review-until-clean | \
+      resuming-reviewed-prs | reviewing-before-finalizing | \
+      reviewing-others-prs | stacking-pr-fixups | \
+      subagent-driven-development | syncing-forks-with-upstream | \
+      test-driven-development | using-persistent-git-worktrees | \
+      using-serena-projects | writing-plans | \
+      writing-reviewable-pr-descriptions | yeet)
       return 0
       ;;
     esac
@@ -31,8 +39,8 @@ main() {
   #   the plugins that carry them are being removed;
   # - typesafe-ai: its plugin comes from the account, and not every account
   #   has it.
-  # hf-cli is listed below because huggingface-skills@synced is enabled (#652);
-  # the shared workflow copy was retired (#620).
+  # hf-cli is listed below because huggingface-skills@inline and @synced are
+  # enabled (#652); the shared workflow copy was retired (#620).
   # Keep this separate from the retired-skill list above.
   is_plugin_provided_skill() {
     case $1 in
