@@ -20,7 +20,8 @@ Gufo 0.42.0, the Unsloth UD-Q4_K_XL weights with their DFlash2 drafter, at
 `http://127.0.0.1:8646/v1`, model id `Qwen4-35B-A3B`, with a 131,072-token
 context. The Gufo results in this record come from that version and those weights, at
 the context each one states; none was taken on the maintainer's servers, which
-are set up differently. Their settings are not recorded here yet.
+are set up differently. Their context, session count, and drafting mode are not
+recorded here yet.
 
 An agent that needs a local model uses the go-to. Any other installed runtime
 or running service is not a route. In particular, Ollama is not a route for
@@ -127,10 +128,11 @@ answers `/ready` can still be stalled. If you cannot reach the stack, send
 nothing and tell whoever gave you the task.
 
 On trial since 2026-12-24, on the stock server only: the server may restart by
-itself. It exits after 20 minutes with no progress or after a crash, and the
-system starts it again, at most three starts in two hours, counting starts by
-hand. A restart ends any request then running. Treat such a request as having
-no result, and tell the Local Inference stack before you send another.
+itself. Ask the stack whether the server you were given is that one. It exits
+after 20 minutes with no progress or after a crash, and the system starts it
+again, at most three starts in two hours, counting starts by hand. A restart
+ends any request then running. Treat such a request as having no result, and
+tell the Local Inference stack before you send another.
 
 The no-prompt-logging result under [Smoke checks](#smoke-checks) was measured
 on the retired setup and has not been shown for the maintainer's servers. Ask
