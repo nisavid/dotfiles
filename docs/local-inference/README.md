@@ -11,9 +11,9 @@ change that file and this record together.
 
 ## The go-to
 
-**Gufo 0.42.0 serving Qwen4 35B-A3B (Unsloth UD-Q4_K_XL), with its DFlash2
+**Gufo serving Qwen4 35B-A3B (Unsloth UD-Q4_K_XL), with its DFlash2
 drafter, at `http://127.0.0.1:8646/v1`, model id `Qwen4-35B-A3B`, with a
-131,072-token context.**
+131,072-token context.** Tested on Gufo 0.42.0.
 
 An agent that needs a local model uses the go-to. An installed runtime or a
 running service is not a route. In particular, Ollama is not a route for
@@ -52,13 +52,13 @@ comparisons disagree with each other and are not independent
 
 ## Options
 
-| Runtime | Version on the host | Qwen4 checkpoint | State |
+| Runtime | Version | Qwen4 checkpoint | State |
 | --- | --- | --- | --- |
-| **Gufo** | `gufo` 0.42.0-1 (AUR) | `unsloth/Qwen4-35B-A3B-GGUF` UD-Q4_K_XL at `400b9113`, `gufo-org/Qwen4-35B-A3B-DFlash2-GGUF` Q4_K_M at `66d7eb47` | **Go-to.** Every check passed. |
+| **Gufo** | tested on `gufo` 0.42.0-1 (AUR) | `unsloth/Qwen4-35B-A3B-GGUF` UD-Q4_K_XL at `400b9113`, `gufo-org/Qwen4-35B-A3B-DFlash2-GGUF` Q4_K_M at `66d7eb47` | **Go-to.** Every check passed. |
 | **HRX Loom** | `hrx-loom` 0.3.0-1 (AUR) | `loom-fun/Qwen4-35B-A3B-UD-Q4_K_XL-loom` at `da364845` (same UD-Q4_K_XL shards, plus Unsloth MTP and `loom-fun` DFlash2 Q8_0) | Runs and is repeatable, but has **no constrained output**: not usable for the scanner. Not wired; its model files are not kept. |
-| **Radiance** | `radiance-inference` 2.9.0-1 (AUR) | `StillDeadcode/qwen4-35b-a3b-iq8r-rtn` at `7e3f4bfd`: `qwen4-35b-a3b-iq8r-df2.rad`, 8-bit with a merged DFlash2 drafter, 58.2 GB | **Passes** the scanner checks, as an alternative. The installed build carries `gfx1151` code objects (earlier builds were `gfx1201`-only). Slower than Gufo here, and safe for private text only at log level `info` or quieter. Not wired; its model files are not kept. |
+| **Radiance** | tested on `radiance-inference` 2.9.0-1 (AUR) | `StillDeadcode/qwen4-35b-a3b-iq8r-rtn` at `7e3f4bfd`: `qwen4-35b-a3b-iq8r-df2.rad`, 8-bit with a merged DFlash2 drafter, 58.2 GB | **Passes** the scanner checks, as an alternative. The tested build carries `gfx1151` code objects (earlier builds were `gfx1201`-only). Slower than Gufo here, and safe for private text only at log level `info` or quieter. Not wired; its model files are not kept. |
 | **Lemonade** (our fork) | `lemonade-server` 11.9.0-1 | none | **Not yet.** Its llama.cpp backends are b9442, which predates Qwen4 support in llama.cpp ([PR 33626](https://github.com/ggml-org/llama.cpp/pull/33626), merged 2026-12-03, first in a release thousands of builds later). Not smoke-tested. Tracked in [#686](https://github.com/nisavid/dotfiles/issues/686). |
-| **Ollama** | `ollama`/`ollama-rocm` 0.40.21-1.1 (CachyOS) | Ollama's own `qwen4` library entry | **Not a route for agents; not tested here.** 0.40.21 vendors llama.cpp b12973, which includes PR 33626, and its release notes announce Qwen4-35B-A3B. Not among #646's three runtimes; to be compared under [#685](https://github.com/nisavid/dotfiles/issues/685). |
+| **Ollama** | `ollama`/`ollama-rocm` 0.40.21-1.1 (CachyOS) when written; not tested | Ollama's own `qwen4` library entry | **Not a route for agents; not tested here.** 0.40.21 vendors llama.cpp b12973, which includes PR 33626, and its release notes announce Qwen4-35B-A3B. Not among #646's three runtimes; to be compared under [#685](https://github.com/nisavid/dotfiles/issues/685). |
 
 HRX Loom's other Qwen4 packages were not tried: `loom-fun/Qwen-Qwen4-35B-A3B-loom`
 (Q4_K_M) is greedy-only by its own card, and the UD-Q6_K_XL package would not
@@ -264,12 +264,42 @@ Claude Code import off, only this provider enabled, and its shell and web
 tools denied. A normal run was not measured; it may fetch OpenCode's model
 list.
 
-## Revisit
+## Changing the go-to
 
-Look again when any of these changes: a runtime release that adds
-constrained output to HRX Loom, an Ollama result
-([#685](https://github.com/nisavid/dotfiles/issues/685)), a Lemonade update
-([#686](https://github.com/nisavid/dotfiles/issues/686)), a new Qwen4 package
-or quantization from any of the three projects, or our own evaluations
-(phase 4 of the map), which may favour Radiance's 8-bit checkpoint. Update
-the table, the reasons, and the data file in one change.
+The go-to changes only on evidence measured on this host and cited here. A
+figure that a project publishes about itself can prompt a look. It never
+decides.
+
+Every candidate first passes the smoke checks above. A candidate then
+replaces the go-to when, measured by the same protocol on the same host, it
+fails no check, shows no material loss in answer quality, and shows at least
+one meaningful gain in answer quality, time to answer, or memory left for the
+rest of the host. The thresholds for "material" and "meaningful" are fixed
+before the comparison and recorded with the result. A measure nobody has
+taken counts as not shown, never as no loss. A candidate that gains on one
+measure and loses on another, or whose answer quality has not been measured,
+does not replace the go-to by this rule: that choice goes to Ivan. The one
+exception is a repair, and where nothing has been measured a repair is the
+only change this rule allows.
+
+A repair is a change made because the go-to has stopped meeting a
+requirement: it fails a smoke check, it fails in use with no workaround, or
+it keeps failing in use from a known cause that the change removes. The
+replacement must pass every check. This record then says what about it has
+not been measured, and that is measured as soon as it can be. Until our own
+evaluation panel exists (phase 4 of the map), few measurements exist, so
+most changes before then will be repairs.
+
+A change of serving options for the same runtime and checkpoint (drafting
+mode, context, or sessions) follows these rules and needs no further
+approval. A change of runtime, model, or quantization, repair or not, also
+needs Ivan's approval. Nothing switches by itself: each change is one
+reviewed edit to the table, the reasons, and the data file.
+
+Look again when any of these happens: the go-to fails in use; a new version
+of the go-to's own runtime is installed; a runtime release that adds
+constrained output to HRX Loom; an Ollama result
+([#685](https://github.com/nisavid/dotfiles/issues/685)); a Lemonade update
+([#686](https://github.com/nisavid/dotfiles/issues/686)); a new Qwen4 package
+or quantization from any of the three projects; or a result from our own
+evaluations. Apart from those, look for new options every four weeks.
