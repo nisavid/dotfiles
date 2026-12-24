@@ -1,4 +1,4 @@
-{{- $ctx := default . (get . "root") -}}
+{{- $ctx := .root -}}
 {{- $bindingData := $ctx.gitIdentity -}}
 {{- if not (get $bindingData "publicFixture") -}}
 {{- $bindingData = include ".private-git-identities.toml.age" | decrypt | fromToml -}}

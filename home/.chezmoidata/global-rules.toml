@@ -2,7 +2,8 @@
 # Each entry defines one rule's slug, heading, privacy tier, Antigravity
 # description, harness scope ("all" or "claude-only"), and host gating.
 [globalRules]
-# Tests can opt into synthetic placeholders without decrypting private envelopes.
+# Tests can opt into synthetic placeholders without decrypting private envelopes,
+# and optionally supply fixtureBodies.<slug> overrides for canary-confinement tests.
 publicFixture = false
 
 [[globalRules.rules]]

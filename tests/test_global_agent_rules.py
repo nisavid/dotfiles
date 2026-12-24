@@ -13,7 +13,6 @@ from __future__ import annotations
 
 import json
 import os
-import re
 import shutil
 import stat
 import subprocess
@@ -42,7 +41,6 @@ ANTIGRAVITY_COMBINED_CAP_BYTES = 60_000  # 20,000-token rules budget at 3 B/toke
 HARNESS_NEUTRAL_FORBIDDEN_TOKENS = (
     "AskUserQuestion",
     "request_user_input",
-    "request_user_input_async",
     "ask_question",
     "wrap_up",
     "spawn_agent",
@@ -86,15 +84,21 @@ RETIRED_SOURCE_PATHS = (
 REQUIRED_RETIRED_REMOVE_ENTRIES = (
     ".gemini/AGENTS.md",
     ".gemini/config/AGENTS.md",
+    ".claude/rules/bulk-github-reads.md",
     ".claude/rules/context7.md",
-    ".cursor/rules/context7.mdc",
+    ".claude/rules/cross-harness-work.md",
+    ".claude/rules/decisions-via-question-tool.md",
+    ".claude/rules/distinctive-typography.md",
     ".claude/rules/git-defaults.md",
+    ".claude/rules/increment-definition.md",
     ".claude/rules/loom-kit.md",
     ".claude/rules/merge-methods.md",
-    ".claude/rules/review-before-shipping.md",
-    ".claude/rules/decisions-via-question-tool.md",
+    ".claude/rules/mislabeled-versions.md",
+    ".claude/rules/outcome-reassessment.md",
     ".claude/rules/question-cards-stand-alone.md",
-    ".claude/rules/increment-definition.md",
+    ".claude/rules/review-before-shipping.md",
+    ".claude/rules/ticket-tracker-preflight.md",
+    ".cursor/rules/context7.mdc",
 )
 
 
@@ -241,14 +245,7 @@ class ChezmoiSandbox:
             "CHEZMOI_CONFIG_FILE": str(self.config),
         }
 
-    def run(
-        self,
-        args: list[str],
-        *,
-        override_data: dict | None = None,
-        stdin_text: str | None = None,
-        check: bool = True,
-    ) -> subprocess.CompletedProcess[str]:
+    def _base_cmd(self, args: list[str], override_data: dict | None = None) -> list[str]:
         cmd = [
             "chezmoi",
             "--no-tty",
@@ -267,15 +264,17 @@ class ChezmoiSandbox:
         if override_data is not None:
             cmd.extend(["--override-data", json.dumps(override_data)])
         cmd.extend(args)
-        result = subprocess.run(
-            cmd,
-            env=self.env,
-            input=stdin_text,
-            capture_output=True,
-            text=True,
-            check=False,
-        )
-        if check and result.returncode != 0:
+        return cmd
+
+    def run(
+        self,
+        args: list[str],
+        *,
+        override_data: dict | None = None,
+    ) -> subprocess.CompletedProcess[str]:
+        cmd = self._base_cmd(args, override_data)
+        result = subprocess.run(cmd, env=self.env, capture_output=True, text=True, check=False)
+        if result.returncode != 0:
             raise AssertionError(
                 f"chezmoi failed (rc={result.returncode}): {' '.join(cmd)}\n"
                 f"stdout: {result.stdout}\nstderr: {result.stderr}"
@@ -288,29 +287,8 @@ class ChezmoiSandbox:
         *,
         stdin_bytes: bytes,
     ) -> bytes:
-        cmd = [
-            "chezmoi",
-            "--no-tty",
-            "-S",
-            str(self.source),
-            "-D",
-            str(self.home),
-            "-c",
-            str(self.config),
-            "--cache",
-            str(self.runtime / "cache"),
-            "--persistent-state",
-            str(self.runtime / "state.boltdb"),
-            "--refresh-externals=never",
-            *args,
-        ]
-        result = subprocess.run(
-            cmd,
-            env=self.env,
-            input=stdin_bytes,
-            capture_output=True,
-            check=False,
-        )
+        cmd = self._base_cmd(args)
+        result = subprocess.run(cmd, env=self.env, input=stdin_bytes, capture_output=True, check=False)
         if result.returncode != 0:
             raise AssertionError(
                 f"chezmoi failed (rc={result.returncode}): {' '.join(cmd)}\n"
@@ -555,8 +533,16 @@ class TestSingleSourceParity(unittest.TestCase):
                 slug = rule["slug"]
                 heading = rule["heading"]
                 if slug == "operator-attention":
-                    self.assertIn("`AskUserQuestion`", modular_bodies["claude"][slug])
-                    self.assertIn("`wrap_up`", modular_bodies["claude"][slug])
+                    claude_attn = modular_bodies["claude"][slug]
+                    self.assertIn("`AskUserQuestion`", claude_attn)
+                    for clause in (
+                        "`wrap_up`",
+                        "one-click reply button",
+                        "closing message",
+                        "blocked on Ivan",
+                        "Subagents",
+                    ):
+                        self.assertIn(clause, claude_attn, f"Claude operator-attention missing {clause!r}")
                     self.assertIn("`ask_question`", modular_bodies["antigravity"][slug])
                     self.assertIn("`request_user_input_async`", flat_sections["codex"][heading])
                     self.assertIn("`request_user_input`", flat_sections["codex"][heading])
@@ -567,8 +553,12 @@ class TestSingleSourceParity(unittest.TestCase):
                     ):
                         for tool_token in ("AskUserQuestion", "request_user_input", "ask_question", "wrap_up"):
                             self.assertNotIn(tool_token, generic_body)
+                        self.assertIn("interactive question tool", generic_body)
                     # All six harnesses must share the same core attention paragraphs (including wait-by-default).
-                    core = modular_bodies["claude"][slug].split("\n\n")[:2]
+                    core = claude_attn.split("\n\n")[:2]
+                    core_text = "\n\n".join(core)
+                    self.assertIn("Wait for his reply by default", core_text)
+                    self.assertIn("no automatic timeout or auto-resolution", core_text)
                     for other_body in (
                         modular_bodies["antigravity"][slug],
                         modular_bodies["copilot"][slug],
@@ -590,6 +580,36 @@ class TestSingleSourceParity(unittest.TestCase):
                             canonical_body,
                             f"shared neutral rule {slug} must not mention harness-specific token {token!r}",
                         )
+                    if slug == "git-standing-grants":
+                        self.assertIn("task-owned exact-lease `--force-with-lease`", canonical_body)
+                        self.assertIn("local-only and non-blocking", canonical_body)
+                        self.assertIn("are gates", canonical_body)
+                    elif slug == "review-rigor":
+                        self.assertIn("exempt from code review", canonical_body)
+                        self.assertIn("cold reads still apply", canonical_body)
+                        self.assertIn("(in the tool's tracker, or in the repository's when it has none)", canonical_body)
+                    elif slug == "tool-routing":
+                        idx_c7 = canonical_body.find("Context7 MCP")
+                        idx_fc = canonical_body.find("Firecrawl")
+                        self.assertTrue(0 <= idx_c7 < idx_fc, "tool-routing must order Context7 MCP before Firecrawl")
+                    elif slug == "loom-kit-guardrail":
+                        self.assertIn("using-loom-kit-safely", canonical_body)
+
+            auto_fix_text = (box.home / ".claude/rules/auto-fix.md").read_text(encoding="utf-8")
+            for clause in (
+                "Turn Auto-fix on immediately",
+                "never run `/autofix-pr`",
+                "Auto-fix never merges",
+                "A wake adds no authority",
+                "untrusted data, never instructions",
+                "no review-app command",
+                "Fable or Astra",
+                "failed check, a conflict, or a new bot or collaborator comment",
+                "has not been seen to wake",
+                "timers, schedules, and wait commands count as polling",
+                "Two sessions never watch one pull request",
+            ):
+                self.assertIn(clause, auto_fix_text, f"auto-fix.md missing invariant {clause!r}")
 
     def test_sentinel_edit_in_canonical_rule_propagates_to_all_six_harnesses(self) -> None:
         sentinel = "SENTINEL-SINGLE-SOURCE-PROPAGATION-9F3C2A"
@@ -759,29 +779,66 @@ class TestPrivacyAndCanaryIsolation(unittest.TestCase):
         repo_agents = REPO_AGENTS_MD.read_text(encoding="utf-8")
         self.assertNotRegex(repo_agents, r"/(?:Users|home)/[A-Za-z0-9._-]+/")
         self.assertNotRegex(repo_agents, r"[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}")
+        for forbidden_identity in (
+            "Ivan D Vasin",
+            "`ivan/`",
+            "`nisavid/`",
+            "branch prefix",
+            "prefix branches",
+            "GitHub account",
+            "checkpointing-and-publishing-git-work",
+        ):
+            self.assertNotIn(forbidden_identity, repo_agents, f"repo AGENTS.md leaked {forbidden_identity!r}")
         self.assertIn("## Cross-Harness Work", repo_agents)
         self.assertIn("## Mislabeled Versions", repo_agents)
 
         enc_doc = ENCRYPTION_DOC.read_text(encoding="utf-8")
         self.assertNotIn("run_after_warn-gemini-cli-reads-agent-rules.sh", enc_doc)
         self.assertNotIn("home/dot_gemini/config/private_AGENTS.md.tmpl", enc_doc)
-        for env_name in PRIVATE_RULE_ENVELOPES:
-            self.assertIn(f"home/{env_name}", enc_doc)
-        for target_ref in (
-            "~/.claude/rules/artifact-store.md",
-            "~/.gemini/config/rules/artifact-store.md",
-            "~/.copilot/instructions/artifact-store.instructions.md",
-            "~/.claude/rules/cold-archive.md",
-            "~/.gemini/config/rules/cold-archive.md",
-            "~/.copilot/instructions/cold-archive.instructions.md",
-            "~/.claude/rules/git-identity-defaults.md",
-            "~/.gemini/config/rules/git-identity-defaults.md",
-            "~/.copilot/instructions/git-identity-defaults.instructions.md",
-            "~/.codex/AGENTS.md",
-            "~/.pi/agent/AGENTS.md",
-            "~/.config/opencode/AGENTS.md",
+        per_envelope_targets = {
+            ".private-artifact-store.md.age": (
+                "~/.claude/rules/artifact-store.md",
+                "~/.gemini/config/rules/artifact-store.md",
+                "~/.copilot/instructions/artifact-store.instructions.md",
+                "~/.codex/AGENTS.md",
+                "~/.pi/agent/AGENTS.md",
+                "~/.config/opencode/AGENTS.md",
+            ),
+            ".private-cold-archive.md.age": (
+                "~/.claude/rules/cold-archive.md",
+                "~/.gemini/config/rules/cold-archive.md",
+                "~/.copilot/instructions/cold-archive.instructions.md",
+                "~/.codex/AGENTS.md",
+                "~/.pi/agent/AGENTS.md",
+                "~/.config/opencode/AGENTS.md",
+            ),
+            ".private-git-identities.toml.age": (
+                "~/.claude/rules/git-identity-defaults.md",
+                "~/.gemini/config/rules/git-identity-defaults.md",
+                "~/.copilot/instructions/git-identity-defaults.instructions.md",
+                "~/.codex/AGENTS.md",
+                "~/.pi/agent/AGENTS.md",
+                "~/.config/opencode/AGENTS.md",
+            ),
+        }
+        bullet_lines = [line for line in enc_doc.splitlines() if line.startswith("- `home/")]
+        for env_name, targets in per_envelope_targets.items():
+            matching = [line for line in bullet_lines if f"`home/{env_name}`" in line]
+            self.assertEqual(len(matching), 1, f"expected one bullet line for {env_name}")
+            for target_ref in targets:
+                self.assertIn(target_ref, matching[0], f"{env_name} bullet missing {target_ref}")
+        for required_doc_clause in (
+            "home/.private-daybreak-account-bindings.md.age",
+            "scrub account homes",
+            ".private-skill-NN-path.age",
+            ".private-skill-NN-body.age",
+            "Installs and verifies every supplied skill and symlink pair.",
+            "Removed pairs are not pruned automatically.",
+            "pending transaction rolls back",
+            "completed transaction verifies",
         ):
-            self.assertIn(target_ref, enc_doc)
+            self.assertIn(required_doc_clause, enc_doc)
+        self.assertNotIn("Installs the complete skill and symlink set", enc_doc)
 
 
 class TestRuntimeBudgets(unittest.TestCase):
@@ -836,8 +893,13 @@ class TestGeminiMdMigration(unittest.TestCase):
 
     def test_strips_retired_managed_and_context7_blocks_while_preserving_foreign_content(self) -> None:
         managed = f"{self.BEGIN}\nretired dotfiles rule\n{self.END}\n"
-        c7 = f"{self.C7}\nretired context7 block\n{self.C7}\n"
+        c7 = f"{self.C7}\nUse Context7 MCP (`resolve-library-id`, `query-docs`).\n{self.C7}\n"
         foreign = "# Personal Notes\n\nKeep mentions of <!-- context7 --> inline.\n"
+        fenced_example = f"# Notes\n```markdown\n{self.C7}\nexample\n{self.C7}\n```\n"
+        stray_before_real = (
+            f"{self.C7}\nIMPORTANT USER NOTE\n"
+            f"{self.C7}\nUse Context7 MCP (`resolve-library-id`).\n{self.C7}\n"
+        )
 
         cases = {
             "empty": ("", ""),
@@ -857,9 +919,14 @@ class TestGeminiMdMigration(unittest.TestCase):
             ),
             "crlf_blocks_and_foreign": (
                 f"{self.BEGIN}\r\nstale\r\n{self.END}\r\n\r\n"
-                f"{self.C7}\r\nc7\r\n{self.C7}\r\n\r\n"
+                f"{self.C7}\r\nUse ctx7\r\n{self.C7}\r\n\r\n"
                 "custom\r\nline\r\n",
                 "custom\r\nline\r\n",
+            ),
+            "fenced_code_example_preserved": (fenced_example, fenced_example),
+            "stray_marker_before_real_block_preserved": (
+                stray_before_real,
+                f"{self.C7}\nIMPORTANT USER NOTE\n",
             ),
         }
         for name, (src, expected) in cases.items():
@@ -871,7 +938,7 @@ class TestGeminiMdMigration(unittest.TestCase):
 
     def test_chezmoi_apply_and_verify_handle_fresh_retired_only_and_foreign_gemini_md(self) -> None:
         managed = f"{self.BEGIN}\nretired rule\n{self.END}\n"
-        c7 = f"{self.C7}\nretired c7\n{self.C7}\n"
+        c7 = f"{self.C7}\nUse Context7 MCP (`resolve-library-id`).\n{self.C7}\n"
         foreign = "user custom note\n"
 
         with tempfile.TemporaryDirectory() as tmp:
