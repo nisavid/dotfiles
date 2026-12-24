@@ -142,7 +142,7 @@ is on by default. Send `"reasoning_effort": "none"` to turn it off, and
 | OpenCode | Provider `local-inference` with model `Qwen4-35B-A3B`: pick `local-inference/Qwen4-35B-A3B`. The default model is unchanged. | [`home/run_after_update-opencode-local-inference.sh.tmpl`](../../home/run_after_update-opencode-local-inference.sh.tmpl) |
 | Claude Code | Nothing. Its only switch is `ANTHROPIC_BASE_URL`, which moves every session; Gufo serves the Messages API, so a one-off `ANTHROPIC_BASE_URL=<the server's address> claude` is possible but untested. | — |
 | shell_gpt | Nothing. It has one endpoint; override it per run with `OPENAI_BASE_URL` and `DEFAULT_MODEL`. | — |
-| Pi, Open WebUI | Nothing: their model settings are unmanaged host state. Add the go-to's URL by hand there if wanted. | — |
+| Pi, Open WebUI | Nothing: their model settings are unmanaged host state. | — |
 | Gemini CLI, the Antigravity command line, Cursor | Nothing. This repository manages their rules or MCP servers but no model endpoint, and none is set up for a local model. | — |
 | Crush, Goose, Hermes, Continue, Zed | Nothing. [#644](https://github.com/nisavid/dotfiles/issues/644) found no provider setting for them on this host. | — |
 
@@ -173,7 +173,8 @@ Hatchery's.
 Codex's own prompt is large. Its first request in a fresh session was 8,915
 input tokens from an empty Codex home and 18,687 with this host's global
 `AGENTS.md`. That leaves out MCP tool schemas, which the measurement did not
-include. The retired setup's 131,072-token context left room for that and for history.
+include. The retired setup's 131,072-token context left room for that and for
+history.
 
 Codex reaches out on its own. With its update check, analytics, feedback,
 and web search turned off in the test's own `config.toml` (this repository

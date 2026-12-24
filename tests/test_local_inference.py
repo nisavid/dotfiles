@@ -124,7 +124,9 @@ class GlobalRuleTests(unittest.TestCase):
                      str(RECORD.relative_to(ROOT)), "nisavid/dotfiles", "Ollama",
                      "Don't start a model server",
                      "Ask the Local Inference stack for a turn before you send requests",
-                     "never stop or restart a server"):
+                     "never stop or restart a server",
+                     "Don't probe the host for a runtime or a server's address",
+                     "Any other installed runtime or running service is not a route"):
             self.assertIn(text, rule)
 
     def test_antigravity_and_gemini_cli_get_the_same_words_in_the_inlined_file(self) -> None:
