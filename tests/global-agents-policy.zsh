@@ -731,6 +731,7 @@ review_rule_5_parts=(
   'A cold read is clean when it finishes within that isolation with no valid findings.'
   'When it raises findings, an adjudicator subagent separate from the author and cold reader, given those findings and the same title and description the cold reader saw, decides which are valid; a finding is valid only if substantiated against that text as a missing or unclear fact a reviewer needs, repetition, or material that belongs elsewhere, not subjective preference or a misreading.'
   'Only valid findings require an edit.'
+  'A valid finding against text that a tool requires verbatim needs no edit, and once it is recorded on a ticket as a defect of that tool (in the tool'"'"'s tracker, or in the repository'"'"'s when the tool has none), it no longer blocks a clean cold read.'
   'To fix a valid finding against the title or description, whether from code review or a cold read, rewrite, narrow, or cut challenged text instead of stacking qualifiers; add text only for a missing fact a reviewer needs, and cut or move anything that no longer earns its place.'
 )
 review_independence=(
