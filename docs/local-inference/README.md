@@ -22,8 +22,8 @@ context. The Gufo results in this record come from that version and those weight
 the context each one states; none was taken on the maintainer's servers, which
 are set up differently. Their settings are not recorded here yet.
 
-An agent that needs a local model uses the go-to. An installed runtime or a
-running service is not a route. In particular, Ollama is not a route for
+An agent that needs a local model uses the go-to. Any other installed runtime
+or running service is not a route. In particular, Ollama is not a route for
 agents, although an Ollama service runs on the host; it stays in the backlog as
 one more runtime to compare
 ([#685](https://github.com/nisavid/dotfiles/issues/685)). Ivan's global agent
@@ -126,13 +126,20 @@ Stream long requests, so that you can see whether tokens arrive. A server that
 answers `/ready` can still be stalled. If you cannot reach the stack, send
 nothing and tell whoever gave you the task.
 
+On trial since 2026-12-24, on the stock server only: the server may restart by
+itself. It exits after 20 minutes with no progress or after a crash, and the
+system starts it again, at most three starts in two hours, counting starts by
+hand. A restart ends any request then running. Treat such a request as having
+no result, and tell the Local Inference stack before you send another.
+
 The no-prompt-logging result under [Smoke checks](#smoke-checks) was measured
 on the retired setup and has not been shown for the maintainer's servers. Ask
 the Local Inference stack before you send private text.
 
-With the turn, get the server's address, model id, and context limit. Thinking
-is on by default. Send `"reasoning_effort": "none"` to turn it off, and
-`"response_format": {"type": "json_schema", ...}` for structured answers.
+Don't probe the host for a runtime or a server's address: the stack gives you
+the address with your turn. Get the model id and context limit with it too.
+Thinking is on by default. Send `"reasoning_effort": "none"` to turn it off,
+and `"response_format": {"type": "json_schema", ...}` for structured answers.
 
 ## Harnesses
 
@@ -140,7 +147,7 @@ is on by default. Send `"reasoning_effort": "none"` to turn it off, and
 | --- | --- | --- |
 | Codex | An opt-in profile, `codex --profile local-inference`, which Codex 0.177.3 reads from `~/.codex/local-inference.config.toml`: since 0.134.0, `--profile <name>` reads `<name>.config.toml`, not `[profiles.<name>]` in `config.toml` ([Codex docs](https://developers.openai.com/codex/config-advanced#profiles)), and 0.177.3 refuses `--profile local-inference` while `config.toml` holds `[profiles.local-inference]`, with its own provider, a 131,072-token window, and a compaction limit that leaves room for one full reply. `config.toml` and the default provider are untouched. | [`home/dot_codex/private_local-inference.config.toml.tmpl`](../../home/dot_codex/private_local-inference.config.toml.tmpl) |
 | OpenCode | Provider `local-inference` with model `Qwen4-35B-A3B`: pick `local-inference/Qwen4-35B-A3B`. The default model is unchanged. | [`home/run_after_update-opencode-local-inference.sh.tmpl`](../../home/run_after_update-opencode-local-inference.sh.tmpl) |
-| Claude Code | Nothing. Its only switch is `ANTHROPIC_BASE_URL`, which moves every session; Gufo serves the Messages API, so a one-off `ANTHROPIC_BASE_URL=<the server's address> claude` is possible but untested. | — |
+| Claude Code | Nothing. Its only switch is `ANTHROPIC_BASE_URL`, which moves every session; Gufo serves the Messages API, so a one-off `ANTHROPIC_BASE_URL=<the server's address, without /v1> claude` is possible but untested. | — |
 | shell_gpt | Nothing. It has one endpoint; override it per run with `OPENAI_BASE_URL` and `DEFAULT_MODEL`. | — |
 | Pi, Open WebUI | Nothing: their model settings are unmanaged host state. | — |
 | Gemini CLI, the Antigravity command line, Cursor | Nothing. This repository manages their rules or MCP servers but no model endpoint, and none is set up for a local model. | — |
@@ -156,9 +163,8 @@ rule file for them
 harnesses).
 
 Only the go-to is wired into harnesses. Radiance and HRX Loom are recorded but
-not wired: neither has a lasting install or serve command here, two 35B models
-may not fit on the GPU together, and #646's acceptance asks harnesses to use
-the go-to.
+not wired: the maintainer's Gufo servers are the only ones, and #646's
+acceptance asks harnesses to use the go-to.
 
 The Codex and OpenCode entries, and the data file, still hold the retired
 setup's address, `http://127.0.0.1:8646/v1`, where nothing now runs. Calling

@@ -80,7 +80,9 @@ class DataAndRecordTests(unittest.TestCase):
         for text in ("Do not start a model server.", "Never stop or restart a server.",
                      "ask the Local Inference stack for a turn before you send requests",
                      "If a request produces no new tokens for five minutes, stop sending",
-                     "has not been shown for the maintainer's servers"):
+                     "has not been shown for the maintainer's servers",
+                     "Don't probe the host for a runtime or a server's address",
+                     "A restart ends any request then running"):
             self.assertIn(text, record)
         for command in ("gufo serve", "gufo model install", "systemd-run", "systemctl"):
             self.assertNotIn(command, record)
