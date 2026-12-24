@@ -1,0 +1,11 @@
+{{- /*
+  The global rule that names the local-inference go-to and its record. It reads
+  the names from home/.chezmoidata/local-inference.toml and renders nothing on a
+  host that the data does not list, so consumers add their heading only when
+  this returns text.
+*/ -}}
+{{- $ctx := default . (get . "root") -}}
+{{- $localInference := get $ctx "localInference" -}}
+{{- if and $localInference (has $ctx.chezmoi.hostname $localInference.hosts) -}}
+When a task needs a local model on this host, use the go-to: {{ $localInference.goTo.runtime | title }} serving {{ $localInference.goTo.model }}. Read its record first, `docs/local-inference/README.md` in the `nisavid/dotfiles` repository (checked out at `~/.local/share/chezmoi`). Don't start a model server: the maintainer runs the host's {{ $localInference.goTo.runtime | title }} servers. Ask the Local Inference stack for a turn before you send requests, and never stop or restart a server. Don't probe the host for a runtime or a server's address: the stack gives you the address with your turn. Any other installed runtime or running service is not a route{{ if ne $localInference.goTo.runtime "ollama" }}, and that includes the Ollama service{{ end }}.
+{{- end -}}

@@ -83,8 +83,9 @@ accepted = [
   # loom (dotfiles#645): the Loom kit, a local installation from the loom
   # marketplace, pinned to the reviewed commit
   # 2105bb5cb9aab0e833c78df5c7663dd24f9d7876 of loom-fun/loom-skills, which
-  # publishes no releases. home/dot_claude/rules/loom-kit.md governs updating,
-  # reinstalling or re-fetching the kit; each needs Ivan's direction.
+  # publishes no releases. home/dot_agents/skills/using-loom-kit-safely/SKILL.md
+  # and the loom-kit-guardrail global rule govern updating, reinstalling, or
+  # re-fetching the kit; each needs Ivan's direction.
   "loom",
 ]
 

@@ -1,0 +1,12 @@
+{{- $ctx := default . (get . "root") -}}
+{{- $bindingData := $ctx.gitIdentity -}}
+{{- if not (get $bindingData "publicFixture") -}}
+{{- $bindingData = include ".private-git-identities.toml.age" | decrypt | fromToml -}}
+{{- end -}}
+{{- $identityName := default $bindingData.selection.default (index $bindingData.selection.byHostname $ctx.chezmoi.hostname) -}}
+{{- $identity := index $bindingData.identities $identityName -}}
+{{- if eq $identityName $bindingData.selection.default -}}
+Ivan's default Git identity is `Ivan D Vasin <{{ $identity.email }}>`, his GitHub account is `nisavid`, and his default branch prefix is `{{ $identity.branchPrefix }}`. Unless a repository sets another convention, keep the host Git identity, make GitHub mutations through `nisavid`, and prefix new branches with `{{ $identity.branchPrefix }}`.
+{{- else -}}
+This host's Git identity is `Ivan D Vasin <{{ $identity.email }}>`, and its default branch prefix is `{{ $identity.branchPrefix }}`. Unless a repository sets another convention, keep the host Git identity, prefix new branches with `{{ $identity.branchPrefix }}`, and use the GitHub account the task or repository establishes.
+{{- end -}}

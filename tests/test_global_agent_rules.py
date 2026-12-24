@@ -1,0 +1,909 @@
+"""Consumer-contract BDD tests for single-source global agent rules.
+
+Verifies the real deployment seam (chezmoi apply / verify / dump in isolated
+disposable homes) across all six authorized harnesses:
+- Modular harnesses: Claude Code, Antigravity, Copilot CLI
+- Compiled flat harnesses: Codex, Pi, OpenCode
+
+Honors GLOBAL_AGENTS_POLICY_PUBLIC_ONLY=1 (CI / no local age key) as well as
+local full-decryption runs when unset or 0.
+"""
+
+from __future__ import annotations
+
+import json
+import os
+import re
+import shutil
+import stat
+import subprocess
+import tempfile
+import tomllib
+import unittest
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parents[1]
+SOURCE = ROOT / "home"
+MANIFEST_PATH = SOURCE / ".chezmoidata/global-rules.toml"
+LOCAL_INFERENCE_PATH = SOURCE / ".chezmoidata/local-inference.toml"
+CODEX_BUDGET_PATH = SOURCE / ".chezmoidata/codex-instructions.toml"
+CODEX_CONFIG_MODIFIER = SOURCE / "dot_codex/modify_private_config.toml.tmpl"
+ENCRYPTION_DOC = ROOT / "docs/ENCRYPTION.md"
+REPO_AGENTS_MD = ROOT / "AGENTS.md"
+CHEZMOIREMOVE = SOURCE / ".chezmoiremove"
+GLOBAL_RULES_TEMPLATES = SOURCE / ".chezmoitemplates/global-rules"
+GEMINI_MODIFIER = SOURCE / "dot_gemini/modify_GEMINI.md"
+
+PUBLIC_ONLY = os.environ.get("GLOBAL_AGENTS_POLICY_PUBLIC_ONLY", "0") == "1"
+
+ANTIGRAVITY_FILE_CAP_BYTES = 24_000
+ANTIGRAVITY_COMBINED_CAP_BYTES = 60_000  # 20,000-token rules budget at 3 B/token
+
+HARNESS_NEUTRAL_FORBIDDEN_TOKENS = (
+    "AskUserQuestion",
+    "request_user_input",
+    "request_user_input_async",
+    "ask_question",
+    "wrap_up",
+    "spawn_agent",
+    "codex exec",
+    "agy -p",
+)
+
+MODULAR_HARNESSES = {
+    "claude": ("dot_claude/rules", ".claude/rules", ".md"),
+    "antigravity": ("dot_gemini/config/rules", ".gemini/config/rules", ".md"),
+    "copilot": ("dot_copilot/instructions", ".copilot/instructions", ".instructions.md"),
+}
+
+FLAT_HARNESSES = {
+    "codex": ("dot_codex/private_AGENTS.md.tmpl", ".codex/AGENTS.md"),
+    "pi": ("dot_pi/agent/private_AGENTS.md.tmpl", ".pi/agent/AGENTS.md"),
+    "opencode": ("dot_config/opencode/private_AGENTS.md.tmpl", ".config/opencode/AGENTS.md"),
+}
+
+PRIVATE_RULE_ENVELOPES = (
+    ".private-cold-archive.md.age",
+    ".private-artifact-store.md.age",
+    ".private-git-identities.toml.age",
+)
+
+RETIRED_SOURCE_PATHS = (
+    "dot_gemini/AGENTS.md.tmpl",
+    "dot_gemini/config/private_AGENTS.md.tmpl",
+    "run_after_warn-gemini-cli-reads-agent-rules.sh",
+    "dot_claude/rules/loom-kit.md",
+    "dot_claude/rules/increment-definition.md.tmpl",
+    "dot_claude/rules/question-cards-stand-alone.md",
+    "dot_claude/rules/private_git-defaults.md.tmpl",
+    "dot_claude/rules/decisions-via-question-tool.md.tmpl",
+    ".chezmoitemplates/antigravity-gemini-md.tmpl",
+    ".chezmoitemplates/writing.tmpl",
+    ".chezmoitemplates/distinctive-typography.tmpl",
+    ".chezmoitemplates/git-checkpointing.tmpl",
+)
+
+REQUIRED_RETIRED_REMOVE_ENTRIES = (
+    ".gemini/AGENTS.md",
+    ".gemini/config/AGENTS.md",
+    ".claude/rules/context7.md",
+    ".cursor/rules/context7.mdc",
+    ".claude/rules/git-defaults.md",
+    ".claude/rules/loom-kit.md",
+    ".claude/rules/merge-methods.md",
+    ".claude/rules/review-before-shipping.md",
+    ".claude/rules/decisions-via-question-tool.md",
+    ".claude/rules/question-cards-stand-alone.md",
+    ".claude/rules/increment-definition.md",
+)
+
+
+def load_manifest() -> dict:
+    return tomllib.loads(MANIFEST_PATH.read_text(encoding="utf-8"))["globalRules"]
+
+
+def listed_inference_host() -> str:
+    return tomllib.loads(LOCAL_INFERENCE_PATH.read_text(encoding="utf-8"))["localInference"]["hosts"][0]
+
+
+def codex_budget_bytes() -> int:
+    return int(
+        tomllib.loads(CODEX_BUDGET_PATH.read_text(encoding="utf-8"))["codexInstructions"][
+            "projectDocMaxBytes"
+        ]
+    )
+
+
+def assert_fits_budget(actual_bytes: int, limit_bytes: int, label: str) -> None:
+    if actual_bytes > limit_bytes:
+        raise AssertionError(f"{label} is {actual_bytes} bytes, above the {limit_bytes}-byte budget")
+
+
+def modular_source_relpath(harness: str, rule: dict) -> str:
+    src_dir, _, suffix = MODULAR_HARNESSES[harness]
+    if rule["scope"] == "claude-only":
+        return f"{src_dir}/{rule['slug']}{suffix}"
+    prefix = "private_" if rule["privacy"] == "private" else ""
+    return f"{src_dir}/{prefix}{rule['slug']}{suffix}.tmpl"
+
+
+def modular_target_relpath(harness: str, rule: dict) -> str:
+    _, dst_dir, suffix = MODULAR_HARNESSES[harness]
+    return f"{dst_dir}/{rule['slug']}{suffix}"
+
+
+def rules_for_harness(rules: list[dict], harness: str) -> list[dict]:
+    if harness == "claude":
+        return [r for r in rules if r["scope"] in ("all", "claude-only")]
+    return [r for r in rules if r["scope"] == "all"]
+
+
+def parse_antigravity_frontmatter(text: str) -> tuple[dict[str, str], str]:
+    if not text.startswith("---\n"):
+        raise AssertionError("Antigravity rule must begin with YAML frontmatter delimiter '---'")
+    end_idx = text.find("\n---\n", 4)
+    if end_idx == -1:
+        raise AssertionError("Antigravity rule frontmatter is not closed with '---'")
+    raw_meta = text[4:end_idx]
+    body = text[end_idx + 5 :]
+    parsed: dict[str, str] = {}
+    for line in raw_meta.splitlines():
+        if not line.strip():
+            continue
+        if ":" not in line:
+            raise AssertionError(f"malformed frontmatter line: {line!r}")
+        key, raw_val = line.split(":", 1)
+        key = key.strip()
+        val = raw_val.strip()
+        if val.startswith('"') and val.endswith('"'):
+            val = json.loads(val)
+        parsed[key] = val
+    return parsed, body
+
+
+def extract_h2_sections(text: str) -> dict[str, str]:
+    sections: dict[str, str] = {}
+    current_heading: str | None = None
+    buf: list[str] = []
+    for line in text.splitlines():
+        if line.startswith("## "):
+            if current_heading is not None:
+                sections[current_heading] = "\n".join(buf).strip()
+            heading = line[3:]
+            if heading in sections:
+                raise AssertionError(f"duplicate H2 section heading: {heading!r}")
+            current_heading = heading
+            buf = []
+        elif current_heading is not None:
+            buf.append(line)
+    if current_heading is not None:
+        sections[current_heading] = "\n".join(buf).strip()
+    return sections
+
+
+def copy_global_rules_slice(dest_source: Path, include_envelopes: bool = False) -> None:
+    """Copy only the global-rules subset of home/ into a scratch chezmoi source."""
+    for rel_dir in (
+        ".chezmoidata",
+        ".chezmoitemplates/global-rules",
+        "dot_claude/rules",
+        "dot_gemini",
+        "dot_copilot",
+        "dot_pi",
+        "dot_config/opencode",
+    ):
+        src = SOURCE / rel_dir
+        if src.exists():
+            shutil.copytree(src, dest_source / rel_dir, dirs_exist_ok=True)
+    for rel_file in (
+        "dot_codex/private_AGENTS.md.tmpl",
+        ".chezmoiremove",
+        ".chezmoiignore",
+    ):
+        dst = dest_source / rel_file
+        dst.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copy2(SOURCE / rel_file, dst)
+    if include_envelopes:
+        for env_name in PRIVATE_RULE_ENVELOPES:
+            shutil.copy2(SOURCE / env_name, dest_source / env_name)
+
+
+class ChezmoiSandbox:
+    """Isolated chezmoi runner rooted in a disposable temp directory."""
+
+    def __init__(
+        self,
+        root: Path,
+        source: Path,
+        *,
+        age_identity: Path | None = None,
+    ) -> None:
+        self.root = root
+        self.source = source
+        self.home = root / "home"
+        self.runtime = root / "runtime"
+        self.home.mkdir(parents=True, exist_ok=True)
+        self.runtime.mkdir(parents=True, exist_ok=True)
+        self.config = self.runtime / "chezmoi.toml"
+        if age_identity is not None:
+            self.config.write_text(
+                f'encryption = "age"\n[age]\ncommand = "age"\nidentity = {json.dumps(str(age_identity))}\n',
+                encoding="utf-8",
+            )
+        else:
+            self.config.write_text("", encoding="utf-8")
+        self.env = os.environ | {
+            "HOME": str(self.home),
+            "XDG_CACHE_HOME": str(self.runtime / "cache"),
+            "XDG_CONFIG_HOME": str(self.home / ".config"),
+            "XDG_DATA_HOME": str(self.home / ".local/share"),
+            "XDG_STATE_HOME": str(self.runtime / "state"),
+            "CHEZMOI_CONFIG_FILE": str(self.config),
+        }
+
+    def run(
+        self,
+        args: list[str],
+        *,
+        override_data: dict | None = None,
+        stdin_text: str | None = None,
+        check: bool = True,
+    ) -> subprocess.CompletedProcess[str]:
+        cmd = [
+            "chezmoi",
+            "--no-tty",
+            "-S",
+            str(self.source),
+            "-D",
+            str(self.home),
+            "-c",
+            str(self.config),
+            "--cache",
+            str(self.runtime / "cache"),
+            "--persistent-state",
+            str(self.runtime / "state.boltdb"),
+            "--refresh-externals=never",
+        ]
+        if override_data is not None:
+            cmd.extend(["--override-data", json.dumps(override_data)])
+        cmd.extend(args)
+        result = subprocess.run(
+            cmd,
+            env=self.env,
+            input=stdin_text,
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        if check and result.returncode != 0:
+            raise AssertionError(
+                f"chezmoi failed (rc={result.returncode}): {' '.join(cmd)}\n"
+                f"stdout: {result.stdout}\nstderr: {result.stderr}"
+            )
+        return result
+
+    def run_bytes(
+        self,
+        args: list[str],
+        *,
+        stdin_bytes: bytes,
+    ) -> bytes:
+        cmd = [
+            "chezmoi",
+            "--no-tty",
+            "-S",
+            str(self.source),
+            "-D",
+            str(self.home),
+            "-c",
+            str(self.config),
+            "--cache",
+            str(self.runtime / "cache"),
+            "--persistent-state",
+            str(self.runtime / "state.boltdb"),
+            "--refresh-externals=never",
+            *args,
+        ]
+        result = subprocess.run(
+            cmd,
+            env=self.env,
+            input=stdin_bytes,
+            capture_output=True,
+            check=False,
+        )
+        if result.returncode != 0:
+            raise AssertionError(
+                f"chezmoi failed (rc={result.returncode}): {' '.join(cmd)}\n"
+                f"stderr: {result.stderr.decode('utf-8', errors='replace')}"
+            )
+        return result.stdout
+
+
+def default_override_data(hostname: str, *, public_fixture: bool) -> dict:
+    data: dict = {"chezmoi": {"os": "linux", "hostname": hostname}}
+    if public_fixture:
+        data["globalRules"] = {"publicFixture": True}
+        data["gitIdentity"] = {"publicFixture": True}
+    return data
+
+
+def default_age_identity() -> Path | None:
+    if PUBLIC_ONLY:
+        return None
+    candidate = Path.home() / ".config/age/key.txt"
+    if not candidate.is_file():
+        raise AssertionError(
+            f"local full-decryption test requires {candidate}; set GLOBAL_AGENTS_POLICY_PUBLIC_ONLY=1 to skip decryption"
+        )
+    return candidate
+
+
+def all_rule_source_paths(source: Path, rules: list[dict], *, public_only: bool = False) -> list[str]:
+    paths: list[str] = []
+    for harness in MODULAR_HARNESSES:
+        for rule in rules_for_harness(rules, harness):
+            if public_only and rule["privacy"] != "public":
+                continue
+            paths.append(str(source / modular_source_relpath(harness, rule)))
+    if not public_only:
+        for src_rel, _ in FLAT_HARNESSES.values():
+            paths.append(str(source / src_rel))
+    return paths
+
+
+class TestManifestAndSourceInventory(unittest.TestCase):
+    def test_manifest_schema_is_valid_and_production_safe(self) -> None:
+        manifest = load_manifest()
+        self.assertIs(manifest["publicFixture"], False)
+        rules = manifest["rules"]
+        self.assertTrue(rules)
+        seen_slugs: set[str] = set()
+        seen_headings: set[str] = set()
+        for rule in rules:
+            slug = rule["slug"]
+            self.assertRegex(slug, r"^[a-z0-9]+(?:-[a-z0-9]+)*$")
+            self.assertNotIn(slug, seen_slugs, f"duplicate slug {slug}")
+            seen_slugs.add(slug)
+            self.assertTrue(rule["heading"].strip())
+            self.assertNotIn(rule["heading"], seen_headings, f"duplicate heading {rule['heading']}")
+            seen_headings.add(rule["heading"])
+            self.assertIn(rule["privacy"], ("public", "private"))
+            self.assertIn(rule["scope"], ("all", "claude-only"))
+            self.assertIsInstance(rule["host_gated"], bool)
+            self.assertTrue(rule["description"].strip())
+
+    def test_template_collection_matches_manifest_exactly(self) -> None:
+        rules = load_manifest()["rules"]
+        expected = {f"{r['slug']}.md.tmpl" for r in rules if r["scope"] == "all"} | {
+            "_compile-flat.md.tmpl",
+            "_render-modular.md.tmpl",
+        }
+        actual = {p.name for p in GLOBAL_RULES_TEMPLATES.iterdir() if p.is_file()}
+        self.assertEqual(actual, expected)
+        for path in GLOBAL_RULES_TEMPLATES.iterdir():
+            self.assertEqual(stat.S_IMODE(path.stat().st_mode), 0o644, path)
+
+    def test_modular_harness_sources_match_manifest_with_no_twins_or_omissions(self) -> None:
+        rules = load_manifest()["rules"]
+        for harness, (src_dir_rel, _, _) in MODULAR_HARNESSES.items():
+            src_dir = SOURCE / src_dir_rel
+            self.assertTrue(src_dir.is_dir(), f"missing modular source dir {src_dir_rel}")
+            expected_files = {
+                Path(modular_source_relpath(harness, rule)).name
+                for rule in rules_for_harness(rules, harness)
+            }
+            actual_files = {p.name for p in src_dir.iterdir() if p.is_file()}
+            self.assertEqual(
+                actual_files,
+                expected_files,
+                f"{src_dir_rel} drifted from global-rules.toml",
+            )
+            for p in src_dir.iterdir():
+                self.assertFalse(p.is_symlink(), f"unexpected symlink {p}")
+                self.assertEqual(stat.S_IMODE(p.stat().st_mode), 0o644, f"mode must be 0644: {p}")
+
+    def test_flat_harness_sources_are_private_and_compiled_without_context7_blocks(self) -> None:
+        for harness, (src_rel, _) in FLAT_HARNESSES.items():
+            src_path = SOURCE / src_rel
+            self.assertTrue(src_path.is_file(), f"missing flat harness template {src_rel}")
+            self.assertEqual(stat.S_IMODE(src_path.stat().st_mode), 0o644, src_rel)
+            public_twin = src_path.with_name(src_path.name.removeprefix("private_"))
+            self.assertFalse(public_twin.exists(), f"colliding public twin exists: {public_twin}")
+            plain_twin = src_path.with_name(src_path.name.removesuffix(".tmpl"))
+            self.assertFalse(plain_twin.exists(), f"colliding plain twin exists: {plain_twin}")
+            content = src_path.read_text(encoding="utf-8")
+            self.assertIn("_compile-flat.md.tmpl", content)
+            self.assertIn(f'"{harness}"', content)
+            self.assertNotIn("<!-- context7 -->", content)
+
+    def test_retired_sources_are_absent_and_chezmoiremove_cleans_retired_targets(self) -> None:
+        for rel in RETIRED_SOURCE_PATHS:
+            self.assertFalse((SOURCE / rel).exists(), f"retired source still exists: home/{rel}")
+        remove_entries = {
+            line.strip()
+            for line in CHEZMOIREMOVE.read_text(encoding="utf-8").splitlines()
+            if line.strip() and not line.strip().startswith("#")
+        }
+        for retired_target in REQUIRED_RETIRED_REMOVE_ENTRIES:
+            self.assertIn(retired_target, remove_entries)
+        rules = load_manifest()["rules"]
+        active_targets: set[str] = set()
+        for harness in MODULAR_HARNESSES:
+            for rule in rules_for_harness(rules, harness):
+                active_targets.add(modular_target_relpath(harness, rule))
+        for _, dst_rel in FLAT_HARNESSES.values():
+            active_targets.add(dst_rel)
+        self.assertEqual(remove_entries & active_targets, set(), "chezmoiremove overlaps active rule targets")
+
+
+class TestDeploymentAndPermissions(unittest.TestCase):
+    def test_listed_host_deploys_all_six_harnesses_with_exact_modes_and_idempotency(self) -> None:
+        rules = load_manifest()["rules"]
+        host = listed_inference_host()
+        override = default_override_data(host, public_fixture=PUBLIC_ONLY)
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            scratch_source = root / "source"
+            copy_global_rules_slice(scratch_source, include_envelopes=not PUBLIC_ONLY)
+            box = ChezmoiSandbox(root / "run", scratch_source, age_identity=default_age_identity())
+            sources = all_rule_source_paths(scratch_source, rules)
+            box.run(["--source-path", "apply", "--parent-dirs", *sources], override_data=override)
+            box.run(["--source-path", "verify", *sources], override_data=override)
+
+            dump = json.loads(
+                box.run(["--source-path", "dump", "--format", "json", *sources], override_data=override).stdout
+            )
+            for harness in MODULAR_HARNESSES:
+                for rule in rules_for_harness(rules, harness):
+                    rel = modular_target_relpath(harness, rule)
+                    target = box.home / rel
+                    expected_mode = 0o600 if rule["privacy"] == "private" else 0o644
+                    self.assertTrue(target.is_file(), f"missing deployed rule {rel}")
+                    self.assertEqual(stat.S_IMODE(target.stat().st_mode), expected_mode, rel)
+                    self.assertIn(rel, dump)
+                    self.assertEqual(dump[rel]["perm"], expected_mode, rel)
+                    self.assertEqual(target.read_text(encoding="utf-8"), dump[rel]["contents"], rel)
+
+                    text = target.read_text(encoding="utf-8")
+                    if harness == "antigravity":
+                        meta, body = parse_antigravity_frontmatter(text)
+                        self.assertEqual(meta.get("trigger"), "always_on", rel)
+                        self.assertEqual(meta.get("description"), rule["description"], rel)
+                        self.assertTrue(body.lstrip("\n").startswith(f"# {rule['heading']}\n\n"), rel)
+                    elif harness == "copilot":
+                        self.assertFalse(text.startswith("---\n"), f"{rel} should not declare applyTo frontmatter")
+                        self.assertTrue(text.startswith(f"# {rule['heading']}\n\n"), rel)
+                    else:
+                        self.assertTrue(text.startswith(f"# {rule['heading']}\n\n"), rel)
+
+            for harness, (_, dst_rel) in FLAT_HARNESSES.items():
+                target = box.home / dst_rel
+                self.assertTrue(target.is_file(), f"missing flat harness target {dst_rel}")
+                self.assertEqual(stat.S_IMODE(target.stat().st_mode), 0o600, dst_rel)
+                self.assertIn(dst_rel, dump)
+                self.assertEqual(dump[dst_rel]["perm"], 0o600, dst_rel)
+                self.assertEqual(target.read_text(encoding="utf-8"), dump[dst_rel]["contents"], dst_rel)
+                self.assertIn("## Local Models\n\n", target.read_text(encoding="utf-8"), harness)
+
+    def test_unlisted_host_omits_host_gated_rules_cleanly(self) -> None:
+        rules = load_manifest()["rules"]
+        override = default_override_data("unlisted-test-host", public_fixture=PUBLIC_ONLY)
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            scratch_source = root / "source"
+            copy_global_rules_slice(scratch_source, include_envelopes=not PUBLIC_ONLY)
+            box = ChezmoiSandbox(root / "run", scratch_source, age_identity=default_age_identity())
+            sources = all_rule_source_paths(scratch_source, rules)
+            box.run(["--source-path", "apply", "--parent-dirs", *sources], override_data=override)
+            box.run(["--source-path", "verify", *sources], override_data=override)
+
+            for harness in MODULAR_HARNESSES:
+                for rule in rules_for_harness(rules, harness):
+                    target = box.home / modular_target_relpath(harness, rule)
+                    if rule["host_gated"]:
+                        self.assertFalse(target.exists(), f"host-gated rule deployed on unlisted host: {target}")
+                    else:
+                        self.assertTrue(target.is_file(), f"non-host-gated rule missing: {target}")
+
+            for harness, (_, dst_rel) in FLAT_HARNESSES.items():
+                text = (box.home / dst_rel).read_text(encoding="utf-8")
+                self.assertNotIn("## Local Models", text, harness)
+
+
+class TestSingleSourceParity(unittest.TestCase):
+    def test_all_six_harnesses_receive_identical_shared_bodies_and_correct_adapters(self) -> None:
+        rules = load_manifest()["rules"]
+        shared_rules = [r for r in rules if r["scope"] == "all"]
+        host = listed_inference_host()
+        override = default_override_data(host, public_fixture=PUBLIC_ONLY)
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            scratch_source = root / "source"
+            copy_global_rules_slice(scratch_source, include_envelopes=not PUBLIC_ONLY)
+            box = ChezmoiSandbox(root / "run", scratch_source, age_identity=default_age_identity())
+            sources = all_rule_source_paths(scratch_source, rules)
+            box.run(["--source-path", "apply", "--parent-dirs", *sources], override_data=override)
+
+            modular_bodies: dict[str, dict[str, str]] = {h: {} for h in MODULAR_HARNESSES}
+            for harness in MODULAR_HARNESSES:
+                for rule in shared_rules:
+                    raw = (box.home / modular_target_relpath(harness, rule)).read_text(encoding="utf-8")
+                    self.assertNotIn("@[", raw, f"stray Antigravity include syntax in {harness}/{rule['slug']}")
+                    self.assertNotIn("<!-- context7 -->", raw)
+                    content = parse_antigravity_frontmatter(raw)[1].lstrip("\n") if harness == "antigravity" else raw
+                    heading_prefix = f"# {rule['heading']}\n\n"
+                    self.assertTrue(content.startswith(heading_prefix))
+                    body = content.removeprefix(heading_prefix).strip()
+                    self.assertTrue(body, f"empty body for {harness}/{rule['slug']}")
+                    modular_bodies[harness][rule["slug"]] = body
+
+            flat_sections: dict[str, dict[str, str]] = {}
+            for harness, (_, dst_rel) in FLAT_HARNESSES.items():
+                raw = (box.home / dst_rel).read_text(encoding="utf-8")
+                self.assertNotIn("@[", raw)
+                self.assertNotIn("<!-- context7 -->", raw)
+                sections = extract_h2_sections(raw)
+                self.assertEqual(
+                    list(sections.keys()),
+                    [r["heading"] for r in shared_rules],
+                    f"{harness} section order or set drifted from manifest",
+                )
+                flat_sections[harness] = sections
+
+            for rule in shared_rules:
+                slug = rule["slug"]
+                heading = rule["heading"]
+                if slug == "operator-attention":
+                    self.assertIn("`AskUserQuestion`", modular_bodies["claude"][slug])
+                    self.assertIn("`wrap_up`", modular_bodies["claude"][slug])
+                    self.assertIn("`ask_question`", modular_bodies["antigravity"][slug])
+                    self.assertIn("`request_user_input_async`", flat_sections["codex"][heading])
+                    self.assertIn("`request_user_input`", flat_sections["codex"][heading])
+                    for generic_body in (
+                        modular_bodies["copilot"][slug],
+                        flat_sections["pi"][heading],
+                        flat_sections["opencode"][heading],
+                    ):
+                        for tool_token in ("AskUserQuestion", "request_user_input", "ask_question", "wrap_up"):
+                            self.assertNotIn(tool_token, generic_body)
+                    # All six harnesses must share the same core attention paragraphs (including wait-by-default).
+                    core = modular_bodies["claude"][slug].split("\n\n")[:2]
+                    for other_body in (
+                        modular_bodies["antigravity"][slug],
+                        modular_bodies["copilot"][slug],
+                        flat_sections["codex"][heading],
+                        flat_sections["pi"][heading],
+                        flat_sections["opencode"][heading],
+                    ):
+                        self.assertEqual(other_body.split("\n\n")[:2], core)
+                else:
+                    canonical_body = modular_bodies["claude"][slug]
+                    self.assertEqual(modular_bodies["antigravity"][slug], canonical_body, slug)
+                    self.assertEqual(modular_bodies["copilot"][slug], canonical_body, slug)
+                    self.assertEqual(flat_sections["codex"][heading], canonical_body, slug)
+                    self.assertEqual(flat_sections["pi"][heading], canonical_body, slug)
+                    self.assertEqual(flat_sections["opencode"][heading], canonical_body, slug)
+                    for token in HARNESS_NEUTRAL_FORBIDDEN_TOKENS:
+                        self.assertNotIn(
+                            token,
+                            canonical_body,
+                            f"shared neutral rule {slug} must not mention harness-specific token {token!r}",
+                        )
+
+    def test_sentinel_edit_in_canonical_rule_propagates_to_all_six_harnesses(self) -> None:
+        sentinel = "SENTINEL-SINGLE-SOURCE-PROPAGATION-9F3C2A"
+        rules = load_manifest()["rules"]
+        override = default_override_data(listed_inference_host(), public_fixture=True)
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            scratch_source = root / "source"
+            copy_global_rules_slice(scratch_source)
+            target_tmpl = scratch_source / ".chezmoitemplates/global-rules/personal-voice.md.tmpl"
+            target_tmpl.write_text(
+                target_tmpl.read_text(encoding="utf-8").rstrip() + f"\n\n{sentinel}\n",
+                encoding="utf-8",
+            )
+            box = ChezmoiSandbox(root / "run", scratch_source)
+            sources = all_rule_source_paths(scratch_source, rules)
+            box.run(["--source-path", "apply", "--parent-dirs", *sources], override_data=override)
+
+            for harness in MODULAR_HARNESSES:
+                path = box.home / modular_target_relpath(
+                    harness, next(r for r in rules if r["slug"] == "personal-voice")
+                )
+                self.assertEqual(path.read_text(encoding="utf-8").count(sentinel), 1, harness)
+            for harness, (_, dst_rel) in FLAT_HARNESSES.items():
+                path = box.home / dst_rel
+                self.assertEqual(path.read_text(encoding="utf-8").count(sentinel), 1, harness)
+
+
+class TestPrivacyAndCanaryIsolation(unittest.TestCase):
+    def test_public_targets_render_with_no_age_key_and_no_public_fixture_override(self) -> None:
+        rules = load_manifest()["rules"]
+        host = listed_inference_host()
+        override = {"chezmoi": {"os": "linux", "hostname": host}}
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            scratch_source = root / "source"
+            copy_global_rules_slice(scratch_source, include_envelopes=False)
+            box = ChezmoiSandbox(root / "run", scratch_source, age_identity=None)
+            public_sources = all_rule_source_paths(scratch_source, rules, public_only=True)
+            public_targets = [
+                box.home / modular_target_relpath(harness, rule)
+                for harness in MODULAR_HARNESSES
+                for rule in rules_for_harness(rules, harness)
+                if rule["privacy"] == "public"
+            ]
+            box.run(["--source-path", "apply", "--parent-dirs", *public_sources], override_data=override)
+            for target_path in public_targets:
+                text = target_path.read_text(encoding="utf-8")
+                self.assertNotIn("decrypt", text)
+                self.assertNotIn(".private-", text)
+                self.assertNotRegex(text, r"/(?:Users|home)/[A-Za-z0-9._-]+/")
+
+    def test_canary_secrets_in_public_fixture_stay_confined_to_mode_0600_targets(self) -> None:
+        canaries = {
+            "cold-archive": "CANARY-COLD-ARCHIVE-SECRET-7B1E",
+            "artifact-store": "CANARY-ARTIFACT-STORE-SECRET-4D9A",
+            "email": "canary-private@example.invalid",
+            "branch": "canary-prefix/",
+        }
+        rules = load_manifest()["rules"]
+        override = {
+            "chezmoi": {"os": "linux", "hostname": listed_inference_host()},
+            "globalRules": {
+                "publicFixture": True,
+                "fixtureBodies": {
+                    "cold-archive": f"Private body {canaries['cold-archive']}.",
+                    "artifact-store": f"Private body {canaries['artifact-store']}.",
+                },
+            },
+            "gitIdentity": {
+                "publicFixture": True,
+                "selection": {"default": "personal", "byHostname": {}},
+                "identities": {
+                    "personal": {
+                        "email": canaries["email"],
+                        "editorTarget": "cursor",
+                        "branchPrefix": canaries["branch"],
+                        "noTracking": False,
+                    }
+                },
+            },
+        }
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            scratch_source = root / "source"
+            copy_global_rules_slice(scratch_source, include_envelopes=False)
+            box = ChezmoiSandbox(root / "run", scratch_source)
+            sources = all_rule_source_paths(scratch_source, rules)
+            box.run(["--source-path", "apply", "--parent-dirs", *sources], override_data=override)
+            self._assert_canary_confinement(box.home, rules, canaries)
+
+    def test_real_age_encrypted_canaries_stay_confined_to_mode_0600_targets(self) -> None:
+        if not (shutil.which("age") and shutil.which("age-keygen")):
+            self.skipTest("age tooling unavailable on PATH")
+        canaries = {
+            "cold-archive": "CANARY-AGE-COLD-ARCHIVE-8E2C",
+            "artifact-store": "CANARY-AGE-ARTIFACT-STORE-5F1B",
+            "email": "canary-age-id@example.invalid",
+            "branch": "canary-age/",
+        }
+        rules = load_manifest()["rules"]
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            key_file = root / "test-age.key"
+            subprocess.run(["age-keygen", "-o", str(key_file)], capture_output=True, check=True)
+            key_file.chmod(0o600)
+            recipient = subprocess.check_output(["age-keygen", "-y", str(key_file)], text=True).strip()
+
+            scratch_source = root / "source"
+            copy_global_rules_slice(scratch_source)
+            payloads = {
+                ".private-cold-archive.md.age": f"Encrypted archive rule {canaries['cold-archive']}.\n",
+                ".private-artifact-store.md.age": f"Encrypted store rule {canaries['artifact-store']}.\n",
+                ".private-git-identities.toml.age": (
+                    '[selection]\ndefault = "personal"\n[selection.byHostname]\n'
+                    '[identities.personal]\n'
+                    f'email = "{canaries["email"]}"\n'
+                    'editorTarget = "cursor"\n'
+                    f'branchPrefix = "{canaries["branch"]}"\n'
+                    "noTracking = false\n"
+                ),
+            }
+            for filename, plaintext in payloads.items():
+                subprocess.run(
+                    ["age", "-r", recipient, "-o", str(scratch_source / filename)],
+                    input=plaintext,
+                    text=True,
+                    capture_output=True,
+                    check=True,
+                )
+
+            box = ChezmoiSandbox(root / "run", scratch_source, age_identity=key_file)
+            override = {"chezmoi": {"os": "linux", "hostname": listed_inference_host()}}
+            sources = all_rule_source_paths(scratch_source, rules)
+            box.run(["--source-path", "apply", "--parent-dirs", *sources], override_data=override)
+            self._assert_canary_confinement(box.home, rules, canaries)
+
+    def _assert_canary_confinement(self, home: Path, rules: list[dict], canaries: dict[str, str]) -> None:
+        all_canary_values = tuple(canaries.values())
+        for harness in MODULAR_HARNESSES:
+            for rule in rules_for_harness(rules, harness):
+                path = home / modular_target_relpath(harness, rule)
+                text = path.read_text(encoding="utf-8")
+                mode = stat.S_IMODE(path.stat().st_mode)
+                if rule["privacy"] == "public":
+                    self.assertEqual(mode, 0o644, path)
+                    for value in all_canary_values:
+                        self.assertNotIn(value, text, f"canary leaked into public target {path}")
+                else:
+                    self.assertEqual(mode, 0o600, path)
+                    if rule["slug"] == "cold-archive":
+                        self.assertIn(canaries["cold-archive"], text)
+                    elif rule["slug"] == "artifact-store":
+                        self.assertIn(canaries["artifact-store"], text)
+                    elif rule["slug"] == "git-identity-defaults":
+                        self.assertIn(canaries["email"], text)
+                        self.assertIn(canaries["branch"], text)
+
+        for _, dst_rel in FLAT_HARNESSES.values():
+            path = home / dst_rel
+            self.assertEqual(stat.S_IMODE(path.stat().st_mode), 0o600, path)
+            text = path.read_text(encoding="utf-8")
+            for value in all_canary_values:
+                self.assertIn(value, text, f"missing private canary in flat target {dst_rel}")
+
+    def test_repo_agents_md_and_encryption_doc_inventory_are_hygienic(self) -> None:
+        repo_agents = REPO_AGENTS_MD.read_text(encoding="utf-8")
+        self.assertNotRegex(repo_agents, r"/(?:Users|home)/[A-Za-z0-9._-]+/")
+        self.assertNotRegex(repo_agents, r"[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}")
+        self.assertIn("## Cross-Harness Work", repo_agents)
+        self.assertIn("## Mislabeled Versions", repo_agents)
+
+        enc_doc = ENCRYPTION_DOC.read_text(encoding="utf-8")
+        self.assertNotIn("run_after_warn-gemini-cli-reads-agent-rules.sh", enc_doc)
+        self.assertNotIn("home/dot_gemini/config/private_AGENTS.md.tmpl", enc_doc)
+        for env_name in PRIVATE_RULE_ENVELOPES:
+            self.assertIn(f"home/{env_name}", enc_doc)
+        for target_ref in (
+            "~/.claude/rules/artifact-store.md",
+            "~/.gemini/config/rules/artifact-store.md",
+            "~/.copilot/instructions/artifact-store.instructions.md",
+            "~/.claude/rules/cold-archive.md",
+            "~/.gemini/config/rules/cold-archive.md",
+            "~/.copilot/instructions/cold-archive.instructions.md",
+            "~/.claude/rules/git-identity-defaults.md",
+            "~/.gemini/config/rules/git-identity-defaults.md",
+            "~/.copilot/instructions/git-identity-defaults.instructions.md",
+            "~/.codex/AGENTS.md",
+            "~/.pi/agent/AGENTS.md",
+            "~/.config/opencode/AGENTS.md",
+        ):
+            self.assertIn(target_ref, enc_doc)
+
+
+class TestRuntimeBudgets(unittest.TestCase):
+    def test_budget_checker_boundary_qualification(self) -> None:
+        assert_fits_budget(100, 100, "boundary fixture")
+        with self.assertRaisesRegex(AssertionError, r"101 bytes, above the 100-byte budget"):
+            assert_fits_budget(101, 100, "boundary fixture")
+
+    def test_codex_and_antigravity_stay_within_runtime_budgets(self) -> None:
+        self.assertEqual(
+            CODEX_CONFIG_MODIFIER.read_text(encoding="utf-8").count(".codexInstructions.projectDocMaxBytes"),
+            1,
+        )
+        codex_limit = codex_budget_bytes()
+        self.assertGreater(codex_limit, 0)
+
+        rules = load_manifest()["rules"]
+        override = default_override_data(listed_inference_host(), public_fixture=PUBLIC_ONLY)
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            scratch_source = root / "source"
+            copy_global_rules_slice(scratch_source, include_envelopes=not PUBLIC_ONLY)
+            box = ChezmoiSandbox(root / "run", scratch_source, age_identity=default_age_identity())
+            sources = all_rule_source_paths(scratch_source, rules)
+            box.run(["--source-path", "apply", "--parent-dirs", *sources], override_data=override)
+
+            codex_bytes = (box.home / ".codex/AGENTS.md").stat().st_size
+            assert_fits_budget(codex_bytes, codex_limit, "Codex AGENTS.md")
+
+            antigravity_total = 0
+            for rule in rules_for_harness(rules, "antigravity"):
+                path = box.home / modular_target_relpath("antigravity", rule)
+                size = path.stat().st_size
+                assert_fits_budget(size, ANTIGRAVITY_FILE_CAP_BYTES, f"Antigravity {rule['slug']}")
+                antigravity_total += size
+            assert_fits_budget(antigravity_total, ANTIGRAVITY_COMBINED_CAP_BYTES, "Antigravity combined rules")
+
+
+class TestGeminiMdMigration(unittest.TestCase):
+    BEGIN = "<!-- dotfiles global agent rules: begin -->"
+    END = "<!-- dotfiles global agent rules: end -->"
+    C7 = "<!-- context7 -->"
+
+    def _run_modifier(self, stdin_text: str) -> str:
+        with tempfile.TemporaryDirectory() as tmp:
+            box = ChezmoiSandbox(Path(tmp), SOURCE)
+            out = box.run_bytes(
+                ["execute-template", "--with-stdin", "--file", str(GEMINI_MODIFIER)],
+                stdin_bytes=stdin_text.encode("utf-8"),
+            )
+            return out.decode("utf-8")
+
+    def test_strips_retired_managed_and_context7_blocks_while_preserving_foreign_content(self) -> None:
+        managed = f"{self.BEGIN}\nretired dotfiles rule\n{self.END}\n"
+        c7 = f"{self.C7}\nretired context7 block\n{self.C7}\n"
+        foreign = "# Personal Notes\n\nKeep mentions of <!-- context7 --> inline.\n"
+
+        cases = {
+            "empty": ("", ""),
+            "managed_and_context7_only": (f"{managed}\n{c7}", ""),
+            "managed_and_context7_with_extra_blank_lines": (f"{managed}\n\n\n{c7}\n\n", ""),
+            "context7_only": (c7, ""),
+            "foreign_only": (foreign, foreign),
+            "managed_c7_then_foreign": (f"{managed}\n{c7}\n{foreign}", foreign),
+            "foreign_before_and_after": (f"intro\n\n{managed}\n{c7}\noutro\n", "intro\n\noutro\n"),
+            "trailing_spaces_on_end_marker": (
+                f"{self.BEGIN}\nstale\n{self.END} \t\n\n{foreign}",
+                foreign,
+            ),
+            "end_marker_at_eof": (
+                f"intro\n\n{self.BEGIN}\nstale\n{self.END}",
+                "intro\n\n",
+            ),
+            "crlf_blocks_and_foreign": (
+                f"{self.BEGIN}\r\nstale\r\n{self.END}\r\n\r\n"
+                f"{self.C7}\r\nc7\r\n{self.C7}\r\n\r\n"
+                "custom\r\nline\r\n",
+                "custom\r\nline\r\n",
+            ),
+        }
+        for name, (src, expected) in cases.items():
+            with self.subTest(case=name):
+                once = self._run_modifier(src)
+                self.assertEqual(once, expected)
+                twice = self._run_modifier(once)
+                self.assertEqual(twice, expected, f"not idempotent for {name}")
+
+    def test_chezmoi_apply_and_verify_handle_fresh_retired_only_and_foreign_gemini_md(self) -> None:
+        managed = f"{self.BEGIN}\nretired rule\n{self.END}\n"
+        c7 = f"{self.C7}\nretired c7\n{self.C7}\n"
+        foreign = "user custom note\n"
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            scratch_source = root / "source"
+            (scratch_source / "dot_gemini").mkdir(parents=True)
+            shutil.copy2(GEMINI_MODIFIER, scratch_source / "dot_gemini/modify_GEMINI.md")
+
+            box = ChezmoiSandbox(root / "run", scratch_source)
+            gemini_md = box.home / ".gemini/GEMINI.md"
+
+            # 1. Fresh host: creates nothing and verifies cleanly.
+            box.run(["apply"])
+            self.assertFalse(gemini_md.exists())
+            box.run(["verify"])
+
+            # 2. Legacy file holding only retired blocks: cleanly removed on apply.
+            gemini_md.parent.mkdir(parents=True, exist_ok=True)
+            gemini_md.write_text(f"{managed}\n{c7}", encoding="utf-8")
+            gemini_md.chmod(0o644)
+            box.run(["apply", "--force"])
+            self.assertFalse(gemini_md.exists())
+            box.run(["verify"])
+
+            # 3. Legacy file with foreign content: preserves foreign bytes & mode 0644 idempotently.
+            gemini_md.write_text(f"{managed}\n{c7}\n{foreign}", encoding="utf-8")
+            gemini_md.chmod(0o644)
+            box.run(["apply", "--force"])
+            self.assertEqual(gemini_md.read_text(encoding="utf-8"), foreign)
+            self.assertEqual(stat.S_IMODE(gemini_md.stat().st_mode), 0o644)
+            box.run(["verify"])
+
+
+if __name__ == "__main__":
+    unittest.main()
