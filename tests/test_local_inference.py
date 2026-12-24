@@ -78,7 +78,9 @@ class DataAndRecordTests(unittest.TestCase):
     def test_record_tells_no_agent_to_start_stop_or_restart_a_server(self) -> None:
         record = " ".join(RECORD.read_text().split())
         for text in ("Do not start a model server.", "Never stop or restart a server.",
-                     "ask the Local Inference stack for a turn before you send requests"):
+                     "ask the Local Inference stack for a turn before you send requests",
+                     "If a request produces no new tokens for five minutes, stop sending",
+                     "has not been shown for the maintainer's servers"):
             self.assertIn(text, record)
         for command in ("gufo serve", "gufo model install", "systemd-run", "systemctl"):
             self.assertNotIn(command, record)
@@ -120,7 +122,8 @@ class GlobalRuleTests(unittest.TestCase):
         self.assertTrue(rule.startswith("# Local Models\n\n"))
         for text in (local["goTo"]["runtime"].title(), local["goTo"]["model"],
                      str(RECORD.relative_to(ROOT)), "nisavid/dotfiles", "Ollama",
-                     "Don't start a model server", "for a turn before you send requests",
+                     "Don't start a model server",
+                     "Ask the Local Inference stack for a turn before you send requests",
                      "never stop or restart a server"):
             self.assertIn(text, rule)
 

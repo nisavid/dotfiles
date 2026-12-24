@@ -18,9 +18,9 @@ on one.
 The choice rests on a retired setup, in which a task started its own server:
 Gufo 0.42.0, the Unsloth UD-Q4_K_XL weights with their DFlash2 drafter, at
 `http://127.0.0.1:8646/v1`, model id `Qwen4-35B-A3B`, with a 131,072-token
-context. Every measurement in this record was taken on that setup. The
-maintainer's servers are set up differently, and their settings are not
-recorded here yet.
+context. The Gufo results in this record come from that version and those weights, at
+the context each one states; none was taken on the maintainer's servers, which
+are set up differently. Their settings are not recorded here yet.
 
 An agent that needs a local model uses the go-to. An installed runtime or a
 running service is not a route. In particular, Ollama is not a route for
@@ -122,8 +122,16 @@ access, ask the Local Inference stack for a turn before you send requests: one
 user at a time. Never stop or restart a server. If a request produces no new
 tokens for five minutes, stop sending and tell the Local Inference stack.
 
-The stack gives the server's address with the turn. Thinking is on by
-default. Send `"reasoning_effort": "none"` to turn it off, and
+Stream long requests, so that you can see whether tokens arrive. A server that
+answers `/ready` can still be stalled. If you cannot reach the stack, send
+nothing and tell whoever gave you the task.
+
+The no-prompt-logging result under [Smoke checks](#smoke-checks) was measured
+on the retired setup and has not been shown for the maintainer's servers. Ask
+the Local Inference stack before you send private text.
+
+With the turn, get the server's address, model id, and context limit. Thinking
+is on by default. Send `"reasoning_effort": "none"` to turn it off, and
 `"response_format": {"type": "json_schema", ...}` for structured answers.
 
 ## Harnesses
@@ -147,10 +155,10 @@ rule file for them
 ([#425](https://github.com/nisavid/dotfiles/issues/425) tracks rules for more
 harnesses).
 
-Only the go-to is wired into harnesses. Radiance and HRX Loom are recorded
-but not wired: neither has a lasting install or serve command here, two 35B
-models may not fit on the GPU together, and #646's acceptance asks harnesses to
-use the go-to. Point a harness at either by hand if wanted.
+Only the go-to is wired into harnesses. Radiance and HRX Loom are recorded but
+not wired: neither has a lasting install or serve command here, two 35B models
+may not fit on the GPU together, and #646's acceptance asks harnesses to use
+the go-to.
 
 The Codex and OpenCode entries, and the data file, still hold the retired
 setup's address, `http://127.0.0.1:8646/v1`, where nothing now runs. Calling
@@ -165,7 +173,7 @@ Hatchery's.
 Codex's own prompt is large. Its first request in a fresh session was 8,915
 input tokens from an empty Codex home and 18,687 with this host's global
 `AGENTS.md`. That leaves out MCP tool schemas, which the measurement did not
-include. The 131,072-token context leaves room for that and for history.
+include. The retired setup's 131,072-token context left room for that and for history.
 
 Codex reaches out on its own. With its update check, analytics, feedback,
 and web search turned off in the test's own `config.toml` (this repository
@@ -186,17 +194,18 @@ The go-to changes only on evidence measured on this host and cited here. A
 figure that a project publishes about itself can prompt a look. It never
 decides.
 
-Every candidate first passes the smoke checks above. A candidate then
-replaces the go-to when, measured by the same protocol on the same host, it
-fails no check, shows no material loss in answer quality, and shows at least
-one meaningful gain in answer quality, time to answer, or memory left for the
-rest of the host. The thresholds for "material" and "meaningful" are fixed
-before the comparison and recorded with the result. A measure nobody has
-taken counts as not shown, never as no loss. A candidate that gains on one
-measure and loses on another, or whose answer quality has not been measured,
-does not replace the go-to by this rule: that choice goes to Ivan. The one
-exception is a repair, and where nothing has been measured a repair is the
-only change this rule allows.
+Every candidate first passes the smoke checks above. Arrange any candidate run
+with the Local Inference stack first; the rule against starting a server covers
+candidates too. A candidate then replaces the go-to when, measured by the same
+protocol on the same host, it fails no check, shows no material loss in answer
+quality, and shows at least one meaningful gain in answer quality, time to
+answer, or memory left for the rest of the host. The thresholds for "material"
+and "meaningful" are fixed before the comparison and recorded with the result.
+A measure nobody has taken counts as not shown, never as no loss. A candidate
+that gains on one measure and loses on another, or whose answer quality has not
+been measured, does not replace the go-to by this rule: that choice goes to
+Ivan. The one exception is a repair, and where nothing has been measured a
+repair is the only change this rule allows.
 
 A repair is a change made because the go-to has stopped meeting a
 requirement: it fails a smoke check, it fails in use with no workaround, or
@@ -207,8 +216,9 @@ evaluation panel exists (phase 4 of the map), few measurements exist, so
 most changes before then will be repairs.
 
 The maintainer sets the servers' serving options. A change of runtime, model,
-or quantization, repair or not, also needs Ivan's approval. Nothing switches
-by itself: each change is one reviewed edit to the table, the reasons, and the data file.
+or quantization, repair or not, also needs Ivan's approval. Nothing switches by
+itself: each change is one reviewed edit to the table, the reasons, and the
+data file.
 
 Look again when any of these happens: the go-to fails in use; a new version
 of the go-to's own runtime is installed; a runtime release that adds
