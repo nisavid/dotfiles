@@ -34,16 +34,18 @@ Library
 
 {{ if ne .chezmoi.os "linux" }}
 # The provider selector, the systemd user units, the build-tool shims that run
-# builds in builds.slice, with the makepkg setting that goes with them, and the
-# memory telemetry collector that memory-telemetry.service runs are Linux
-# session integrations. So is the headless sway display for Claude Desktop
-# computer use: its sway config, its link helper, and the script that enables
-# its unit.
+# builds in builds.slice, with the makepkg setting that goes with them, the
+# memory telemetry collector that memory-telemetry.service runs, and the
+# notifier that claude-data-disk-check.service runs, with the script that
+# starts its timer, are Linux session integrations. So is the headless sway
+# display for Claude Desktop computer use: its sway config, its link helper,
+# and the script that enables its unit.
 .config/claude-display2-sway
 .config/environment.d/98-proton-pass.conf
 .config/pacman/makepkg.conf
 .config/systemd
 .local/bin/claude-display2-link
+.local/bin/claude-data-disk-check-notify
 .local/bin/cmake
 .local/bin/github-rate-limit
 .local/bin/makepkg
@@ -53,6 +55,7 @@ Library
 .local/bin/standing-resource-admission
 .local/lib/builds-slice
 enable-claude-display2-sway.sh
+start-claude-data-disk-check.sh
 
 # Only Linux desktops read freedesktop desktop entries. These trees hold the
 # protonpass:// and claude-cli:// scheme handlers and the Claude Desktop login
@@ -61,6 +64,12 @@ enable-claude-display2-sway.sh
 # them.
 .config/autostart
 .local/share/applications
+{{ end }}
+
+{{ if not (and (get . "localInference") (has .chezmoi.hostname .localInference.hosts)) }}
+# Listed hosts only (dotfiles#646); ignore leaves an existing file on a host
+# removed from the list, as docs/local-inference/README.md says.
+.codex/local-inference.config.toml
 {{ end }}
 
 {{ if not (and (eq .chezmoi.os "linux") (get (default (dict) (get . "codexQuotaSafeguard")) "enabled")) }}

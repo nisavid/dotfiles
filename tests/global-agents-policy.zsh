@@ -56,6 +56,7 @@ gemini_warning_script="$source_root/run_after_warn-gemini-cli-reads-agent-rules.
 policy_section_partials=(
   development-work.tmpl git-publication.tmpl writing.tmpl question-follow-through.tmpl
   checklists.tmpl delegation.tmpl tool-routing.tmpl captures-and-sites.tmpl general-policy.tmpl
+  local-models.tmpl
 )
 rendered=$(mktemp "${TMPDIR:-/tmp}/global-agents-policy.XXXXXX")
 antigravity_scratch=$(mktemp -d "${TMPDIR:-/tmp}/global-agents-antigravity.XXXXXX")
@@ -263,7 +264,7 @@ assert_plain_claude_rule "Claude question-cards rule" \
 
 assert_plain_claude_rule "Claude Auto-fix rule" \
   dot_claude/rules/auto-fix.md .claude/rules/auto-fix.md \
-  158985e313594ddd9daa191b9c43841fe7fee803fdb26a13e01f0b2dd584ff13
+  12a32695c537acf19ca3d3c1d35850f274759d48d38bb67c6ca486c348fd16d8
 
 # Only Claude loads the Loom kit here, as skills, so its rule is a plain
 # Claude-only file, for use of the kit and for work that changes the kit's
@@ -317,6 +318,13 @@ if [[ ${GLOBAL_AGENTS_POLICY_PUBLIC_ONLY:-0} == 1 ]]; then
   chmod 644 "$render_antigravity_private_template"
   cp -p -- "$source_root/.chezmoiignore" "$render_fixture/.chezmoiignore"
   mkdir -m 700 "$render_fixture/.chezmoidata"
+  # The local-models rule renders only on a listed host. List this one, so CI
+  # renders and checks the section too.
+  test_host=$(chezmoi -S "$source_root" execute-template '{{ .chezmoi.hostname }}')
+  sed "s/^hosts = .*/hosts = [\"$test_host\"]/" \
+    "$source_root/.chezmoidata/local-inference.toml" > "$render_fixture/.chezmoidata/local-inference.toml"
+  grep -Fxq "hosts = [\"$test_host\"]" "$render_fixture/.chezmoidata/local-inference.toml" ||
+    fail "public fixture did not list the test host for local inference"
   sed 's/^publicFixture = false$/publicFixture = true/' \
     "$source_root/.chezmoidata/git-identity.toml" > "$render_fixture/.chezmoidata/git-identity.toml"
   grep -Fxq 'publicFixture = true' "$render_fixture/.chezmoidata/git-identity.toml" ||
@@ -700,11 +708,11 @@ awk '
 assert_partial_carried_once "$review" "review policy" "$template" "$claude_review_rule_template"
 
 # One entry per paragraph of the partial. Each paragraph is its sentences
-# joined by spaces; the four rules are one line apiece.
+# joined by spaces; the five rules are one line apiece.
 review_overview=(
   'Review code, configuration, and protected paths before they ship.'
   'Agent-instruction files (`SKILL.md`, `AGENTS.md`, rule files, and prompt templates) count as configuration.'
-  'Docs-only and typo changes outside protected paths are exempt.'
+  'Docs-only and typo changes outside protected paths are exempt from code review (rules 1–4), but rule 5 still applies to their pull requests.'
   'A trivial or mechanical change needs one review pass; a substantive change needs the review-and-revise loop in rule 4.'
 )
 review_rule_1_parts=(
@@ -715,22 +723,34 @@ review_rule_3_parts=(
   "3. Fixes for review feedback get an independent review before they're pushed."
   'When a change is too broad to review well, recommend splitting, deferring, or narrowing it.'
 )
+review_rule_5_parts=(
+  '5. Don'"'"'t open a pull request as ready for review, move one there, publish a substantive edit to a ready pull request'"'"'s title or description, or recommend the pull request to Ivan or a reviewer as ready to merge without a current clean cold read of the title and description as they stand or will be published.'
+  'Only a substantive edit (changing claims, scope, or structure, including a checkbox tick that asserts a new verification or result) makes a prior read stale; mechanical fixes (correcting a typo or repairing a broken link) do not, so a merge recommendation on unchanged or mechanically edited text keeps its prior clean read.'
+  'Keep the description about the current change, not its review: state in the description itself what changes, why, where to start reviewing, what was verified and its result, and what is left; leave diff walkthroughs to the code and commits, review exchanges to the review thread, and raw logs or exhaustive detail to a linked comment.'
+  'Run each cold read in a new subagent given only the title and description (the subagent must not inspect the repository, diff, or review history) to check whether a reviewer can learn those five points and to flag anything unclear, repetitive, or better kept elsewhere.'
+  'A cold read is clean when it finishes within that isolation with no valid findings.'
+  'When it raises findings, an adjudicator subagent separate from the author and cold reader, given those findings and the same title and description the cold reader saw, decides which are valid; a finding is valid only if substantiated against that text as a missing or unclear fact a reviewer needs, repetition, or material that belongs elsewhere, not subjective preference or a misreading.'
+  'Only valid findings require an edit.'
+  'A valid finding against text that a tool requires verbatim needs no edit, and once it is recorded on a ticket as a defect of that tool (in the tool'"'"'s tracker, or in the repository'"'"'s when the tool has none), it no longer blocks a clean cold read.'
+  'To fix a valid finding against the title or description, whether from code review or a cold read, rewrite, narrow, or cut challenged text instead of stacking qualifiers; add text only for a missing fact a reviewer needs, and cut or move anything that no longer earns its place.'
+)
 review_independence=(
-  "Reviews are independent: run Tricritical's \`review\`, or \`loop\` for rule 4, so its critics (\`intent\`, \`runtime\`, and \`structure\`, chosen to fit the change) execute as subagents, never as the author's own pass."
-  'An adjudicator subagent, not the author, decides which findings are valid.'
-  'A Tricritical critic, adjudicator, or reviser execution follows its own skill contract rather than rules 1–4; the agent that invoked it owns the review and runs the rule-4 `loop` only at the top level, never nested inside another review, a revision, or the adjudication of external feedback.'
+  "Reviews for rules 1–4 are independent: run Tricritical's \`review\`, or \`loop\` for rule 4, so its critics (\`intent\`, \`runtime\`, and \`structure\`, chosen to fit the change) execute as subagents, never as the author's own pass."
+  'For both code reviews and rule 5 cold reads, an adjudicator subagent, not the author or cold reader, decides which findings are valid.'
+  'A Tricritical critic, adjudicator, or reviser execution follows its own skill contract rather than rules 1–5; the agent that invoked it owns the review and runs the rule-4 `loop` only at the top level, never nested inside another review, a revision, or the adjudication of external feedback.'
   'A result Tricritical labels `non-independent / degraded`, `clean / degraded`, or `incomplete / non-clean` is not clean.'
   '`tightening-code-for-review` may run alongside for code-quality passes, but it never stands in for the Tricritical review a rule requires.'
 )
 review_ending=(
-  "A review-and-revise loop ends only when a review comes back clean, when the loop degenerates (revisions stop making measurable progress or keep reproducing the same cause), when you escalate to Ivan with a different approach or another remedy that automated review can't supply, or when another blocking problem interrupts it."
-  'A round count is never a reason to stop, and any ending other than a clean review means the work isn'"'"'t finished or clean.'
+  "A review-and-revise loop (including repeated cold reads under rule 5) ends only when the review or cold read comes back clean, when the loop degenerates (revisions stop making measurable progress or keep reproducing the same cause), when you escalate to Ivan with a different approach or another remedy that automated review can't supply, or when another blocking problem interrupts it."
+  'A round count is never a reason to stop, and any ending other than a clean review or cold read means the work isn'"'"'t finished or clean.'
 )
 review_rules=(
   "${(j: :)review_rule_1_parts}"
   "2. Don't open a pull request as ready for review, or move one there, until a code review of its head is clean, with no unresolved valid blockers."
   "${(j: :)review_rule_3_parts}"
   '4. Before declaring work finished, review and revise until a review comes back clean.'
+  "${(j: :)review_rule_5_parts}"
 )
 review_required=(
   "${(j: :)review_overview}"
@@ -1216,12 +1236,20 @@ while todo:
         continue
     seen.add(name)
     todo += names((templates / name).read_text(encoding="utf-8"))
+host_listed = subprocess.run(
+    ["chezmoi", "-S", render_root, "execute-template",
+     '{{ has .chezmoi.hostname .localInference.hosts }}'],
+    cwd=render_root, check=True, capture_output=True, text=True,
+).stdout.strip() == "true"
 for name in sorted(seen):
     text = subprocess.run(
         ["chezmoi", "-S", render_root, "execute-template", '{{ includeTemplate "%s" . | trim }}' % name],
         cwd=render_root, check=True, capture_output=True, text=True,
     ).stdout
     if not text.strip():
+        # Without the public fixture, an unlisted host has no go-to to name.
+        if name == "local-models.tmpl" and not host_listed:
+            continue
         sys.exit(f"global AGENTS policy: {name} renders empty")
     if combined.count(text) != 1:
         sys.exit(f"global AGENTS policy: Antigravity must carry the {name} partial exactly once")
@@ -1282,6 +1310,9 @@ antigravity_foreign_crlf=${antigravity_foreign//$'\n'/$antigravity_crlf}
 antigravity_fixture="$antigravity_scratch/apply"
 mkdir -p "$antigravity_fixture/source/dot_gemini" "$antigravity_fixture/home/.gemini"
 cp -pR -- "$render_source_root/.chezmoitemplates" "$antigravity_fixture/source/"
+# The local-models rule reads the go-to from this data file.
+mkdir "$antigravity_fixture/source/.chezmoidata"
+cp -p -- "$render_source_root/.chezmoidata/local-inference.toml" "$antigravity_fixture/source/.chezmoidata/"
 cp -p -- "$antigravity_gemini_modifier" "$antigravity_fixture/source/dot_gemini/"
 touch "$antigravity_fixture/config.toml"
 antigravity_chezmoi=(env HOME="$antigravity_fixture/home" chezmoi --config "$antigravity_fixture/config.toml"

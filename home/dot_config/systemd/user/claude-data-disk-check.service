@@ -1,0 +1,15 @@
+[Unit]
+Description=Check free space for Claude Code data and notify when it runs low
+
+[Service]
+Type=oneshot
+# 50000000000 bytes is 50 GB. The check reads a G suffix as a power of 1024,
+# so 50G would mean 50 GiB, about 53.7 GB.
+ExecStart="%h/.local/bin/claude-data-disk-check-notify" --min-free 50000000000
+# Exit 1 is the low-space warning, already shown as a notification. Any other
+# non-zero status is a failed check or an unshown warning.
+SuccessExitStatus=1
+Nice=19
+IOSchedulingClass=idle
+StandardOutput=journal
+StandardError=journal

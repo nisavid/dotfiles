@@ -1,0 +1,13 @@
+[Unit]
+Description=Check free space for Claude Code data daily
+# The warning is a desktop notification, so the timer runs with the desktop
+# session: it starts at login and stops at logout. A run missed meanwhile
+# happens at the next login, when the desktop can show it.
+PartOf=graphical-session.target
+
+[Timer]
+OnCalendar=daily
+Persistent=true
+
+[Install]
+WantedBy=graphical-session.target

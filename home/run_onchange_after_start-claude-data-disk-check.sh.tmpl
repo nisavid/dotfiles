@@ -1,0 +1,70 @@
+{{- if eq .chezmoi.os "linux" -}}
+{{- $manager := "unreachable" -}}
+{{- if and (env "XDG_RUNTIME_DIR") (stat (joinPath (env "XDG_RUNTIME_DIR") "systemd/private")) -}}
+{{-   $manager = "reachable" -}}
+{{- end -}}
+#!/bin/sh
+# Start the daily Claude Code disk check after an apply. chezmoi manages the
+# link that enables the timer under graphical-session.target, but a running
+# user manager does not start a newly wanted unit, so this script reloads the
+# units and starts the timer while the desktop session runs. Rerun when either
+# unit changes, when systemctl appears or moves, or when the user service
+# manager becomes reachable.
+# service: {{ include "dot_config/systemd/user/claude-data-disk-check.service" | sha256sum }}
+# timer: {{ include "dot_config/systemd/user/claude-data-disk-check.timer" | sha256sum }}
+# systemctl: {{ lookPath "systemctl" }}
+# user manager: {{ $manager }}
+set -eu
+
+timer=claude-data-disk-check.timer
+expected_manager={{ $manager }}
+
+# $1 says why; $2 says what starts the timer instead.
+skip() {
+  printf 'claude-data-disk-check: %s; this run did not start %s, and %s starts it\n' \
+    "$1" "$timer" "$2" >&2
+  exit 0
+}
+# Without a reload, the user manager does not read the units or the link that
+# enables the timer, so while it keeps running, a later login alone does not
+# start it.
+before_reload='the next apply that reaches the user manager'
+
+command -v systemctl >/dev/null 2>&1 || skip 'systemctl is unavailable on PATH' "$before_reload"
+if ! systemctl --user show-environment >/dev/null 2>&1; then
+  # A skip here would be recorded as a completed run and never retried, so
+  # fail when the manager was reachable as this script was rendered.
+  if [ "$expected_manager" = reachable ]; then
+    printf 'claude-data-disk-check: the user service manager was reachable as this apply began but does not answer now; %s is not started, and the next apply will retry\n' \
+      "$timer" >&2
+    exit 1
+  fi
+  skip 'the user service manager is unreachable' "$before_reload"
+fi
+
+# The desktop session counts as running while graphical-session.target is
+# active and no stop of it is queued. A queued stop leaves the target active
+# until the units ordered after it have stopped. The jobs are read first: a
+# stop stays listed until the target is inactive, so a stop queued before the
+# first read shows either as a listed job or as an inactive target.
+session_running() {
+  ! systemctl --user list-jobs --no-legend graphical-session.target |
+    awk '$2 == "graphical-session.target" && $3 == "stop" { f = 1 } END { exit !f }' ||
+    return 1
+  systemctl --user is-active --quiet graphical-session.target
+}
+
+systemctl --user daemon-reload
+session_running || skip 'the desktop session is not running' 'the next login'
+systemctl --user start "$timer"
+# PartOf stops the timer only for a session stop queued while the timer runs.
+# A stop queued, or a session ended, before the start leaves it running, so
+# check again and stop it here.
+if ! session_running; then
+  systemctl --user stop "$timer"
+  skip 'the desktop session ended as the timer started' 'the next login'
+fi
+{{- else -}}
+#!/bin/sh
+exit 0
+{{- end -}}
