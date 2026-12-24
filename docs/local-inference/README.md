@@ -153,8 +153,10 @@ Don't probe the host for a runtime or a server's address: the stack gives you
 the address with your turn. Get the model id and context limit with it too.
 Give a client at least ten minutes before it gives up: one request waited 80
 seconds on an idle server. Thinking is on by default. Send
-`"reasoning_effort": "none"` to turn it off; `xhigh` is accepted, and long
-thinking is untested.
+`"reasoning_effort": "none"` to turn it off. `xhigh` is accepted, but long
+thinking has stalled this server and is not shown to be safe on Gufo 0.44.0.
+Before you send a long-thinking request, say that it is one when you ask for
+your turn.
 Send `"response_format": {"type": "json_schema", ...}` for structured answers.
 
 ## Harnesses
@@ -192,8 +194,15 @@ passed a plain turn and a shell turn with a profile that differed from the
 retired one only in port and model id; the window, timeout, and retry settings
 above were not part of that run. A prompt of 67,180 tokens took 31.3 s with
 thinking off, and one of 46,080 tokens took 28.4 s at `xhigh`, with only 169
-thinking tokens, so long thinking is untested. The stall timer never had to
-act, and a few minutes of light use do not show that the earlier stall is gone.
+thinking tokens, so those checks did not exercise long thinking.
+
+Later that day, one long-thinking request (32,806 prompt tokens, about 9,200
+written) stalled the server. The stall timer ended it after 20 minutes without
+progress, and the server was listening again about 21 minutes after the stall,
+with nobody stepping in. The GPU never reported the work done, no GPU fault was
+logged, and the root cause is not known. One request does not show that long
+thinking is the cause, but long thinking is not shown to be safe on 0.44.0.
+The trial goes on with the same limits.
 
 Both managed entries appear only on hosts listed in the data file. An entry
 left on a host that is later removed from the list stays until removed by
