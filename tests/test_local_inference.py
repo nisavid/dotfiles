@@ -193,6 +193,9 @@ class OpenCodeHookTests(unittest.TestCase):
         self.assertEqual(provider["package"], "@opencode/ai/providers/openai-compatible")
         model = provider["models"][go_to["modelId"]]
         self.assertEqual(model["modelID"], go_to["modelId"])
+        # The picker shows the model name, so the turn requirement is in it.
+        self.assertEqual(model["name"], go_to["name"])
+        self.assertIn("ask Local Inference for a turn", model["name"])
         self.assertEqual(model["limit"], {"context": go_to["contextTokens"], "output": go_to["outputTokens"]})
         self.assertEqual(self.config.stat().st_mode & 0o777, 0o600)
         self.run_hook(local["hosts"][0])
