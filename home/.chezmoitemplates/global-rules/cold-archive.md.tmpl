@@ -1,0 +1,8 @@
+{{- $ctx := default . (get . "root") -}}
+{{- $globalRules := default (dict) (get $ctx "globalRules") -}}
+{{- if get $globalRules "publicFixture" -}}
+{{- $fixtures := default (dict) (get $globalRules "fixtureBodies") -}}
+{{- default "Synthetic public fixture for the private cold archive rule." (get $fixtures "cold-archive") -}}
+{{- else -}}
+{{- include ".private-cold-archive.md.age" | decrypt | trim -}}
+{{- end -}}

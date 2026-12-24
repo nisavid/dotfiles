@@ -1,0 +1,3 @@
+Run independent Tricritical review before committing, pushing, or marking a pull request ready on code, configuration (`SKILL.md`, `AGENTS.md`, rules, and prompt templates), and protected paths: `review` for mechanical changes, and `loop` until clean for substantive work and review fixes. Docs-only and typo changes outside protected paths are exempt.
+
+Run an isolated cold read on the pull request title and description alone (with a separate adjudicator for findings) before marking ready, making a substantive edit, or recommending merge. A valid finding against text a tool requires verbatim needs no edit and stops blocking once tracked as a defect of that tool. Degraded, incomplete, or round-capped passes are not clean.

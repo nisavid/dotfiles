@@ -119,7 +119,7 @@ rg -F 'export EDITOR_TARGET="code"' "$modifier" >/dev/null ||
 rg -F 'export GIT_BRANCH_PREFIX="developer/"' "$modifier" >/dev/null ||
   fail 'Codex modifier did not select the synthetic branch prefix'
 
-git_defaults_rule=home/dot_claude/rules/private_git-defaults.md.tmpl
+git_defaults_rule=home/dot_claude/rules/private_git-identity-defaults.md.tmpl
 work_rule=$test_dir/git-defaults-work
 chezmoi -S "$repo_root/home" execute-template --override-data "$fixture_data" \
   < "$git_defaults_rule" > "$work_rule"

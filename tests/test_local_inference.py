@@ -20,18 +20,24 @@ HOOK = ROOT / "home/run_after_update-opencode-local-inference.sh.tmpl"
 CODEX_PROFILE = ROOT / "home/dot_codex/private_local-inference.config.toml.tmpl"
 IGNORE = ROOT / "home/.chezmoiignore"
 CODEX_PROFILE_TARGET = ".codex/local-inference.config.toml"
-RULE_PARTIAL = "local-models.tmpl"
 CLAUDE_RULE = ROOT / "home/dot_claude/rules/local-models.md.tmpl"
-GEMINI_RULES = ROOT / "home/.chezmoitemplates/antigravity-gemini-md.tmpl"
-CODEX_AGENTS = ROOT / "home/dot_codex/private_AGENTS.md.tmpl"
+ANTIGRAVITY_RULE = ROOT / "home/dot_gemini/config/rules/local-models.md.tmpl"
+COPILOT_RULE = ROOT / "home/dot_copilot/instructions/local-models.instructions.md.tmpl"
+FLAT_RULES = (
+    ROOT / "home/dot_codex/private_AGENTS.md.tmpl",
+    ROOT / "home/dot_pi/agent/private_AGENTS.md.tmpl",
+    ROOT / "home/dot_config/opencode/private_AGENTS.md.tmpl",
+)
 
 
 def local_inference() -> dict:
     return tomllib.loads(DATA.read_text())["localInference"]
 
 
-def render(template: Path, home: Path, hostname: str) -> str:
-    data = {"chezmoi": {"homeDir": str(home), "os": "linux", "hostname": hostname}}
+def render(template: Path, home: Path, hostname: str, extra_data: dict | None = None) -> str:
+    data: dict = {"chezmoi": {"homeDir": str(home), "os": "linux", "hostname": hostname}}
+    if extra_data:
+        data.update(extra_data)
     return subprocess.run(
         ["chezmoi", "-S", str(ROOT / "home"), "execute-template", "--override-data", json.dumps(data)],
         input=template.read_text(), text=True, capture_output=True, check=True, timeout=10,
@@ -119,9 +125,14 @@ class CodexProfileTests(unittest.TestCase):
 
 
 class GlobalRuleTests(unittest.TestCase):
-    def rule(self, template: Path, hostname: str) -> str:
+    PUBLIC_FIXTURE = {
+        "globalRules": {"publicFixture": True},
+        "gitIdentity": {"publicFixture": True},
+    }
+
+    def rule(self, template: Path, hostname: str, public_fixture: bool = False) -> str:
         with tempfile.TemporaryDirectory() as home:
-            return render(template, Path(home), hostname)
+            return render(template, Path(home), hostname, self.PUBLIC_FIXTURE if public_fixture else None)
 
     def test_listed_host_is_told_the_go_to_its_record_and_what_is_not_a_route(self) -> None:
         local = local_inference()
@@ -136,22 +147,29 @@ class GlobalRuleTests(unittest.TestCase):
                      "Any other installed runtime or running service is not a route"):
             self.assertIn(text, rule)
 
-    def test_antigravity_and_gemini_cli_get_the_same_words_in_the_inlined_file(self) -> None:
+    def test_modular_harnesses_receive_the_same_body(self) -> None:
         host = local_inference()["hosts"][0]
         body = self.rule(CLAUDE_RULE, host).removeprefix("# Local Models\n\n").strip()
-        self.assertIn(f"## Local Models\n\n{body}\n", self.rule(GEMINI_RULES, host))
+        antigravity = self.rule(ANTIGRAVITY_RULE, host)
+        self.assertTrue(antigravity.startswith("---\ntrigger: always_on\n"))
+        self.assertIn(f"\n# Local Models\n\n{body}\n", antigravity)
+        self.assertEqual(self.rule(COPILOT_RULE, host), f"# Local Models\n\n{body}\n")
 
-    def test_codex_includes_the_same_section(self) -> None:
-        # The whole Codex template needs the private envelopes, so compare the
-        # block that includes the rule with the one Antigravity renders.
-        block = re.compile(r'\{\{- with includeTemplate "' + re.escape(RULE_PARTIAL) + r'".*?\{\{- end \}\}', re.S)
-        codex = block.findall(CODEX_AGENTS.read_text())
-        self.assertEqual(len(codex), 1)
-        self.assertEqual(codex, block.findall(GEMINI_RULES.read_text()))
+    def test_flat_harnesses_include_the_same_section(self) -> None:
+        host = local_inference()["hosts"][0]
+        body = self.rule(CLAUDE_RULE, host).removeprefix("# Local Models\n\n").strip()
+        expected = f"## Local Models\n\n{body}\n"
+        for flat_template in FLAT_RULES:
+            with self.subTest(template=flat_template.relative_to(ROOT)):
+                self.assertIn(expected, self.rule(flat_template, host, public_fixture=True))
 
     def test_unlisted_host_is_told_nothing(self) -> None:
-        self.assertEqual(self.rule(CLAUDE_RULE, "test-host"), "")
-        self.assertNotIn("Local Models", self.rule(GEMINI_RULES, "test-host"))
+        for modular_template in (CLAUDE_RULE, ANTIGRAVITY_RULE, COPILOT_RULE):
+            with self.subTest(template=modular_template.relative_to(ROOT)):
+                self.assertEqual(self.rule(modular_template, "test-host"), "")
+        for flat_template in FLAT_RULES:
+            with self.subTest(template=flat_template.relative_to(ROOT)):
+                self.assertNotIn("Local Models", self.rule(flat_template, "test-host", public_fixture=True))
 
     def test_record_says_ollama_is_not_a_route_for_agents(self) -> None:
         self.assertIn("Ollama is not a route for agents", " ".join(RECORD.read_text().split()))

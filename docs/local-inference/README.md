@@ -172,11 +172,11 @@ Send `"response_format": {"type": "json_schema", ...}` for structured answers.
 | Crush, Goose, Hermes, Continue, Zed | Nothing. [#644](https://github.com/nisavid/dotfiles/issues/644) found no provider setting for them on this host. | — |
 
 On listed hosts, the global agent rules
-([`home/.chezmoitemplates/local-models.tmpl`](../../home/.chezmoitemplates/local-models.tmpl))
-also name the go-to and this record to Claude Code, Codex, the Antigravity
-command line, and Gemini CLI. They add no model entry. OpenCode, Cursor, and
-the other harnesses above get no such rule, because this repository manages no
-rule file for them
+([`home/.chezmoitemplates/global-rules/local-models.md.tmpl`](../../home/.chezmoitemplates/global-rules/local-models.md.tmpl))
+also name the go-to and this record to Claude Code, Codex, Antigravity,
+Copilot CLI, Pi, and OpenCode. They add no model entry. Cursor, Gemini CLI,
+and the other harnesses above get no such rule, because this repository manages
+no rule file for them
 ([#425](https://github.com/nisavid/dotfiles/issues/425) tracks rules for more
 harnesses).
 

@@ -15,6 +15,20 @@
 .agents/skills/using-persistent-git-worktrees
 .agents/skills/using-serena-projects
 .agents/skills/writing-reviewable-pr-descriptions
+.claude/rules/bulk-github-reads.md
+.claude/rules/context7.md
+.claude/rules/cross-harness-work.md
+.claude/rules/decisions-via-question-tool.md
+.claude/rules/distinctive-typography.md
+.claude/rules/git-defaults.md
+.claude/rules/increment-definition.md
+.claude/rules/loom-kit.md
+.claude/rules/merge-methods.md
+.claude/rules/mislabeled-versions.md
+.claude/rules/outcome-reassessment.md
+.claude/rules/question-cards-stand-alone.md
+.claude/rules/review-before-shipping.md
+.claude/rules/ticket-tracker-preflight.md
 .claude/skills/checkpointing-and-publishing-git-work
 .claude/skills/choosing-agent-models
 .claude/skills/delegating-cross-agent-work
@@ -41,3 +55,6 @@
 .claude/skills/yeet
 .codex/scripts/block_pr_fill.py
 .config/systemd/user/default.target.wants/ydotool.service
+.cursor/rules/context7.mdc
+.gemini/AGENTS.md
+.gemini/config/AGENTS.md
