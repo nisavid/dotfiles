@@ -1,10 +1,10 @@
-{{- $harness := default "generic" (get . "harness") -}}
+{{- $harness := .harness -}}
 Whenever Ivan's attention is needed—decision, approval, options, clarification, blocker, "tell Ivan", or an action only he can take—call the question tool in the same turn; prose mentions get lost in concurrent handoffs.
 
 Questions must stand alone without pointing to earlier prose or previews. Put the recommended option first, marked `(Recommended)` (agent-acts option first for approvals you can run). Write option labels as Ivan's answers ("I" means Ivan acts); outside labels, write no "I" and name who acts (agent by name, Ivan as "you"). Wait for his reply by default, with no automatic timeout or auto-resolution unless requested.
 {{- if eq $harness "claude" }}
 
-Use `AskUserQuestion` (facts in question and option descriptions). When a step needs Ivan's own turn—a runnable `bash` block or manual or browser step—use `wrap_up` with a one-click reply button (such as "Done") instead of a card; without `wrap_up`, use a card or end the turn with the question.
+Use `AskUserQuestion` (facts in question and option descriptions). When a step needs Ivan's own turn—a runnable `bash` block or manual or browser step—put any runnable command in the closing message as its own fenced `bash` block (never before a tool call) and call `wrap_up` marked blocked on Ivan with a one-click reply button (such as "Done") instead of a card; without `wrap_up`, use a card carrying the command text. Subagents without the tool hand the question or command back to their caller.
 {{- else if eq $harness "codex" }}
 
 Use `request_user_input_async` (`request_user_input` in Plan mode); options are bare answers, so put facts in the question. Subagents and `codex exec` lack the tool: end the turn with the question.
