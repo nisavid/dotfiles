@@ -12,9 +12,17 @@ main() {
 
   is_retired_skill() {
     case $1 in
-    dispatching-parallel-agents | executing-plans | finishing-a-development-branch | \
-      subagent-driven-development | test-driven-development | using-serena-projects | \
-      writing-plans | yeet)
+    checkpointing-and-publishing-git-work | choosing-agent-models | \
+      delegating-cross-agent-work | dispatching-parallel-agents | \
+      executing-plans | finishing-a-development-branch | getting-prs-merged | \
+      getting-prs-ready-for-review | graphite | pr-review-orchestration | \
+      publishing-reviewable-prs | ralph-review-until-clean | \
+      resuming-reviewed-prs | reviewing-before-finalizing | \
+      reviewing-others-prs | stacking-pr-fixups | \
+      subagent-driven-development | syncing-forks-with-upstream | \
+      test-driven-development | using-persistent-git-worktrees | \
+      using-serena-projects | writing-plans | \
+      writing-reviewable-pr-descriptions | yeet)
       return 0
       ;;
     esac
@@ -29,18 +37,16 @@ main() {
   # These names are absent on purpose, so the shared copy stays projected:
   # - the Firecrawl skills: the shared root keeps them for every harness, and
   #   the plugins that carry them are being removed;
-  # - hf-cli: its plugin is off, so no plugin copy loads;
   # - typesafe-ai: its plugin comes from the account, and not every account
-  #   has it;
-  # - workflow: the shared copy is newer than the one the vercel plugin
-  #   bundles, and it goes with the other Workflow SDK skills in the shared
-  #   root.
+  #   has it.
+  # hf-cli is listed below because huggingface-skills@inline and @synced are
+  # enabled (#652); the shared workflow copy was retired (#620).
   # Keep this separate from the retired-skill list above.
   is_plugin_provided_skill() {
     case $1 in
     add-app-to-server | ask-matt | code-review | codebase-design | \
       convert-web-app | create-mcp-app | diagnosing-bugs | domain-modeling | \
-      grill-me | grill-with-docs | grilling | handoff | implement | \
+      grill-me | grill-with-docs | grilling | handoff | hf-cli | implement | \
       implement-spec | improve-codebase-architecture | \
       migrate-oai-app | pr | probing | prototype | research | retro | \
       setup-matt-pocock-skills | skill-creator | \

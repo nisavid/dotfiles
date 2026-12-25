@@ -42,13 +42,29 @@ home=$test_root/home
 agent_skills=$home/.agents/skills
 claude_skills=$home/.claude/skills
 retired_skills=(
+  checkpointing-and-publishing-git-work
+  choosing-agent-models
+  delegating-cross-agent-work
   dispatching-parallel-agents
   executing-plans
   finishing-a-development-branch
+  getting-prs-merged
+  getting-prs-ready-for-review
+  graphite
+  pr-review-orchestration
+  publishing-reviewable-prs
+  ralph-review-until-clean
+  resuming-reviewed-prs
+  reviewing-before-finalizing
+  reviewing-others-prs
+  stacking-pr-fixups
   subagent-driven-development
+  syncing-forks-with-upstream
   test-driven-development
+  using-persistent-git-worktrees
   using-serena-projects
   writing-plans
+  writing-reviewable-pr-descriptions
   yeet
 )
 plugin_skills=(
@@ -59,17 +75,17 @@ plugin_skills=(
   wizard writing-for-agents
 )
 # Names provided by the MCP apps plugin (#480), by the official skill-creator
-# plugin, and by later Real Skills Unleashed additions (#514). The Firecrawl
-# skills are not plugin-provided for this sync: Claude loads them from the
-# shared root.
+# plugin, by huggingface-skills@inline and @synced (#652), and by later Real Skills
+# Unleashed additions (#514). The Firecrawl skills are not plugin-provided for
+# this sync: Claude loads them from the shared root.
 extra_plugin_skills=(
-  add-app-to-server convert-web-app create-mcp-app migrate-oai-app
+  add-app-to-server convert-web-app create-mcp-app hf-cli migrate-oai-app
   skill-creator implement-spec probing pr retro
 )
 plugin_skills+=($extra_plugin_skills)
 # Shared-root names that a plugin also provides, kept on purpose so that the
 # shared copy stays projected (#514).
-kept_shared_skills=(hf-cli typesafe-ai workflow)
+kept_shared_skills=(typesafe-ai)
 mkdir -p \
   "$agent_skills/developing-shell-scripts" \
   "$agent_skills/new-skill" \

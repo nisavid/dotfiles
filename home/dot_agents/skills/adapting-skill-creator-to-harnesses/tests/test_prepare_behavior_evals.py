@@ -18,7 +18,6 @@ SKILL_DIR = Path(__file__).resolve().parents[1]
 PREPARER = SKILL_DIR / "scripts" / "prepare_behavior_evals.py"
 REPO_ROOT = SKILL_DIR.parents[3]
 EVALS_ROOT = REPO_ROOT / "home" / "dot_agents" / "skills"
-LEGACY_PREPARER = EVALS_ROOT / "getting-prs-merged" / "scripts" / "prepare_behavior_evals.py"
 
 
 def shipped_eval_paths() -> list[Path]:
@@ -88,7 +87,7 @@ class PrepareBehaviorEvalsTests(unittest.TestCase):
             ("example-skill", "workspace $(touch injected-marker) `touch injected-marker` ; & *"),
             ("example-skill", "workspace\n````\ntouch injected-marker\n```bash\n"),
         )
-        for preparer in (PREPARER, LEGACY_PREPARER):
+        for preparer in (PREPARER,):
             for skill_name, workspace_name in cases:
                 with self.subTest(preparer=preparer, name=skill_name, workspace=workspace_name):
                     with tempfile.TemporaryDirectory() as tempdir:
