@@ -199,6 +199,18 @@ test_workflow_policy_provenance() {
     'policy decisions must be bound to the verified head'
   assert_contains "$owner" 'unchanged standing grants remain usable after verification without repeated permission requests' \
     'trusted autonomous workflows must remain autonomous'
+  assert_contains "$owner" 'gh pr merge <verified-pr-number> --repo <verified-owner>/<verified-repository> --match-head-commit <verified-head-oid>' \
+    'merge guard must explicitly bind repo, PR number, and full expected head OID'
+  assert_contains "$owner" 'Do not infer the target from the checkout' \
+    'merge guard must forbid checkout-inferred targeting'
+  assert_contains "$owner" 'On mismatch, stop and refresh policy, authority, and readiness for the new head' \
+    'merge guard must stop and refresh policy, authority, and readiness on mismatch'
+  assert_contains "$owner" 'never retry without the guard or merely substitute the new OID' \
+    'merge guard must forbid unguarded retry or bare OID substitution on mismatch'
+  assert_contains "$owner" 'use one that can or report the blocked control surface' \
+    'merge guard must stop or switch when a surface cannot enforce expected head'
+  assert_contains "$owner" 'Deferred auto-merge or queue execution (including `gh pr merge --auto` or merge-queue branches that route through `enablePullRequestAutoMerge`, whose `expectedHeadOid` checks the head at enable time rather than binding later execution) must not carry a head-specific decision forward to an unverified revision; do not enable that path unless the server guarantees cancellation or rejection on any later head change.' \
+    'merge guard must restrict deferred auto-merge and queue paths and distinguish enable-time expectedHeadOid from execution-time binding'
 
   jq -e '
     .skill_name == "resolving-workflow-ownership" and
