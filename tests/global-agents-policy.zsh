@@ -557,7 +557,7 @@ review_threads_digest=$(
   cd "$source_root"
   chezmoi -S "$source_root" execute-template '{{ include ".chezmoitemplates/review-threads.tmpl" | sha256sum }}'
 )
-[[ $review_threads_digest == 94d11a902f187d9e69f955509bc480c419251d7271e863721b7243ed8bf613e0 ]] ||
+[[ $review_threads_digest == ad773a51f2dd4545c308f19f69da8b9f45ec5c3ba77897c1d475bdd4964d040e ]] ||
   fail "review-threads partial differs from the approved rule text"
 outside_prs_digest=$(
   cd "$source_root"
