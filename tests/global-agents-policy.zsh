@@ -563,7 +563,7 @@ outside_prs_digest=$(
   cd "$source_root"
   chezmoi -S "$source_root" execute-template '{{ include "../docs/agents/dependabot-and-outside-pull-requests.md" | sha256sum }}'
 )
-[[ -f "$outside_prs_doc" && $outside_prs_digest == 3e97ca2c0591dcb7672b636a8a1d91c5e517a0d1c126b563e14270b9a4623b3d ]] ||
+[[ -f "$outside_prs_doc" && $outside_prs_digest == 1dfa113cfe0a1eb433e593d1671aa6bfe943373c2fe2dfec8dc0d021119d84b0 ]] ||
   fail "Dependabot and outside pull request rules differ from the approved text"
 review_threads=$(<"$review_threads_partial")
 [[ $(section_of_file "$rendered" 'Review Threads And Outside Pull Requests') == $'\n'"$review_threads" ]] ||
