@@ -72,7 +72,7 @@ Read their intent in what they have already said: the repository's documentation
 
 ### What each result does
 
-- **Accept.** The gate is passed; the other conditions of approval decide. Where the contribution is not Dependabot's, it also needs the operator: their approving review or, where no rule requires one or GitHub does not let them give one, their word that it may merge. An agent's approving review says what in the record the acceptance rests on; otherwise the merge report says it.
+- **Accept.** The gate is passed; the other conditions of approval decide. Where the contribution is not Dependabot's, it also needs the operator: their approving review or, where no rule requires one or GitHub does not let them give one, their word that it may merge. That word covers only the version they were asked about: if the diff changes afterward, ask again. An agent's approving review says what in the record the acceptance rests on; otherwise the merge report says it.
 - **Reject.** No agent approves or merges. Say so on the pull request, with the reason in terms of the repository's record. What happens next follows the repository's tracker and contribution policy.
 - **Escalate.** Ask the operator. The question names the contribution, what it would change, and why it is neither of the others. The answer is for that contribution.
 
