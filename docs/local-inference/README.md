@@ -5,7 +5,7 @@ This is the host-wide record of the local-inference options on the Hatchery
 answers [dotfiles#646](https://github.com/nisavid/dotfiles/issues/646) under
 the map [dotfiles#642](https://github.com/nisavid/dotfiles/issues/642).
 
-Reviewed 2026-12-24. The managed harness entries read the go-to from
+Reviewed 2026-12-26. The managed harness entries read the go-to from
 [`home/.chezmoidata/local-inference.toml`](../../home/.chezmoidata/local-inference.toml);
 change that file and this record together.
 
@@ -26,8 +26,10 @@ The managed entries use the maintainer's stock server, at
 `http://127.0.0.1:18084/v1`, model id `qwen4-35b-a3b`. It drafts with MTP and
 takes 400,000 tokens per request, prompt and reply together, in each of four
 sessions. The per-request limit is from its setup notes; the longest prompt
-tested on it was 67,180 tokens. The entries reach only that server: ask for a
-turn on it, and use them only if it is the server you were given.
+tested on it was 67,180 tokens, on Gufo 0.44.0. The entries reach only that
+server: ask for a turn on it, and use them only if it is the server you were
+given. Since 2026-12-26 it runs a local build of Gufo 0.45.0; the account is
+under [Harnesses](#harnesses).
 
 An agent that needs a local model uses the go-to. Any other installed runtime
 or running service is not a route. In particular, Ollama is not a route for
@@ -55,8 +57,9 @@ Why Gufo:
 - It serves the Responses API, which Codex needs: Codex accepts only
   `wire_api = "responses"` for a custom provider. Real Codex turns ran
   against it (check 6).
-- It is a stock AUR package built for `gfx1151`, and its model install pins
-  every file by revision and SHA-256.
+- Gufo 0.42.0, the version this choice rests on, is a stock AUR package built
+  for `gfx1151` (the stock server now runs a local build of 0.45.0), and its
+  model install pins every file by revision and SHA-256.
 
 Quality did not enter into it. Radiance ran Ivan's named checkpoint, an 8-bit
 quantization, against Gufo's 4-bit one; whether that buys better answers is
@@ -126,12 +129,18 @@ no change to the package's system service. That file bound it to
 Do not start a model server. The maintainer runs the host's Gufo servers as
 system services, and they are the only ones. Until a shared service manages
 access, ask the Local Inference stack for a turn before you send requests: one
-user at a time. Never stop or restart a server. If a request produces no new
-tokens for five minutes, stop sending and tell the Local Inference stack.
+user at a time. Never stop or restart a server. If a streamed request produces
+no first token within five minutes, or no new tokens for two minutes after the
+first one, close it, send nothing more, and tell the Local Inference stack. Do
+not try again. For a prompt above about 60,000 tokens, ask the stack how long
+to wait for the first token. Closing the request should not hide a stall: from
+reading the 0.45.0 source, the server still counts the request, so the restart
+described below should still come. Nobody has tried this in a real stall.
 
-Stream long requests, so that you can see whether tokens arrive. A server that
-answers `/ready` can still be stalled. If you cannot reach the stack, send
-nothing and tell whoever gave you the task.
+Stream long requests, so that you can see whether tokens arrive: these limits
+cannot catch a stall in a request that is not streamed. A server that answers
+`/ready` can still be stalled. If you cannot reach the stack, send nothing and
+tell whoever gave you the task.
 
 On trial since 2026-12-24, on the stock server only: the server may restart by
 itself. Ask the stack whether the server you were given is that one. It exits
@@ -150,14 +159,18 @@ on the retired setup and has not been shown for the maintainer's servers. Ask
 the Local Inference stack before you send private text.
 
 Don't probe the host for a runtime or a server's address: the stack gives you
-the address with your turn. Get the model id and context limit with it too.
-Give a client at least ten minutes before it gives up: one request waited 80
-seconds on an idle server. Thinking is on by default. Send
-`"reasoning_effort": "none"` to turn it off. `xhigh` is accepted, but long
-thinking has stalled this server and is not shown to be safe on Gufo 0.44.0.
-Before you send a long-thinking request, say that it is one when you ask for
-your turn.
-Send `"response_format": {"type": "json_schema", ...}` for structured answers.
+the address with your turn. Get the model id and context limit with it too. Set
+a client's own timeout to at least ten minutes: one request waited 80 seconds
+on an idle server. That timeout is only a backstop. The managed Codex and
+OpenCode entries do not apply the shorter limits above, so watch the stream and
+close the request yourself when one is reached. Thinking is on by default. Send
+`"reasoning_effort": "none"` to turn it off. `xhigh` is accepted. Long thinking
+stalled this server on Gufo 0.44.0. On the 0.45.0 build now installed, on this
+server, it ran for two hours, one request at a time, without a stall. That is
+good evidence, not proof, and several long requests at once for hours are not
+tested ([Harnesses](#harnesses) has the account). Before you send a
+long-thinking request, say that it is one when you ask for your turn. Send
+`"response_format": {"type": "json_schema", ...}` for structured answers.
 
 ## Harnesses
 
@@ -199,10 +212,40 @@ thinking tokens, so those checks did not exercise long thinking.
 Later that day, one long-thinking request (32,806 prompt tokens, about 9,200
 written) stalled the server. The stall timer ended it after 20 minutes without
 progress, and the server was listening again about 21 minutes after the stall,
-with nobody stepping in. The GPU never reported the work done, no GPU fault was
-logged, and the root cause is not known. One request does not show that long
-thinking is the cause, but long thinking is not shown to be safe on 0.44.0.
-The trial goes on with the same limits.
+with nobody stepping in. The GPU never reported the work done, and no GPU fault
+was logged. Stalls of this kind recurred before the build below was installed.
+
+On 2026-12-26 the maintainer installed a local build of Gufo 0.45.0
+(`0.45.0+one-stream.1`) that puts all GPU work on one stream, with a patched
+ROCr library that only Gufo loads. The cause of the stalls is inferred, not
+proven. In two hours of heavy use on the build, one request at a time, 36
+long-thinking requests of up to 24,000 tokens each (32 of them above 9,200),
+about half with prompts of about 17,000 tokens, ran with no stall and no
+restart; 1,036 short requests then ran with no error. Later that day, 1,721
+more short requests and four long-thinking requests ran without a stall. The
+four had prompts of 23,712 to 51,043 tokens and replies of about 41,000 to
+66,000 tokens, and three of the prompts were longer than the one that stalled
+on 0.44.0. That is good evidence, not proof. Not tested on this version:
+several long requests at once for hours, or prompts above 51,043 tokens, the
+longest recorded here on 0.45.0. The longest on 0.44.0 was 67,180. The patched
+library must match the installed ROCm version, so a ROCm upgrade needs the
+Local Inference stack first. The trial goes on with the same limits.
+
+The same day, on the stock server on that build, with Codex 0.180.0 on the
+managed profile as it stands, the checks under [Smoke checks](#smoke-checks)
+passed, each on its first attempt, except that the no-prompt-logging search
+again could not read the server's own folders. That search covers only the log
+level the server had then, which the run did not confirm. The other limits: the
+stock server is the maintainer's own and is not the setup the go-to results
+come from, so these are not go-to results. A temporary service saves what the
+stock server is stuck on when it freezes: GPU queue entries and call stacks
+without argument values. It is written to save no prompt or reply text, but it
+has not yet saved anything, so no real capture has been checked. Two short
+Codex turns do not exercise the profile's window, timeout, or retry settings. A
+prompt of 30,605 tokens took 10.2 s with thinking off; the version and the
+host's load both differed from the 2026-12-24 run, so the times do not compare.
+The run was under three minutes of light use, one request at a time with
+thinking off, so it says nothing about long thinking or the stalls.
 
 Both managed entries appear only on hosts listed in the data file. An entry
 left on a host that is later removed from the list stays until removed by
