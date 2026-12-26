@@ -20,6 +20,15 @@ fail() {
   exit 1
 }
 
+make_skill() {
+  local folder
+
+  for folder in "$@"; do
+    mkdir -p "$folder"
+    print -r -- "# ${folder:t}" >"$folder/SKILL.md"
+  done
+}
+
 assert_skill_link() {
   local name=$1
   local link=$test_root/home/.claude/skills/$name
@@ -86,13 +95,13 @@ plugin_skills+=($extra_plugin_skills)
 # Shared-root names that a plugin also provides, kept on purpose so that the
 # shared copy stays projected (#514).
 kept_shared_skills=(typesafe-ai)
-mkdir -p \
+make_skill \
   "$agent_skills/developing-shell-scripts" \
   "$agent_skills/new-skill" \
-  "$agent_skills/skill with spaces" \
-  "$claude_skills/nested"
+  "$agent_skills/skill with spaces"
+mkdir -p "$claude_skills/nested"
 for name in $retired_skills $plugin_skills; do
-  mkdir -p "$agent_skills/$name"
+  make_skill "$agent_skills/$name"
 done
 
 ln -s ../../.agents/skills/developing-shell-scripts \
@@ -114,10 +123,10 @@ print -r -- own >"$claude_skills/wayfinder/SKILL.md"
 ln -s /elsewhere/tdd "$claude_skills/tdd"
 print -r -- preserved >"$claude_skills/new-skill"
 # A Firecrawl skill linked from the shared root is not plugin-provided.
-mkdir -p "$agent_skills/firecrawl-scrape"
+make_skill "$agent_skills/firecrawl-scrape"
 ln -s ../../.agents/skills/firecrawl-scrape "$claude_skills/firecrawl-scrape"
 for name in $kept_shared_skills; do
-  mkdir -p "$agent_skills/$name"
+  make_skill "$agent_skills/$name"
   ln -s "../../.agents/skills/$name" "$claude_skills/$name"
 done
 ln -s ../../.agents/skills/retired-skill "$claude_skills/retired-skill"
@@ -183,10 +192,11 @@ snapshot() {
   done
 }
 home2=$test_root/home2
-mkdir -p "$home2/.agents/skills/developing-shell-scripts" \
-  "$home2/.agents/skills/firecrawl-scrape" "$home2/.claude/skills"
+make_skill "$home2/.agents/skills/developing-shell-scripts" \
+  "$home2/.agents/skills/firecrawl-scrape"
+mkdir -p "$home2/.claude/skills"
 for name in $plugin_skills $kept_shared_skills; do
-  mkdir -p "$home2/.agents/skills/$name"
+  make_skill "$home2/.agents/skills/$name"
 done
 HOME=$home2 zsh -f "$hook"
 for name in $plugin_skills; do
@@ -214,15 +224,16 @@ HOME=$home2 zsh -f "$hook"
 home3=$test_root/home3
 agent3=$home3/.agents/skills
 claude3=$home3/.claude/skills
-mkdir -p "$agent3/developing-shell-scripts" "$agent3/code-review" \
-  "$agent3/yeet" "$agent3/wayfinder" "$agent3/tdd" "$claude3/wayfinder"
+make_skill "$agent3/developing-shell-scripts" "$agent3/code-review" \
+  "$agent3/yeet" "$agent3/wayfinder" "$agent3/tdd"
+mkdir -p "$claude3/wayfinder"
 print -r -- own >"$claude3/wayfinder/SKILL.md"
 ln -s "$agent3/code-review" "$claude3/code-review"
 ln -s "$agent3/yeet" "$claude3/yeet"
 ln -s "$agent3/developing-shell-scripts" "$claude3/developing-shell-scripts"
 ln -s /elsewhere/tdd "$claude3/tdd"
 for name in $extra_plugin_skills; do
-  mkdir -p "$agent3/$name"
+  make_skill "$agent3/$name"
   ln -s "$agent3/$name" "$claude3/$name"
 done
 HOME=$home3 zsh -f "$hook"
@@ -248,9 +259,11 @@ done
 # skill is the owner's own and is never removed, whether or not the shared root
 # holds a folder of that name.
 home4=$test_root/home4
-mkdir -p "$home4/.agents/skills/developing-shell-scripts" "$home4/.claude/skills"
+make_skill "$home4/.agents/skills/developing-shell-scripts"
+mkdir -p "$home4/.claude/skills"
 for name in $extra_plugin_skills; do
-  mkdir -p "$home4/.agents/skills/$name" "$home4/.claude/skills/$name"
+  make_skill "$home4/.agents/skills/$name"
+  mkdir -p "$home4/.claude/skills/$name"
   print -r -- own >"$home4/.claude/skills/$name/SKILL.md"
 done
 HOME=$home4 zsh -f "$hook"
@@ -259,5 +272,39 @@ for name in $extra_plugin_skills; do
     $(<$home4/.claude/skills/$name/SKILL.md) == own ]] ||
     fail "a real folder named like plugin-provided $name was touched"
 done
+
+# A shared folder without SKILL.md is an emptied skill: it gets no link, and a
+# sync-owned link to it is removed. The folder itself and links the sync does
+# not own stay.
+home5=$test_root/home5
+agent5=$home5/.agents/skills
+claude5=$home5/.claude/skills
+emptied_skills=(emptied-unlinked emptied-relative emptied-absolute emptied-leftover)
+for name in $emptied_skills emptied-unowned; do
+  mkdir -p "$agent5/$name/references"
+done
+print -r -- leftover >"$agent5/emptied-leftover/references/notes.md"
+make_skill "$agent5/developing-shell-scripts" "$home5/source/linked-skill"
+ln -s "$home5/source/linked-skill" "$agent5/linked-skill"
+mkdir -p "$claude5"
+ln -s ../../.agents/skills/emptied-relative "$claude5/emptied-relative"
+ln -s "$agent5/emptied-absolute" "$claude5/emptied-absolute"
+ln -s ../../.agents/skills/emptied-leftover "$claude5/emptied-leftover"
+ln -s ../../.agents/skills/emptied-unowned "$claude5/own-alias"
+ln -s ../../.agents/skills/developing-shell-scripts \
+  "$claude5/developing-shell-scripts"
+HOME=$home5 zsh -f "$hook"
+for name in $emptied_skills; do
+  [[ ! -e $claude5/$name && ! -L $claude5/$name ]] ||
+    fail "emptied skill $name is linked into Claude"
+  [[ -d $agent5/$name/references ]] || fail "emptied folder $name was removed"
+done
+[[ -L $claude5/own-alias &&
+  $(readlink "$claude5/own-alias") == ../../.agents/skills/emptied-unowned ]] ||
+  fail 'a link the sync does not own was removed because its target is emptied'
+[[ -L $claude5/developing-shell-scripts ]] ||
+  fail 'the link to a skill with SKILL.md was removed'
+[[ -L $claude5/linked-skill ]] ||
+  fail 'a shared skill that is itself a symlink was not linked'
 
 print -r -- 'Claude skill sync: PASS'

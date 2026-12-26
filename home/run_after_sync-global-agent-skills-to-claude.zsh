@@ -74,13 +74,15 @@ main() {
       rm -- "$link"
       continue
     fi
-    [[ -e $link ]] && continue
+    [[ -f $link/SKILL.md ]] && continue
     rm -- "$link"
   done
 
   skills=("$agent_skills"/*(ND-/))
   for skill in $skills; do
     skill_name=${skill:t}
+    # Removing a skill's files can leave its empty folders behind.
+    [[ -f $skill/SKILL.md ]] || continue
     is_retired_skill "$skill_name" && continue
     is_plugin_provided_skill "$skill_name" && continue
     link=$claude_skills/$skill_name
