@@ -22,6 +22,9 @@ claude_cross_harness_rule_template="$source_root/dot_claude/rules/cross-harness-
 merge_methods_partial_name=merge-methods.tmpl
 merge_methods_partial="$source_root/.chezmoitemplates/$merge_methods_partial_name"
 claude_merge_methods_rule_template="$source_root/dot_claude/rules/merge-methods.md.tmpl"
+review_threads_partial="$source_root/.chezmoitemplates/review-threads.tmpl"
+claude_review_threads_template="$source_root/dot_claude/rules/review-threads.md.tmpl"
+outside_prs_doc="$repo_root/docs/agents/dependabot-and-outside-pull-requests.md"
 bulk_reads_partial="$source_root/.chezmoitemplates/bulk-github-reads.tmpl"
 claude_bulk_reads_template="$source_root/dot_claude/rules/bulk-github-reads.md.tmpl"
 mislabeled_versions_partial="$source_root/.chezmoitemplates/mislabeled-versions.tmpl"
@@ -119,6 +122,14 @@ mode_of() {
   esac
 }
 
+section_of_file() {
+  awk -v heading="## $2" '
+    $0 == heading { found = 1; next }
+    found && /^## / { exit }
+    found { print }
+  ' "$1"
+}
+
 # Each sentence of a shared partial appears once in the Codex policy, and no
 # source template copies it inline instead of including the partial.
 assert_partial_carried_once() {
@@ -171,6 +182,11 @@ done
 [[ $(mode_of "$claude_merge_methods_rule_template") == 644 ]] || fail "Claude merge-methods rule source template mode must be 0644"
 [[ $(chezmoi -S "$source_root" target-path "$claude_merge_methods_rule_template") == "$HOME/.claude/rules/merge-methods.md" ]] ||
   fail "Claude merge-methods rule template targets the wrong file"
+[[ -f "$review_threads_partial" && $(mode_of "$review_threads_partial") == 644 ]] || fail "review-threads partial is missing or not 0644"
+[[ -f "$claude_review_threads_template" && $(mode_of "$claude_review_threads_template") == 644 ]] ||
+  fail "Claude review-threads rule template is missing or not 0644"
+[[ $(chezmoi -S "$source_root" target-path "$claude_review_threads_template") == "$HOME/.claude/rules/review-threads.md" ]] ||
+  fail "Claude review-threads rule template targets the wrong file"
 [[ -f "$claude_mislabeled_versions_template" ]] || fail "Claude mislabeled-versions rule template is missing"
 [[ $(mode_of "$claude_mislabeled_versions_template") == 644 ]] || fail "Claude mislabeled-versions rule source template mode must be 0644"
 [[ $(chezmoi -S "$source_root" target-path "$claude_mislabeled_versions_template") == "$HOME/.claude/rules/mislabeled-versions.md" ]] ||
@@ -298,6 +314,7 @@ if [[ ${GLOBAL_AGENTS_POLICY_PUBLIC_ONLY:-0} == 1 ]]; then
   cp -p -- "$review_partial" "$render_fixture/.chezmoitemplates/$review_partial_name"
   cp -p -- "$cross_harness_partial" "$render_fixture/.chezmoitemplates/$cross_harness_partial_name"
   cp -p -- "$merge_methods_partial" "$render_fixture/.chezmoitemplates/$merge_methods_partial_name"
+  cp -p -- "$review_threads_partial" "$render_fixture/.chezmoitemplates/"
   cp -p -- "$bulk_reads_partial" "$render_fixture/.chezmoitemplates/"
   cp -p -- "$mislabeled_versions_partial" "$render_fixture/.chezmoitemplates/"
   cp -p -- "$question_partial" "$render_fixture/.chezmoitemplates/$question_partial_name"
@@ -338,6 +355,7 @@ if [[ ${GLOBAL_AGENTS_POLICY_PUBLIC_ONLY:-0} == 1 ]]; then
   render_claude_cross_harness_rule_template="$render_fixture/dot_claude/rules/${claude_cross_harness_rule_template:t}"
   cp -p -- "$claude_cross_harness_rule_template" "$render_claude_cross_harness_rule_template"
   cp -p -- "$claude_merge_methods_rule_template" "$render_fixture/dot_claude/rules/"
+  cp -p -- "$claude_review_threads_template" "$render_fixture/dot_claude/rules/"
   cp -p -- "$claude_bulk_reads_template" "$render_fixture/dot_claude/rules/"
   cp -p -- "$claude_mislabeled_versions_template" "$render_fixture/dot_claude/rules/"
   cp -p -- "$source_root"/dot_claude/rules/{increment-definition,outcome-reassessment}.md.tmpl "$render_fixture/dot_claude/rules/"
@@ -532,6 +550,28 @@ chezmoi -S "$render_source_root" dump --format json "$HOME/.claude/rules" > "$cl
 jq -e --rawfile partial "$merge_methods_partial" \
   '.[".claude/rules/merge-methods.md"].contents == ("# Merge Methods\n\n" + $partial)' "$claude_state" > /dev/null ||
   fail "Claude merge-methods rule is not the heading plus the shared partial"
+
+# The rule and the document it points to carry approved text; a change to
+# either needs a new approval.
+review_threads_digest=$(
+  cd "$source_root"
+  chezmoi -S "$source_root" execute-template '{{ include ".chezmoitemplates/review-threads.tmpl" | sha256sum }}'
+)
+[[ $review_threads_digest == ad773a51f2dd4545c308f19f69da8b9f45ec5c3ba77897c1d475bdd4964d040e ]] ||
+  fail "review-threads partial differs from the approved rule text"
+outside_prs_digest=$(
+  cd "$source_root"
+  chezmoi -S "$source_root" execute-template '{{ include "../docs/agents/dependabot-and-outside-pull-requests.md" | sha256sum }}'
+)
+[[ -f "$outside_prs_doc" && $outside_prs_digest == cf5cbef856ecd26922afe3b497a49c00bc7491b1bb43e0798a564ba7c44cc246 ]] ||
+  fail "Dependabot and outside pull request rules differ from the approved text"
+review_threads=$(<"$review_threads_partial")
+[[ $(section_of_file "$rendered" 'Review Threads And Outside Pull Requests') == $'\n'"$review_threads" ]] ||
+  fail "Codex Review Threads section is not the shared partial"
+assert_partial_carried_once "$review_threads" "review-threads rule" "$template" "$claude_review_threads_template"
+jq -e --rawfile partial "$review_threads_partial" \
+  '.[".claude/rules/review-threads.md"] | .perm == 420 and .contents == ("# Review Threads And Outside Pull Requests\n\n" + $partial)' "$claude_state" > /dev/null ||
+  fail "Claude review-threads rule is not the heading plus the shared partial with mode 0644"
 
 bulk_reads_digest=$(
   cd "$source_root"
@@ -1155,6 +1195,7 @@ typeset -A antigravity_section_file=(
   'Review Before Shipping' "$antigravity_gemini_rules"
   'Cross-Harness Work' "$antigravity_gemini_rules"
   'Pull Requests And Issues' "$antigravity_agents"
+  'Review Threads And Outside Pull Requests' "$antigravity_agents"
   'Delegation' "$antigravity_agents"
   'Tool Routing' "$antigravity_agents"
   'Captures And Sites' "$antigravity_agents"
