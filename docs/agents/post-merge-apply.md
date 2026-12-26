@@ -16,7 +16,7 @@ Authority: Ivan, 2026-10-18. It covers applying merged source to the host. It do
 
 If the PR changes a target whose deployment needs separate approval (signing, installing software, replacing shared installs), ask for a hold on that target before merging, or say in the PR that none is needed.
 
-A revert of a merge that created a file on the host leaves it there, because deleting its source removes nothing from the host. In the revert PR, add the installed path of each such file, relative to `$HOME`, to `home/.chezmoiremove`; for example, `.claude/rules/review-threads.md`. chezmoi reads each entry as a pattern, so put a backslash before any `*`, `?`, `[`, `]`, `{` or `}` in a path. The apply in step 3 then removes the file, as step 5 describes. A change that brings the file back drops the entry.
+A revert of a merge that created a file on the host leaves it there, because deleting its source removes nothing from the host. In the revert PR, name each such file in the description and add its installed path, relative to `$HOME`, to `home/.chezmoiremove`; for example, `.claude/rules/review-threads.md`. chezmoi reads each entry as a pattern, so put a backslash before any `*`, `?`, `[`, `]`, `{` or `}` in a path. The apply in step 3 then removes the file, as step 5 describes. After the apply, check on the host that each named file is gone, and escalate any that remains: `chezmoi status` shows nothing for a path that begins with `!` or that `.chezmoiignore` covers, so no apply removes it. A change that brings the file back drops the entry.
 
 ## Procedure
 
