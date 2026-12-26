@@ -1,5 +1,1 @@
-{{- with includeTemplate "local-models.tmpl" . | trim -}}
-# Local Models
-
-{{ . }}
-{{ end -}}
+{{- includeTemplate "global-rules/_render-modular.md.tmpl" (dict "root" . "slug" "local-models" "harness" "claude") -}}

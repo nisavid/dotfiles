@@ -1,0 +1,20 @@
+{{- $root := .root -}}
+{{- $slug := .slug -}}
+{{- $harness := .harness -}}
+{{- $matched := dict -}}
+{{- range $rule := $root.globalRules.rules -}}
+{{-   if eq $rule.slug $slug -}}
+{{-     $matched = $rule -}}
+{{-   end -}}
+{{- end -}}
+{{- if not (hasKey $matched "slug") -}}
+{{-   fail (printf "unknown global rule slug: %s" $slug) -}}
+{{- end -}}
+{{- $body := includeTemplate (printf "global-rules/%s.md.tmpl" $slug) (dict "root" $root "harness" $harness) | trim -}}
+{{- if $body -}}
+{{-   if eq $harness "antigravity" -}}
+{{-     printf "---\ntrigger: always_on\ndescription: %s\n---\n\n# %s\n\n%s\n" ($matched.description | quote) $matched.heading $body -}}
+{{-   else -}}
+{{-     printf "# %s\n\n%s\n" $matched.heading $body -}}
+{{-   end -}}
+{{- end -}}

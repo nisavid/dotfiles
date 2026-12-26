@@ -1,0 +1,127 @@
+# Canonical global agent rules compiled across authorized harnesses.
+# Each entry defines one rule's slug, heading, privacy tier, Antigravity
+# description, harness scope ("all" or "claude-only"), and host gating.
+[globalRules]
+# Tests can opt into synthetic placeholders without decrypting private envelopes,
+# and optionally supply fixtureBodies.<slug> overrides for canary-confinement tests.
+publicFixture = false
+
+[[globalRules.rules]]
+slug = "personal-voice"
+heading = "Personal Voice"
+privacy = "public"
+description = "Ivan's personal voice, register, and first-person authorship defaults"
+scope = "all"
+host_gated = false
+
+[[globalRules.rules]]
+slug = "merge-defaults"
+heading = "Merge And Repository Defaults"
+privacy = "public"
+description = "Personal pull request merge defaults, repository settings profile, and CodeQL dismissal boundary"
+scope = "all"
+host_gated = false
+
+[[globalRules.rules]]
+slug = "review-threads"
+heading = "Review Threads And Outside Pull Requests"
+privacy = "public"
+description = "Rules for resolving review-app threads and handling Dependabot or outside pull requests"
+scope = "all"
+host_gated = false
+
+[[globalRules.rules]]
+slug = "review-rigor"
+heading = "Review Rigor"
+privacy = "public"
+description = "Independent pre-ship review gate for code, configuration, and pull request descriptions"
+scope = "all"
+host_gated = false
+
+[[globalRules.rules]]
+slug = "git-standing-grants"
+heading = "Git Standing Grants"
+privacy = "public"
+description = "Standing authorizations for commits, pushes, unrelated dirty files, and exact-lease rewrites"
+scope = "all"
+host_gated = false
+
+[[globalRules.rules]]
+slug = "delegation-standing-grant"
+heading = "Delegation Standing Grant"
+privacy = "public"
+description = "Standing authorization for subagent delegation"
+scope = "all"
+host_gated = false
+
+[[globalRules.rules]]
+slug = "operator-attention"
+heading = "Operator Attention"
+privacy = "public"
+description = "How and when to request Ivan's attention through the harness question tool"
+scope = "all"
+host_gated = false
+
+[[globalRules.rules]]
+slug = "local-models"
+heading = "Local Models"
+privacy = "public"
+description = "Host go-to local inference model, runtime, and record"
+scope = "all"
+host_gated = true
+
+[[globalRules.rules]]
+slug = "captures-and-sites"
+heading = "Captures And Sites"
+privacy = "public"
+description = "Visual capture sizing, collection thresholds, publication approval, and Here.now SPA preference"
+scope = "all"
+host_gated = false
+
+[[globalRules.rules]]
+slug = "tool-routing"
+heading = "Tool Routing"
+privacy = "public"
+description = "Ordered web documentation lookup, browser hierarchy, and local CodeRabbit CLI grant"
+scope = "all"
+host_gated = false
+
+[[globalRules.rules]]
+slug = "loom-kit-guardrail"
+heading = "Loom Kit Guardrail"
+privacy = "public"
+description = "Hard-stop containment guardrail requiring the using-loom-kit-safely skill for any Loom kit work"
+scope = "all"
+host_gated = false
+
+[[globalRules.rules]]
+slug = "git-identity-defaults"
+heading = "Git Identity"
+privacy = "private"
+description = "Default Git identity, GitHub account, and branch prefix for this host"
+scope = "all"
+host_gated = false
+
+[[globalRules.rules]]
+slug = "cold-archive"
+heading = "Cold Archive"
+privacy = "private"
+description = "Off-host cold archive locator, retention trigger, and redaction boundary"
+scope = "all"
+host_gated = false
+
+[[globalRules.rules]]
+slug = "artifact-store"
+heading = "Local Artifact Store"
+privacy = "private"
+description = "Local artifact store locator, index and deposit trigger, access group, and redaction boundary"
+scope = "all"
+host_gated = false
+
+[[globalRules.rules]]
+slug = "auto-fix"
+heading = "Auto-fix on Pull Requests"
+privacy = "public"
+description = "Claude Desktop Auto-fix PR monitor standing grant and session quirks"
+scope = "claude-only"
+host_gated = false

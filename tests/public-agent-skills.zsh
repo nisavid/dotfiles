@@ -233,11 +233,25 @@ test_workflow_policy_provenance() {
   done < <(jq -r '.evals[].fixture_paths[]' "$evals")
 }
 
+test_using_loom_kit_safely() {
+  local skill="$repo_dir/home/dot_agents/skills/using-loom-kit-safely/SKILL.md"
+  local link="$repo_dir/home/dot_claude/skills/symlink_using-loom-kit-safely"
+
+  assert_skill_frontmatter "$skill" using-loom-kit-safely
+  assert_contains "$skill" 'installed copy' 'Loom skill must require reading instructions from the installed copy'
+  assert_contains "$skill" 'env -i' 'Loom skill must require running scripts in a cleared environment'
+  assert_contains "$skill" '--dry-run' 'Loom skill must require dry-run by default for write-capable scripts'
+  assert_contains "$skill" '--qualify-only' 'Loom skill must require --qualify-only for uplift dispatches unless publication is approved'
+  assert_contains "$skill" 'Briefs.' 'Loom skill must require recursive containment propagation in delegated briefs'
+  assert_symlink_source "$link" '../../.agents/skills/using-loom-kit-safely'
+}
+
 # mode:skill:assertions:Claude projection (yes/no)
 typeset -a skill_registrations=(
   'context7:context7-mcp:test_context7:yes'
   'developing-shell-scripts:developing-shell-scripts:test_developing_shell_scripts:yes'
   'skill-creator-adapter:adapting-skill-creator-to-harnesses:test_skill_creator_adapter:yes'
+  'loom-kit:using-loom-kit-safely:test_using_loom_kit_safely:yes'
   'workflow-policy:resolving-workflow-ownership:test_workflow_policy_provenance:yes'
 )
 

@@ -1,3 +1,1 @@
-# Local Artifact Store
-
-{{ include ".private-artifact-store.md.age" | decrypt | trim }}
+{{- includeTemplate "global-rules/_render-modular.md.tmpl" (dict "root" . "slug" "artifact-store" "harness" "claude") -}}
