@@ -280,7 +280,7 @@ assert_plain_claude_rule "Claude question-cards rule" \
 
 assert_plain_claude_rule "Claude Auto-fix rule" \
   dot_claude/rules/auto-fix.md .claude/rules/auto-fix.md \
-  f71e51795d86f6f1387a5f10a4e5182c42edc8fa0daa00d19c3559ddf7c2a847
+  9891a6642a399abea7e30d13b6271de9ed39adb87144049576d64131e7f07092
 
 # Only Claude loads the Loom kit here, as skills, so its rule is a plain
 # Claude-only file, for use of the kit and for work that changes the kit's
@@ -537,7 +537,7 @@ merge_methods_digest=$(
   cd "$source_root"
   chezmoi -S "$source_root" execute-template "{{ include \".chezmoitemplates/$merge_methods_partial_name\" | sha256sum }}"
 )
-[[ $merge_methods_digest == fe5c9f0c6e2ff4c006b650c478426987fa2210b3ddea34992ac6271ad7c4f223 ]] ||
+[[ $merge_methods_digest == 8a736fbde013e27e6e4bfa897bed91068b04a16bf67be523042c2a7a14b0f988 ]] ||
   fail "merge-methods partial differs from the approved rule text"
 jq -ne --rawfile section "$pr_policy" --rawfile partial "$merge_methods_partial" \
   '$section | startswith("\n" + $partial + "\n")' > /dev/null ||
