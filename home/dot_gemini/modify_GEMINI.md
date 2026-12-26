@@ -1,12 +1,18 @@
 {{- /* chezmoi:modify-template */ -}}
 {{- /*
   Antigravity global rules now live under ~/.gemini/config/rules/*.md.
-  This single fence-aware pass strips retired dotfiles managed blocks and
-  retired Context7 blocks from ~/.gemini/GEMINI.md while preserving foreign user
-  content byte-for-byte (including exact line endings, fenced code examples,
-  and stray marker lines). A stray unfenced dotfiles begin/end pair or a stray
-  unfenced <!-- context7 --> pair containing an exact retired-block signature
-  remains an inherent ambiguity.
+  Two sequential fence-aware passes strip retired dotfiles managed blocks
+  first and retired Context7 blocks second from ~/.gemini/GEMINI.md while
+  preserving foreign user content byte-for-byte (including exact line endings,
+  fenced code examples, and stray marker lines). Running dotfiles first avoids
+  overlapping-block interactions that would otherwise require a second apply.
+  When a non-fenced <!-- context7 --> marker pairs with a closing marker and no
+  retired Context7 signature appears between them, the whole pair is emitted
+  verbatim and consumed so neither the current pass nor a later apply can
+  re-pair its closing marker with subsequent lines. Stray unfenced pairs
+  containing an exact retired-block signature (or an odd stray marker before a
+  real block) remain inherently ambiguous; inside either pass, a nested
+  dotfiles begin marker aborts the buffered outer block.
   When nothing non-whitespace remains, empty output removes the file cleanly;
   on fresh hosts where the file does not exist, empty stdin creates nothing.
 */ -}}
@@ -15,76 +21,89 @@
 {{- $dotfilesBeginRe := `^<!-- dotfiles global agent rules: begin -->[ \t]*$` -}}
 {{- $dotfilesEndRe := `^<!-- dotfiles global agent rules: end -->[ \t]*$` -}}
 {{- $c7Re := `^<!-- context7 -->[ \t]*$` -}}
-{{- $lines := regexFindAll "[^\n]*\n|[^\n]+" .chezmoi.stdin -1 -}}
-{{- $out := list -}}
-{{- $inFence := false -}}
-{{- $fenceChar := "" -}}
-{{- $fenceLen := 0 -}}
-{{- $i := 0 -}}
-{{- $n := len $lines -}}
-{{- range $_ := $lines -}}
-  {{- if ge $i $n -}}{{- break -}}{{- end -}}
-  {{- $rawLine := index $lines $i -}}
-  {{- $line := trimSuffix "\r" (trimSuffix "\n" $rawLine) -}}
-  {{- if and (not $inFence) (regexMatch $openFenceRe $line) -}}
-    {{- $tf := trim (regexFind $fenceRunRe $line) -}}
-    {{- $inFence = true -}}
-    {{- $fenceChar = substr 0 1 $tf -}}
-    {{- $fenceLen = len $tf -}}
-    {{- $out = append $out $rawLine -}}
-    {{- $i = add $i 1 -}}
-  {{- else if and $inFence (regexMatch (printf "^ {0,3}%s{%d,}[ \t]*$" $fenceChar $fenceLen) $line) -}}
-    {{- $inFence = false -}}
-    {{- $out = append $out $rawLine -}}
-    {{- $i = add $i 1 -}}
-  {{- else -}}
-    {{- $isDotfiles := and (not $inFence) (regexMatch $dotfilesBeginRe $line) -}}
-    {{- $isC7 := and (not $inFence) (regexMatch $c7Re $line) -}}
-    {{- if or $isDotfiles $isC7 -}}
-      {{- $endRe := $c7Re -}}
-      {{- if $isDotfiles -}}{{- $endRe = $dotfilesEndRe -}}{{- end -}}
-      {{- $endIdx := -1 -}}
-      {{- $aborted := false -}}
-      {{- $hasSig := $isDotfiles -}}
-      {{- $lookFence := false -}}
-      {{- $lookChar := "" -}}
-      {{- $lookLen := 0 -}}
-      {{- range $offset, $rawCand := slice $lines (add $i 1) -}}
-        {{- if or (ge $endIdx 0) $aborted -}}{{- break -}}{{- end -}}
-        {{- $cand := trimSuffix "\r" (trimSuffix "\n" $rawCand) -}}
-        {{- if and (not $lookFence) (regexMatch $openFenceRe $cand) -}}
-          {{- $tf := trim (regexFind $fenceRunRe $cand) -}}
-          {{- $lookFence = true -}}
-          {{- $lookChar = substr 0 1 $tf -}}
-          {{- $lookLen = len $tf -}}
-        {{- else if and $lookFence (regexMatch (printf "^ {0,3}%s{%d,}[ \t]*$" $lookChar $lookLen) $cand) -}}
-          {{- $lookFence = false -}}
-        {{- else if not $lookFence -}}
-          {{- if regexMatch $endRe $cand -}}
-            {{- $endIdx = add (add $i 1) $offset -}}
-          {{- else if regexMatch $dotfilesBeginRe $cand -}}
-            {{- $aborted = true -}}
-          {{- else if and $isC7 (or (contains "Use Context7 MCP" $cand) (contains "resolve-library-id" $cand) (contains "query-docs" $cand) (regexMatch `\bctx7\b` $cand)) -}}
+{{- $text := .chezmoi.stdin -}}
+{{- range $pass := list "dotfiles" "context7" -}}
+  {{- $lines := regexFindAll "[^\n]*\n|[^\n]+" $text -1 -}}
+  {{- $out := list -}}
+  {{- $buf := list -}}
+  {{- $inBlock := false -}}
+  {{- $hasSig := false -}}
+  {{- $skipBlank := false -}}
+  {{- $inFence := false -}}
+  {{- $fenceChar := "" -}}
+  {{- $fenceLen := 0 -}}
+  {{- range $rawLine := $lines -}}
+    {{- $line := trimSuffix "\r" (trimSuffix "\n" $rawLine) -}}
+    {{- if and $skipBlank (eq $line "") -}}
+      {{- $skipBlank = false -}}
+    {{- else -}}
+      {{- $skipBlank = false -}}
+      {{- if and (not $inFence) (regexMatch $openFenceRe $line) -}}
+        {{- $tf := trim (regexFind $fenceRunRe $line) -}}
+        {{- $inFence = true -}}
+        {{- $fenceChar = substr 0 1 $tf -}}
+        {{- $fenceLen = len $tf -}}
+        {{- if $inBlock -}}{{- $buf = append $buf $rawLine -}}{{- else -}}{{- $out = append $out $rawLine -}}{{- end -}}
+      {{- else if and $inFence (regexMatch (printf "^ {0,3}%s{%d,}[ \t]*$" $fenceChar $fenceLen) $line) -}}
+        {{- $inFence = false -}}
+        {{- if $inBlock -}}{{- $buf = append $buf $rawLine -}}{{- else -}}{{- $out = append $out $rawLine -}}{{- end -}}
+      {{- else if $inFence -}}
+        {{- if $inBlock -}}{{- $buf = append $buf $rawLine -}}{{- else -}}{{- $out = append $out $rawLine -}}{{- end -}}
+      {{- else if eq $pass "dotfiles" -}}
+        {{- if $inBlock -}}
+          {{- if regexMatch $dotfilesEndRe $line -}}
+            {{- $inBlock = false -}}
+            {{- $buf = list -}}
+            {{- $skipBlank = true -}}
+          {{- else if regexMatch $dotfilesBeginRe $line -}}
+            {{- $out = append $out (join "" $buf) -}}
+            {{- $buf = list $rawLine -}}
+          {{- else -}}
+            {{- $buf = append $buf $rawLine -}}
+          {{- end -}}
+        {{- else if regexMatch $dotfilesBeginRe $line -}}
+          {{- $inBlock = true -}}
+          {{- $buf = list $rawLine -}}
+        {{- else -}}
+          {{- $out = append $out $rawLine -}}
+        {{- end -}}
+      {{- else if $inBlock -}}
+        {{- if regexMatch $c7Re $line -}}
+          {{- if $hasSig -}}
+            {{- $skipBlank = true -}}
+          {{- else -}}
+            {{- $out = append $out (join "" $buf) -}}
+            {{- $out = append $out $rawLine -}}
+          {{- end -}}
+          {{- $inBlock = false -}}
+          {{- $hasSig = false -}}
+          {{- $buf = list -}}
+        {{- else if regexMatch $dotfilesBeginRe $line -}}
+          {{- $out = append $out (join "" $buf) -}}
+          {{- $out = append $out $rawLine -}}
+          {{- $inBlock = false -}}
+          {{- $hasSig = false -}}
+          {{- $buf = list -}}
+        {{- else -}}
+          {{- if or (contains "Use Context7 MCP" $line) (contains "Use the `ctx7` CLI" $line) (contains "resolve-library-id" $line) (contains "query-docs" $line) -}}
             {{- $hasSig = true -}}
           {{- end -}}
+          {{- $buf = append $buf $rawLine -}}
         {{- end -}}
-      {{- end -}}
-      {{- if and (ge $endIdx 0) $hasSig -}}
-        {{- $i = add $endIdx 1 -}}
-        {{- if and (lt $i $n) (eq (trimSuffix "\r" (trimSuffix "\n" (index $lines $i))) "") -}}
-          {{- $i = add $i 1 -}}
-        {{- end -}}
+      {{- else if regexMatch $c7Re $line -}}
+        {{- $inBlock = true -}}
+        {{- $hasSig = false -}}
+        {{- $buf = list $rawLine -}}
       {{- else -}}
         {{- $out = append $out $rawLine -}}
-        {{- $i = add $i 1 -}}
       {{- end -}}
-    {{- else -}}
-      {{- $out = append $out $rawLine -}}
-      {{- $i = add $i 1 -}}
     {{- end -}}
   {{- end -}}
+  {{- if $inBlock -}}
+    {{- $out = append $out (join "" $buf) -}}
+  {{- end -}}
+  {{- $text = join "" $out -}}
 {{- end -}}
-{{- $res := join "" $out -}}
-{{- if ne (trim $res) "" -}}
-{{- $res -}}
+{{- if ne (trim $text) "" -}}
+{{- $text -}}
 {{- end -}}

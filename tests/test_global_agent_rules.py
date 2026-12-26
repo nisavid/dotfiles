@@ -155,7 +155,7 @@ def parse_antigravity_frontmatter(text: str) -> tuple[dict[str, str], str]:
         if not line.strip():
             continue
         if ":" not in line:
-            raise AssertionError(f"malformed frontmatter line: {line!r}")
+            raise AssertionError("malformed frontmatter line")
         key, raw_val = line.split(":", 1)
         key = key.strip()
         val = raw_val.strip()
@@ -175,7 +175,7 @@ def extract_h2_sections(text: str) -> dict[str, str]:
                 sections[current_heading] = "\n".join(buf).strip()
             heading = line[3:]
             if heading in sections:
-                raise AssertionError(f"duplicate H2 section heading: {heading!r}")
+                raise AssertionError("duplicate H2 section heading")
             current_heading = heading
             buf = []
         elif current_heading is not None:
@@ -266,6 +266,15 @@ class ChezmoiSandbox:
         cmd.extend(args)
         return cmd
 
+    @staticmethod
+    def _check_returncode(args: list[str], returncode: int) -> None:
+        if returncode != 0:
+            subcommand = next((a for a in args if not a.startswith("-")), "<none>")
+            raise AssertionError(
+                f"chezmoi failed (rc={returncode}) for subcommand {subcommand}; "
+                "captured output suppressed to avoid printing private rule bodies"
+            )
+
     def run(
         self,
         args: list[str],
@@ -274,11 +283,7 @@ class ChezmoiSandbox:
     ) -> subprocess.CompletedProcess[str]:
         cmd = self._base_cmd(args, override_data)
         result = subprocess.run(cmd, env=self.env, capture_output=True, text=True, check=False)
-        if result.returncode != 0:
-            raise AssertionError(
-                f"chezmoi failed (rc={result.returncode}): {' '.join(cmd)}\n"
-                f"stdout: {result.stdout}\nstderr: {result.stderr}"
-            )
+        self._check_returncode(args, result.returncode)
         return result
 
     def run_bytes(
@@ -289,11 +294,7 @@ class ChezmoiSandbox:
     ) -> bytes:
         cmd = self._base_cmd(args)
         result = subprocess.run(cmd, env=self.env, input=stdin_bytes, capture_output=True, check=False)
-        if result.returncode != 0:
-            raise AssertionError(
-                f"chezmoi failed (rc={result.returncode}): {' '.join(cmd)}\n"
-                f"stderr: {result.stderr.decode('utf-8', errors='replace')}"
-            )
+        self._check_returncode(args, result.returncode)
         return result.stdout
 
 
@@ -438,9 +439,12 @@ class TestDeploymentAndPermissions(unittest.TestCase):
                     expected_mode = 0o600 if rule["privacy"] == "private" else 0o644
                     self.assertTrue(target.is_file(), f"missing deployed rule {rel}")
                     self.assertEqual(stat.S_IMODE(target.stat().st_mode), expected_mode, rel)
-                    self.assertIn(rel, dump)
+                    self.assertTrue(rel in dump, f"missing {rel} in chezmoi dump")
                     self.assertEqual(dump[rel]["perm"], expected_mode, rel)
-                    self.assertEqual(target.read_text(encoding="utf-8"), dump[rel]["contents"], rel)
+                    self.assertTrue(
+                        target.read_text(encoding="utf-8") == dump[rel]["contents"],
+                        f"deployed content mismatch for {rel}",
+                    )
 
                     text = target.read_text(encoding="utf-8")
                     if harness == "antigravity":
@@ -458,10 +462,16 @@ class TestDeploymentAndPermissions(unittest.TestCase):
                 target = box.home / dst_rel
                 self.assertTrue(target.is_file(), f"missing flat harness target {dst_rel}")
                 self.assertEqual(stat.S_IMODE(target.stat().st_mode), 0o600, dst_rel)
-                self.assertIn(dst_rel, dump)
+                self.assertTrue(dst_rel in dump, f"missing {dst_rel} in chezmoi dump")
                 self.assertEqual(dump[dst_rel]["perm"], 0o600, dst_rel)
-                self.assertEqual(target.read_text(encoding="utf-8"), dump[dst_rel]["contents"], dst_rel)
-                self.assertIn("## Local Models\n\n", target.read_text(encoding="utf-8"), harness)
+                self.assertTrue(
+                    target.read_text(encoding="utf-8") == dump[dst_rel]["contents"],
+                    f"deployed content mismatch for {dst_rel}",
+                )
+                self.assertTrue(
+                    "## Local Models\n\n" in target.read_text(encoding="utf-8"),
+                    f"missing Local Models section in {dst_rel}",
+                )
 
     def test_unlisted_host_omits_host_gated_rules_cleanly(self) -> None:
         rules = load_manifest()["rules"]
@@ -485,7 +495,7 @@ class TestDeploymentAndPermissions(unittest.TestCase):
 
             for harness, (_, dst_rel) in FLAT_HARNESSES.items():
                 text = (box.home / dst_rel).read_text(encoding="utf-8")
-                self.assertNotIn("## Local Models", text, harness)
+                self.assertTrue("## Local Models" not in text, f"unexpected Local Models section in {dst_rel}")
 
 
 class TestSingleSourceParity(unittest.TestCase):
@@ -507,8 +517,8 @@ class TestSingleSourceParity(unittest.TestCase):
             for harness in MODULAR_HARNESSES:
                 for rule in shared_rules:
                     raw = (box.home / modular_target_relpath(harness, rule)).read_text(encoding="utf-8")
-                    self.assertNotIn("@[", raw, f"stray Antigravity include syntax in {harness}/{rule['slug']}")
-                    self.assertNotIn("<!-- context7 -->", raw)
+                    self.assertTrue("@[" not in raw, f"stray Antigravity include syntax in {harness}/{rule['slug']}")
+                    self.assertTrue("<!-- context7 -->" not in raw, f"stray context7 marker in {harness}/{rule['slug']}")
                     content = parse_antigravity_frontmatter(raw)[1].lstrip("\n") if harness == "antigravity" else raw
                     heading_prefix = f"# {rule['heading']}\n\n"
                     self.assertTrue(content.startswith(heading_prefix))
@@ -519,13 +529,14 @@ class TestSingleSourceParity(unittest.TestCase):
             flat_sections: dict[str, dict[str, str]] = {}
             for harness, (_, dst_rel) in FLAT_HARNESSES.items():
                 raw = (box.home / dst_rel).read_text(encoding="utf-8")
-                self.assertNotIn("@[", raw)
-                self.assertNotIn("<!-- context7 -->", raw)
+                self.assertTrue("@[" not in raw, f"stray Antigravity include syntax in {dst_rel}")
+                self.assertTrue("<!-- context7 -->" not in raw, f"stray context7 marker in {dst_rel}")
                 sections = extract_h2_sections(raw)
-                self.assertEqual(
-                    list(sections.keys()),
-                    [r["heading"] for r in shared_rules],
-                    f"{harness} section order or set drifted from manifest",
+                expected_headings = [r["heading"] for r in shared_rules]
+                self.assertTrue(
+                    list(sections.keys()) == expected_headings,
+                    f"{harness} section order or set drifted from manifest "
+                    f"(expected {len(expected_headings)}, got {len(sections)})",
                 )
                 flat_sections[harness] = sections
 
@@ -569,15 +580,29 @@ class TestSingleSourceParity(unittest.TestCase):
                         self.assertEqual(other_body.split("\n\n")[:2], core)
                 else:
                     canonical_body = modular_bodies["claude"][slug]
-                    self.assertEqual(modular_bodies["antigravity"][slug], canonical_body, slug)
-                    self.assertEqual(modular_bodies["copilot"][slug], canonical_body, slug)
-                    self.assertEqual(flat_sections["codex"][heading], canonical_body, slug)
-                    self.assertEqual(flat_sections["pi"][heading], canonical_body, slug)
-                    self.assertEqual(flat_sections["opencode"][heading], canonical_body, slug)
+                    self.assertTrue(
+                        modular_bodies["antigravity"][slug] == canonical_body,
+                        f"antigravity body mismatch for {slug}",
+                    )
+                    self.assertTrue(
+                        modular_bodies["copilot"][slug] == canonical_body,
+                        f"copilot body mismatch for {slug}",
+                    )
+                    self.assertTrue(
+                        flat_sections["codex"][heading] == canonical_body,
+                        f"codex body mismatch for {slug}",
+                    )
+                    self.assertTrue(
+                        flat_sections["pi"][heading] == canonical_body,
+                        f"pi body mismatch for {slug}",
+                    )
+                    self.assertTrue(
+                        flat_sections["opencode"][heading] == canonical_body,
+                        f"opencode body mismatch for {slug}",
+                    )
                     for token in HARNESS_NEUTRAL_FORBIDDEN_TOKENS:
-                        self.assertNotIn(
-                            token,
-                            canonical_body,
+                        self.assertTrue(
+                            token not in canonical_body,
                             f"shared neutral rule {slug} must not mention harness-specific token {token!r}",
                         )
                     if slug == "git-standing-grants":
@@ -757,23 +782,23 @@ class TestPrivacyAndCanaryIsolation(unittest.TestCase):
                 if rule["privacy"] == "public":
                     self.assertEqual(mode, 0o644, path)
                     for value in all_canary_values:
-                        self.assertNotIn(value, text, f"canary leaked into public target {path}")
+                        self.assertTrue(value not in text, f"canary leaked into public target {path}")
                 else:
                     self.assertEqual(mode, 0o600, path)
                     if rule["slug"] == "cold-archive":
-                        self.assertIn(canaries["cold-archive"], text)
+                        self.assertTrue(canaries["cold-archive"] in text, f"missing cold-archive canary in {path}")
                     elif rule["slug"] == "artifact-store":
-                        self.assertIn(canaries["artifact-store"], text)
+                        self.assertTrue(canaries["artifact-store"] in text, f"missing artifact-store canary in {path}")
                     elif rule["slug"] == "git-identity-defaults":
-                        self.assertIn(canaries["email"], text)
-                        self.assertIn(canaries["branch"], text)
+                        self.assertTrue(canaries["email"] in text, f"missing email canary in {path}")
+                        self.assertTrue(canaries["branch"] in text, f"missing branch canary in {path}")
 
         for _, dst_rel in FLAT_HARNESSES.values():
             path = home / dst_rel
             self.assertEqual(stat.S_IMODE(path.stat().st_mode), 0o600, path)
             text = path.read_text(encoding="utf-8")
             for value in all_canary_values:
-                self.assertIn(value, text, f"missing private canary in flat target {dst_rel}")
+                self.assertTrue(value in text, f"missing private canary in flat target {dst_rel}")
 
     def test_repo_agents_md_and_encryption_doc_inventory_are_hygienic(self) -> None:
         repo_agents = REPO_AGENTS_MD.read_text(encoding="utf-8")
@@ -823,6 +848,70 @@ class TestPrivacyAndCanaryIsolation(unittest.TestCase):
         ):
             self.assertIn(required_doc_clause, enc_doc)
         self.assertNotIn("Installs the complete skill and symlink set", enc_doc)
+        rollback_lines = [line for line in enc_doc.splitlines() if "during rollback" in line]
+        self.assertEqual(len(rollback_lines), 1, "expected one rollback target inventory paragraph")
+        rollback = rollback_lines[0]
+        self.assertTrue(
+            rollback.startswith("Reverting to a pre-unification revision "),
+            "rollback inventory should be its own paragraph",
+        )
+        shared_slugs = [r["slug"] for r in load_manifest()["rules"] if r["scope"] == "all"]
+        claude_new_slugs = sorted(
+            set(shared_slugs) - {"artifact-store", "cold-archive", "local-models"}
+        )
+        marker = f"and the {len(shared_slugs)} managed filenames"
+        self.assertIn(marker, rollback, "rollback inventory count drifted from manifest")
+        non_gemini_part, gemini_copilot_part = rollback.split(marker, 1)
+        for slug in claude_new_slugs:
+            self.assertIn(
+                f"`~/.claude/rules/{slug}.md`",
+                non_gemini_part,
+                f"rollback inventory missing Claude target for {slug}",
+            )
+        self.assertIn("(renamed from `git-defaults.md`)", non_gemini_part)
+        for required_rollback in (
+            "~/.agents/skills/using-loom-kit-safely/",
+            "~/.claude/skills/using-loom-kit-safely",
+            "~/.pi/agent/AGENTS.md",
+            "~/.config/opencode/AGENTS.md",
+        ):
+            self.assertIn(required_rollback, non_gemini_part, f"rollback inventory missing {required_rollback}")
+        self.assertIn("~/.gemini/config/rules/", gemini_copilot_part)
+        self.assertIn("~/.copilot/instructions/", gemini_copilot_part)
+        for slug in shared_slugs:
+            self.assertIn(
+                f"`{slug}`",
+                gemini_copilot_part,
+                f"Gemini/Copilot rollback list missing {slug}",
+            )
+        self.assertIn("`local-models` (host-gated)", gemini_copilot_part)
+        stripped_warning = rollback.replace("do not glob `~/.claude/rules/*.md`", "")
+        self.assertNotRegex(stripped_warning, r"/\*\.(?:instructions\.)?md\b")
+
+    def test_chezmoi_sandbox_error_reports_subcommand_and_redacts_output(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            scratch_source = root / "source"
+            scratch_source.mkdir()
+            canary_tmpl = scratch_source / "dot_canary.tmpl"
+            canary_tmpl.write_text('{{ fail "CANARY_RUN_SECRET" }}\n', encoding="utf-8")
+            box = ChezmoiSandbox(root / "run", scratch_source)
+
+            with self.assertRaises(AssertionError) as run_ctx:
+                box.run(["--source-path", "apply", str(canary_tmpl)])
+            run_msg = str(run_ctx.exception)
+            self.assertIn("subcommand apply", run_msg)
+            self.assertNotIn("--source-path", run_msg)
+            self.assertNotIn("CANARY_RUN_SECRET", run_msg)
+
+            with self.assertRaises(AssertionError) as bytes_ctx:
+                box.run_bytes(
+                    ["execute-template", "--with-stdin", "{{ fail .chezmoi.stdin }}"],
+                    stdin_bytes=b"CANARY_BYTES_SECRET",
+                )
+            bytes_msg = str(bytes_ctx.exception)
+            self.assertIn("subcommand execute-template", bytes_msg)
+            self.assertNotIn("CANARY_BYTES_SECRET", bytes_msg)
 
 
 class TestRuntimeBudgets(unittest.TestCase):
@@ -903,14 +992,32 @@ class TestGeminiMdMigration(unittest.TestCase):
             ),
             "crlf_blocks_and_foreign": (
                 f"{self.BEGIN}\r\nstale\r\n{self.END}\r\n\r\n"
-                f"{self.C7}\r\nUse ctx7\r\n{self.C7}\r\n\r\n"
+                f"{self.C7}\r\nUse the `ctx7` CLI\r\n{self.C7}\r\n\r\n"
                 "custom\r\nline\r\n",
                 "custom\r\nline\r\n",
             ),
             "fenced_code_example_preserved": (fenced_example, fenced_example),
-            "stray_marker_before_real_block_preserved": (
+            "stray_marker_pair_preserved_without_re_pairing": (
                 stray_before_real,
-                f"{self.C7}\nIMPORTANT USER NOTE\n",
+                stray_before_real,
+            ),
+            "foreign_pair_then_real_c7_strips_only_real": (
+                f"{self.C7}\nIMPORTANT USER NOTE\n{self.C7}\n\n{c7}after\n",
+                f"{self.C7}\nIMPORTANT USER NOTE\n{self.C7}\n\nafter\n",
+            ),
+            "c7_pair_not_repaired_and_generic_ctx7_pair_preserved": (
+                f"{self.C7}\nKeep my personal notes.\n{self.C7}\nUse Context7 MCP.\n"
+                f"{self.C7}\nUse ctx7 in my own workflow.\n{self.C7}\n",
+                f"{self.C7}\nKeep my personal notes.\n{self.C7}\nUse Context7 MCP.\n"
+                f"{self.C7}\nUse ctx7 in my own workflow.\n{self.C7}\n",
+            ),
+            "dotfiles_inside_foreign_c7_then_real": (
+                f"{self.C7}\nnote\n{managed}{self.C7}\n{c7}after\n",
+                f"{self.C7}\nnote\n{self.C7}\nafter\n",
+            ),
+            "dotfiles_inside_real_c7": (
+                f"{self.C7}\nUse Context7 MCP.\n{managed}{self.C7}\nafter\n",
+                "after\n",
             ),
             "fenced_dotfiles_managed_block_preserved": (
                 f"# Notes\n```md\n{managed}```\n",
@@ -922,10 +1029,10 @@ class TestGeminiMdMigration(unittest.TestCase):
             ),
             "stray_c7_before_fenced_marker_then_real": (
                 f"{self.C7}\nNOTE\n```md\n{self.C7}\nexample\n```\n{c7}after\n",
-                f"{self.C7}\nNOTE\n```md\n{self.C7}\nexample\n```\nafter\n",
+                f"{self.C7}\nNOTE\n```md\n{self.C7}\nexample\n```\n{c7}after\n",
             ),
             "real_c7_with_fenced_marker_inside": (
-                f"{self.C7}\nUse ctx7\n```md\n{self.C7}\n```\n{self.C7}\nafter\n",
+                f"{self.C7}\nUse the `ctx7` CLI\n```md\n{self.C7}\n```\n{self.C7}\nafter\n",
                 "after\n",
             ),
             "inline_triple_backtick_before_real_c7": (
@@ -941,11 +1048,11 @@ class TestGeminiMdMigration(unittest.TestCase):
                 f"~~~text~more\n{c7}~~~\n",
             ),
             "eof_c7_no_trailing_nl_preserves_lf": (
-                f"foo\n{self.C7}\nUse ctx7\n{self.C7}",
+                f"foo\n{self.C7}\nUse the `ctx7` CLI\n{self.C7}",
                 "foo\n",
             ),
             "eof_c7_no_trailing_nl_preserves_crlf": (
-                f"foo\r\n{self.C7}\r\nUse ctx7\r\n{self.C7}",
+                f"foo\r\n{self.C7}\r\nUse the `ctx7` CLI\r\n{self.C7}",
                 "foo\r\n",
             ),
             "stray_dotfiles_begin_before_fenced_end_then_real_managed": (
