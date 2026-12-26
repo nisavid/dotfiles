@@ -80,7 +80,9 @@ class DataAndRecordTests(unittest.TestCase):
         record = " ".join(RECORD.read_text().split())
         for text in ("Do not start a model server.", "Never stop or restart a server.",
                      "ask the Local Inference stack for a turn before you send requests",
-                     "If a request produces no new tokens for five minutes, stop sending",
+                     "If a streamed request produces no first token within five minutes, or no new "
+                     "tokens for two minutes after the first one, close it, send nothing more, and "
+                     "tell the Local Inference stack. Do not try again.",
                      "has not been shown for the maintainer's servers",
                      "Don't probe the host for a runtime or a server's address",
                      "A restart ends any request then running",

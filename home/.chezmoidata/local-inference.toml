@@ -10,7 +10,7 @@
 # Inference stack for a turn on that server before it calls it, and never
 # starts, stops, or restarts it.
 [localInference]
-reviewed = "2026-12-24"
+reviewed = "2026-12-26"
 hosts = ["hatchery"]
 
 [localInference.goTo]
