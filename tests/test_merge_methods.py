@@ -73,6 +73,18 @@ class MergeMethodsTests(unittest.TestCase):
         self.repair("main", through, allow_no_op=allow_no_op)
         self.hop("source")
 
+    def assert_source_hop(self, settled, conflicts=()):
+        # Hop the source onto the current branch. "settled" is every file that
+        # the merge leaves without a conflict, with its text.
+        self.git("merge", "--no-ff", "-m", "Merge hop", "source", status=1 if conflicts else 0)
+        unmerged = set(self.git("diff", "--name-only", "--diff-filter=U").splitlines())
+        names = set(self.git("ls-files").splitlines()) - unmerged
+        found = {name: self.git("show", f":{name}") for name in names}
+        if unmerged:
+            self.git("merge", "--abort")
+        self.assertEqual(unmerged, set(conflicts))
+        self.assertEqual(found, settled)
+
     def assert_repair_through_source_tip_skips_new_work(self):
         # The hop finds nothing left to merge: the source counts as merged,
         # and the target's files stay as they were, without "new".
@@ -173,8 +185,9 @@ class MergeMethodsTests(unittest.TestCase):
         self.retire_then_advance()
         return first, last
 
-    def source_rewritten_after_hop(self, take, rewritten_text):
+    def source_rewritten_after_hop(self, take, keep="keep", retired="retired"):
         # "take" is how the target took the hop: self.hop or self.squash.
+        # "keep" and "retired" are the texts that the rewrite gives those files.
         root = self.git("rev-parse", "main")
         self.git("checkout", "-B", "source")
         self.add_file("keep")
@@ -182,8 +195,8 @@ class MergeMethodsTests(unittest.TestCase):
         self.git("checkout", "main")
         take("source")
         self.git("checkout", "-B", "source", root)
-        self.commit_file("keep", "keep", "Add keep (rewritten)")
-        twin = self.commit_file("retired", rewritten_text, "Add retired (rewritten)")
+        self.commit_file("keep", keep, "Add keep (rewritten)")
+        twin = self.commit_file("retired", retired, "Add retired (rewritten)")
         self.retire_then_advance()
         return old, twin
 
@@ -200,21 +213,18 @@ class MergeMethodsTests(unittest.TestCase):
         expected_tree = self.tree("HEAD")
         self.assertEqual(self.files(), {"base", "keep", "new", "latest"})
 
-        self.repair("main", last_taken)
-        self.hop("source")
+        self.hop_after_repair(last_taken)
         self.assertEqual(self.tree("HEAD"), expected_tree)
 
     def test_wrong_repairs_restore_deleted_work_or_skip_new_work(self):
         first, _, first_unseen = self.two_squashed_hops()
         with self.subTest(repair="too early"):
-            self.repair("main", first)
-            self.hop("source")
+            self.hop_after_repair(first)
             self.assertEqual(self.files(), {"base", "keep", "retired", "new", "latest"})
             self.assertEqual(self.git("show", "HEAD:retired"), "retired")
 
         with self.subTest(repair="too late"):
-            self.repair("main", first_unseen)
-            self.hop("source")
+            self.hop_after_repair(first_unseen)
             self.git("merge-base", "--is-ancestor", first_unseen, "HEAD")
             self.assertEqual(self.files(), {"base", "keep", "latest"})
 
@@ -350,34 +360,55 @@ class MergeMethodsTests(unittest.TestCase):
 
     def test_outcomes_when_the_source_was_rewritten_after_a_hop(self):
         # This records what each candidate does. It names none as the right one.
+        # "plain" is what a plain hop settles, and "conflicts" is what it does not.
         root = self.git("rev-parse", "main")
-        for variant, take, rewritten_text in (
-            ("same content after a merged hop", self.hop, "retired"),
-            ("changed content after a squashed hop", self.squash, "retired, reworded"),
-        ):
-            with self.subTest(variant=variant):
-                self.git("checkout", "-B", "main", root)
-                old, twin = self.source_rewritten_after_hop(take, rewritten_text)
-                merged = take == self.hop
+        variants = {
+            "same content after a merged hop": {
+                "take": self.hop,
+                "rewrite": {"keep": "keep", "retired": "retired"},
+                "old_is_in_target": True,
+                "plain": {"base": "base", "keep": "keep", "retired": "retired", "new": "new"},
+                "conflicts": (),
+            },
+            "changed text in the deleted file after a squashed hop": {
+                "take": self.squash,
+                "rewrite": {"keep": "keep", "retired": "retired, reworded"},
+                "old_is_in_target": False,
+                "plain": {"base": "base", "keep": "keep", "retired": "retired, reworded", "new": "new"},
+                "conflicts": (),
+            },
+            "changed text in a kept file after a squashed hop": {
+                "take": self.squash,
+                "rewrite": {"keep": "keep, reworded", "retired": "retired"},
+                "old_is_in_target": False,
+                "plain": {"base": "base", "retired": "retired", "new": "new"},
+                "conflicts": ("keep",),
+            },
+        }
+        for name, variant in variants.items():
+            with self.subTest(variant=name):
+                old_is_in_target = variant["old_is_in_target"]
+                # Force, so that a merge a failed variant left open does not stop this one.
+                self.git("checkout", "--force", "-B", "main", root)
+                old, twin = self.source_rewritten_after_hop(variant["take"], **variant["rewrite"])
                 self.git("merge-base", "--is-ancestor", old, "source", status=1)
-                self.git("merge-base", "--is-ancestor", old, "main", status=0 if merged else 1)
-                self.assertEqual(self.tree(old) == self.tree(twin), merged)
-                without_retired = {"base": "base", "keep": "keep", "new": "new"}
+                self.git("merge-base", "--is-ancestor", old, "main", status=0 if old_is_in_target else 1)
+                self.assertEqual(self.contents(old), {"base": "base", "keep": "keep", "retired": "retired"})
+                self.assertEqual(self.contents(twin), {"base": "base", **variant["rewrite"]})
 
-                self.plain_hop()
-                self.assertEqual(self.contents(), {**without_retired, "retired": rewritten_text})
+                self.git("checkout", "-B", "trial", "main")
+                self.assert_source_hop(variant["plain"], variant["conflicts"])
 
-                # The old commit changes nothing, though only a merged hop makes it a no-op.
-                self.hop_after_repair(old, allow_no_op=merged)
-                if merged:
+                # A repair through the old commit leaves the hop's outcome as it was.
+                self.repair("main", old, allow_no_op=old_is_in_target)
+                if old_is_in_target:
                     self.assertEqual(self.git("rev-parse", "repair"), self.git("rev-parse", "main"))
-                self.assertEqual(self.contents(), {**without_retired, "retired": rewritten_text})
+                self.assert_source_hop(variant["plain"], variant["conflicts"])
 
-                # The rewritten twin keeps the deletion. The target then counts the
-                # twin as merged, but holds none of the text that the twin gave the file.
-                self.hop_after_repair(twin)
-                self.git("merge-base", "--is-ancestor", twin, "HEAD")
-                self.assertEqual(self.git("show", f"{twin}:retired"), rewritten_text)
-                self.assertEqual(self.contents(), without_retired)
+                # A repair through the rewritten twin keeps the deletion, and the
+                # target's own text of "keep" even where the rewrite changed it.
+                self.repair("main", twin)
+                self.assert_source_hop({"base": "base", "keep": "keep", "new": "new"})
+                self.git("merge-base", "--is-ancestor", "source", "HEAD")
 
                 self.assert_repair_through_source_tip_skips_new_work()
