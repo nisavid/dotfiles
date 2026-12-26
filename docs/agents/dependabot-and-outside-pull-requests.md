@@ -1,6 +1,6 @@
 # Dependabot And Outside Pull Requests
 
-How the agents responsible for one of the human operator's repositories approve and merge a pull request from Dependabot or from an outside contributor. The human operator is the person these agents act for, never an agent that directs another agent's work. "Required hosted review" means a completed review of the current head by a review app, where the operator's rules require one before a merge.
+How the agents responsible for one of the human operator's repositories approve and merge a pull request from Dependabot or from an outside contributor. The human operator is the person these agents act for, never an agent that directs another agent's work. "Required hosted review" means a completed review of the current head by a review app, where the operator's rules require one before a merge. An approving review counts only if it was submitted after the pull request's last push, timed by the head repository's activity list, not by a commit's date: GitHub can move an older approval onto a new head whose diff is unchanged, so the commit it is shown under is not proof.
 
 ## Dependabot pull requests
 
@@ -21,7 +21,7 @@ CodeRabbit's skip notice on the pull request counts as the skip, and no review r
 - A reply that a review has started is not a refusal: wait for the review and do not ask again. A reply that a review limit is reached is not a refusal either: where it names when CodeRabbit can review again, ask once more after that time, and not again.
 - With no review 24 hours after the last request, that is the skip.
 
-A review that arrives late but before the merge still counts as the hosted review, and its findings are handled before merging. One that arrives after the merge is follow-up work. If CodeRabbit reviews before the merge and leaves no approving review, these rules do not cover an agent's approval, and one already given no longer counts.
+The merging agent's final live read is the cutoff. A review that arrives late but before that read still counts as the hosted review, and its findings are handled before merging. One that arrives after it is follow-up work, even when it precedes the merge. If CodeRabbit reviews before that read and leaves no approving review, these rules do not cover an agent's approval, and one already given no longer counts.
 
 ### Conditions
 
@@ -46,7 +46,7 @@ No agent posts `@coderabbitai approve`, except on the human operator's own comma
 
 ### Merging
 
-That agent, the coordinating one or the one it names, also merges, including where no approving review is needed. No further decision comes first. It merges when the conditions above, the absence of a hold among them, are met on the head to be merged and, where an approving review is needed, that review is in on that head. Any other rule that withholds or reassigns the merge still does so: a hold, the repository's own written policy, and the merge-method rules. Read the live state first, merge through a route pinned to the reviewed head, use no admin override, and squash. Then tell the agent that owns the task the pull request came from (for Dependabot's, the item under which the repository's agents took it up), so that it can close the task and start what depends on it.
+That agent, the coordinating one or the one it names, also merges, including where no approving review is needed. No further decision comes first. It merges when the conditions above, the absence of a hold among them, are met on the head to be merged and, where an approving review is needed, that review is in on that head. Any other rule that withholds or reassigns the merge still does so: a hold, the repository's own written policy, and the merge-method rules. Make the final live read just before merging, merge through a route pinned to the reviewed head, use no admin override, and squash. Then tell the agent that owns the task the pull request came from (for Dependabot's, the item under which the repository's agents took it up), so that it can close the task and start what depends on it.
 
 The human operator's own routes stay open: their own approving review, or their own command to an agent to post `@coderabbitai approve` on that pull request. An approval is not a merge instruction.
 
@@ -56,7 +56,7 @@ The gate accepts outside work that serves what the human operator already wants 
 
 ### What it covers
 
-A pull request whose submitter is not a maintainer of the repository or a maintainer's agent. A bot the operator does not direct is such a submitter, Dependabot included. A pull request that carries over an outside contributor's content is covered too, whoever opens it.
+A pull request whose submitter is not a maintainer of the repository or a maintainer's agent. A bot the operator does not direct is such a submitter, Dependabot included. A pull request that carries over an outside contributor's content is covered too, whoever opens it. A pull request that the operator or one of their agents opens in one of the operator's forks to bring in commits that are already on a long-lived branch or a release tag of the fork's upstream is not covered, so long as it carries nothing else from an outside contributor.
 
 The gate is a condition of approval. It changes no rule for merging. The agents responsible for the repository evaluate it: before they approve, before they merge where a review app gave the approval, and before the merge where no approval is required. The operator's own approval settles the gate.
 
@@ -72,7 +72,7 @@ Read their intent in what they have already said: the repository's documentation
 
 ### What each result does
 
-- **Accept.** The gate is passed; the other conditions of approval decide. Where the contribution is not Dependabot's, it also needs the operator: their approving review or, where no rule requires one or GitHub does not let them give one, their word that it may merge. An agent's approving review says what in the record the acceptance rests on; otherwise the merge report says it.
+- **Accept.** The gate is passed; the other conditions of approval decide. Where the contribution is not Dependabot's, it also needs the operator: their approving review or, where no rule requires one or GitHub does not let them give one, their word that it may merge. That word covers only the version they were asked about: if the diff changes afterward, ask again. An agent's approving review says what in the record the acceptance rests on; otherwise the merge report says it.
 - **Reject.** No agent approves or merges. Say so on the pull request, with the reason in terms of the repository's record. What happens next follows the repository's tracker and contribution policy.
 - **Escalate.** Ask the operator. The question names the contribution, what it would change, and why it is neither of the others. The answer is for that contribution.
 
@@ -80,7 +80,7 @@ An approving review and a rejection are public in a public repository. Neither q
 
 ### Dependabot
 
-A Dependabot pull request passes when the repository's Dependabot configuration asks for the update, through `dependabot.yml` or the security updates turned on in its settings, and the independent review finds nothing inappropriate. Otherwise it does not pass on Dependabot's name, and the test above applies. A configuration that asks for the wrong thing is corrected through its own reviewed change, or, for a setting, with the approval its owner requires.
+A Dependabot pull request passes when the repository's Dependabot configuration asks for the update, through `dependabot.yml` or the security updates turned on in its settings, and the independent review finds nothing inappropriate. Otherwise it does not pass on Dependabot's name, and the test above applies. A configuration that asks for the wrong thing is corrected through its own reviewed change, or, for a setting, with the approval its owner requires. An update re-created from the operator's account counts as Dependabot's and is judged the same way.
 
 ### What the gate leaves as it is
 
