@@ -56,7 +56,7 @@ The gate accepts outside work that serves what the human operator already wants 
 
 ### What it covers
 
-A pull request whose submitter is not a maintainer of the repository or a maintainer's agent. A bot the operator does not direct is such a submitter, Dependabot included. A pull request that carries over an outside contributor's content is covered too, whoever opens it.
+A pull request whose submitter is not a maintainer of the repository or a maintainer's agent. A bot the operator does not direct is such a submitter, Dependabot included. A pull request that carries over an outside contributor's content is covered too, whoever opens it. A pull request that the operator or one of their agents opens in one of the operator's forks to bring in commits that are already on a long-lived branch or a release tag of the fork's upstream is not covered, so long as it carries nothing else from an outside contributor.
 
 The gate is a condition of approval. It changes no rule for merging. The agents responsible for the repository evaluate it: before they approve, before they merge where a review app gave the approval, and before the merge where no approval is required. The operator's own approval settles the gate.
 
