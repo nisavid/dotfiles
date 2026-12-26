@@ -23,6 +23,14 @@ scope = "all"
 host_gated = false
 
 [[globalRules.rules]]
+slug = "review-threads"
+heading = "Review Threads And Outside Pull Requests"
+privacy = "public"
+description = "Rules for resolving review-app threads and handling Dependabot or outside pull requests"
+scope = "all"
+host_gated = false
+
+[[globalRules.rules]]
 slug = "review-rigor"
 heading = "Review Rigor"
 privacy = "public"
