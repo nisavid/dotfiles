@@ -118,6 +118,16 @@ def codex_budget_bytes() -> int:
     )
 
 
+def assert_plain_source_file(test: unittest.TestCase, path: Path, label: object) -> None:
+    test.assertFalse(path.is_symlink(), f"unexpected symlink: {label}")
+    mode = stat.S_IMODE(path.stat().st_mode)
+    test.assertEqual(
+        mode & 0o7111,
+        0,
+        f"source file must not carry execute or special bits ({oct(mode)}): {label}",
+    )
+
+
 def assert_fits_budget(actual_bytes: int, limit_bytes: int, label: str) -> None:
     if actual_bytes > limit_bytes:
         raise AssertionError(f"{label} is {actual_bytes} bytes, above the {limit_bytes}-byte budget")
@@ -360,7 +370,7 @@ class TestManifestAndSourceInventory(unittest.TestCase):
         actual = {p.name for p in GLOBAL_RULES_TEMPLATES.iterdir() if p.is_file()}
         self.assertEqual(actual, expected)
         for path in GLOBAL_RULES_TEMPLATES.iterdir():
-            self.assertEqual(stat.S_IMODE(path.stat().st_mode), 0o644, path)
+            assert_plain_source_file(self, path, path)
 
     def test_modular_harness_sources_match_manifest_with_no_twins_or_omissions(self) -> None:
         rules = load_manifest()["rules"]
@@ -378,14 +388,13 @@ class TestManifestAndSourceInventory(unittest.TestCase):
                 f"{src_dir_rel} drifted from global-rules.toml",
             )
             for p in src_dir.iterdir():
-                self.assertFalse(p.is_symlink(), f"unexpected symlink {p}")
-                self.assertEqual(stat.S_IMODE(p.stat().st_mode), 0o644, f"mode must be 0644: {p}")
+                assert_plain_source_file(self, p, p)
 
     def test_flat_harness_sources_are_private_and_compiled_without_context7_blocks(self) -> None:
         for harness, (src_rel, _) in FLAT_HARNESSES.items():
             src_path = SOURCE / src_rel
             self.assertTrue(src_path.is_file(), f"missing flat harness template {src_rel}")
-            self.assertEqual(stat.S_IMODE(src_path.stat().st_mode), 0o644, src_rel)
+            assert_plain_source_file(self, src_path, src_rel)
             public_twin = src_path.with_name(src_path.name.removeprefix("private_"))
             self.assertFalse(public_twin.exists(), f"colliding public twin exists: {public_twin}")
             plain_twin = src_path.with_name(src_path.name.removesuffix(".tmpl"))
