@@ -256,8 +256,8 @@ add this procedure's hold rule.
    and added to the report. While any project is held, remove nothing of the
    kinds or files that cannot be traced to a session (such as the paste cache
    and shell snapshots): they could belong to a held project. A file is traced
-   to a session only when its path names a session whose transcript is there
-   to check.
+   to a session only when its path names a session whose transcript the run
+   read in step 3.
 
 ## Decisions by kind
 
