@@ -22,6 +22,9 @@ claude_cross_harness_rule_template="$source_root/dot_claude/rules/cross-harness-
 merge_methods_partial_name=merge-methods.tmpl
 merge_methods_partial="$source_root/.chezmoitemplates/$merge_methods_partial_name"
 claude_merge_methods_rule_template="$source_root/dot_claude/rules/merge-methods.md.tmpl"
+review_threads_partial="$source_root/.chezmoitemplates/review-threads.tmpl"
+claude_review_threads_template="$source_root/dot_claude/rules/review-threads.md.tmpl"
+outside_prs_doc="$repo_root/docs/agents/dependabot-and-outside-pull-requests.md"
 bulk_reads_partial="$source_root/.chezmoitemplates/bulk-github-reads.tmpl"
 claude_bulk_reads_template="$source_root/dot_claude/rules/bulk-github-reads.md.tmpl"
 mislabeled_versions_partial="$source_root/.chezmoitemplates/mislabeled-versions.tmpl"
@@ -119,6 +122,14 @@ mode_of() {
   esac
 }
 
+section_of_file() {
+  awk -v heading="## $2" '
+    $0 == heading { found = 1; next }
+    found && /^## / { exit }
+    found { print }
+  ' "$1"
+}
+
 # Each sentence of a shared partial appears once in the Codex policy, and no
 # source template copies it inline instead of including the partial.
 assert_partial_carried_once() {
@@ -171,6 +182,11 @@ done
 [[ $(mode_of "$claude_merge_methods_rule_template") == 644 ]] || fail "Claude merge-methods rule source template mode must be 0644"
 [[ $(chezmoi -S "$source_root" target-path "$claude_merge_methods_rule_template") == "$HOME/.claude/rules/merge-methods.md" ]] ||
   fail "Claude merge-methods rule template targets the wrong file"
+[[ -f "$review_threads_partial" && $(mode_of "$review_threads_partial") == 644 ]] || fail "review-threads partial is missing or not 0644"
+[[ -f "$claude_review_threads_template" && $(mode_of "$claude_review_threads_template") == 644 ]] ||
+  fail "Claude review-threads rule template is missing or not 0644"
+[[ $(chezmoi -S "$source_root" target-path "$claude_review_threads_template") == "$HOME/.claude/rules/review-threads.md" ]] ||
+  fail "Claude review-threads rule template targets the wrong file"
 [[ -f "$claude_mislabeled_versions_template" ]] || fail "Claude mislabeled-versions rule template is missing"
 [[ $(mode_of "$claude_mislabeled_versions_template") == 644 ]] || fail "Claude mislabeled-versions rule source template mode must be 0644"
 [[ $(chezmoi -S "$source_root" target-path "$claude_mislabeled_versions_template") == "$HOME/.claude/rules/mislabeled-versions.md" ]] ||
@@ -264,7 +280,7 @@ assert_plain_claude_rule "Claude question-cards rule" \
 
 assert_plain_claude_rule "Claude Auto-fix rule" \
   dot_claude/rules/auto-fix.md .claude/rules/auto-fix.md \
-  12a32695c537acf19ca3d3c1d35850f274759d48d38bb67c6ca486c348fd16d8
+  9c5c07179037c023170249071bc08910151e371b039013f6344c51ffc3a8c7de
 
 # Only Claude loads the Loom kit here, as skills, so its rule is a plain
 # Claude-only file, for use of the kit and for work that changes the kit's
@@ -298,6 +314,7 @@ if [[ ${GLOBAL_AGENTS_POLICY_PUBLIC_ONLY:-0} == 1 ]]; then
   cp -p -- "$review_partial" "$render_fixture/.chezmoitemplates/$review_partial_name"
   cp -p -- "$cross_harness_partial" "$render_fixture/.chezmoitemplates/$cross_harness_partial_name"
   cp -p -- "$merge_methods_partial" "$render_fixture/.chezmoitemplates/$merge_methods_partial_name"
+  cp -p -- "$review_threads_partial" "$render_fixture/.chezmoitemplates/"
   cp -p -- "$bulk_reads_partial" "$render_fixture/.chezmoitemplates/"
   cp -p -- "$mislabeled_versions_partial" "$render_fixture/.chezmoitemplates/"
   cp -p -- "$question_partial" "$render_fixture/.chezmoitemplates/$question_partial_name"
@@ -338,6 +355,7 @@ if [[ ${GLOBAL_AGENTS_POLICY_PUBLIC_ONLY:-0} == 1 ]]; then
   render_claude_cross_harness_rule_template="$render_fixture/dot_claude/rules/${claude_cross_harness_rule_template:t}"
   cp -p -- "$claude_cross_harness_rule_template" "$render_claude_cross_harness_rule_template"
   cp -p -- "$claude_merge_methods_rule_template" "$render_fixture/dot_claude/rules/"
+  cp -p -- "$claude_review_threads_template" "$render_fixture/dot_claude/rules/"
   cp -p -- "$claude_bulk_reads_template" "$render_fixture/dot_claude/rules/"
   cp -p -- "$claude_mislabeled_versions_template" "$render_fixture/dot_claude/rules/"
   cp -p -- "$source_root"/dot_claude/rules/{increment-definition,outcome-reassessment}.md.tmpl "$render_fixture/dot_claude/rules/"
@@ -519,7 +537,7 @@ merge_methods_digest=$(
   cd "$source_root"
   chezmoi -S "$source_root" execute-template "{{ include \".chezmoitemplates/$merge_methods_partial_name\" | sha256sum }}"
 )
-[[ $merge_methods_digest == 37a3092cd68d88a340a2a6dc46366d9ffee07c20596b2cb5821c15462a47b441 ]] ||
+[[ $merge_methods_digest == 8a736fbde013e27e6e4bfa897bed91068b04a16bf67be523042c2a7a14b0f988 ]] ||
   fail "merge-methods partial differs from the approved rule text"
 jq -ne --rawfile section "$pr_policy" --rawfile partial "$merge_methods_partial" \
   '$section | startswith("\n" + $partial + "\n")' > /dev/null ||
@@ -532,6 +550,28 @@ chezmoi -S "$render_source_root" dump --format json "$HOME/.claude/rules" > "$cl
 jq -e --rawfile partial "$merge_methods_partial" \
   '.[".claude/rules/merge-methods.md"].contents == ("# Merge Methods\n\n" + $partial)' "$claude_state" > /dev/null ||
   fail "Claude merge-methods rule is not the heading plus the shared partial"
+
+# The rule and the document it points to carry approved text; a change to
+# either needs a new approval.
+review_threads_digest=$(
+  cd "$source_root"
+  chezmoi -S "$source_root" execute-template '{{ include ".chezmoitemplates/review-threads.tmpl" | sha256sum }}'
+)
+[[ $review_threads_digest == ad773a51f2dd4545c308f19f69da8b9f45ec5c3ba77897c1d475bdd4964d040e ]] ||
+  fail "review-threads partial differs from the approved rule text"
+outside_prs_digest=$(
+  cd "$source_root"
+  chezmoi -S "$source_root" execute-template '{{ include "../docs/agents/dependabot-and-outside-pull-requests.md" | sha256sum }}'
+)
+[[ -f "$outside_prs_doc" && $outside_prs_digest == 06638ddb3ff5ad80b0aebb5ae5b0b539a907c5728ea4e8b3271ce256fdf24746 ]] ||
+  fail "Dependabot and outside pull request rules differ from the approved text"
+review_threads=$(<"$review_threads_partial")
+[[ $(section_of_file "$rendered" 'Review Threads And Outside Pull Requests') == $'\n'"$review_threads" ]] ||
+  fail "Codex Review Threads section is not the shared partial"
+assert_partial_carried_once "$review_threads" "review-threads rule" "$template" "$claude_review_threads_template"
+jq -e --rawfile partial "$review_threads_partial" \
+  '.[".claude/rules/review-threads.md"] | .perm == 420 and .contents == ("# Review Threads And Outside Pull Requests\n\n" + $partial)' "$claude_state" > /dev/null ||
+  fail "Claude review-threads rule is not the heading plus the shared partial with mode 0644"
 
 bulk_reads_digest=$(
   cd "$source_root"
@@ -604,8 +644,10 @@ preflight_required=(
   'Reading a ticket the task identifies, posting a plain comment it explicitly asks for, and updating a checklist it authorizes (no label, assignee, state, or relation change) never wait on step 5: when steps 1–4 find nothing, proceed and state the assumed convention.'
   'When you cannot ask, make no ungoverned convention-dependent write (creating tickets; defining labels, milestones, issue types, or projects; setting or changing labels, assignees, or state; closing; linking parent and sub-issues); make the governed ones (create the ticket unlabeled when only labels are ungoverned) and hand back each would-be ticket as a draft (title, body, proposed labels, and the missing policy) and each ungoverned label, assignee, state, or relation as a proposal.'
   'A subagent hands back to its coordinator, which reruns the lookup; the coordinator is not a policy source.'
-  "Whenever the ticket's repo lacks tracker instructions, the handback also names the missing setup; never run it yourself."
-  'For a repo Ivan owns and tracks work in (not a fork whose issues live upstream), recommend he run `/setup-matt-pocock-skills`, which only he can invoke; elsewhere, name the missing policy and where that project would keep it (`CONTRIBUTING.md` or equivalent).'
+  'Whenever the ticket'\''s repo lacks tracker instructions, name the missing setup.'
+  'For a repo Ivan owns and tracks work in (not a fork whose issues live upstream), if your task needs a write that waits on step 5 and you can ask him, first do whatever does not wait on step 5, then run the `setup-matt-pocock-skills` skill yourself in that repo, but put everything it would have him choose or confirm on one card, and have it change nothing until he answers; if your harness lacks or blocks that skill, ask him only to run it there.'
+  'A subagent, a run that cannot ask, or a task that needs no such write names the missing setup in its handback instead.'
+  'For any other repo, never run the skill: name in the handback the missing policy and where that project would keep it (`CONTRIBUTING.md` or equivalent).'
 )
 
 for ((i = 1; i <= ${#preflight_required}; i++)); do
@@ -1152,8 +1194,9 @@ typeset -A antigravity_section_file=(
   'Git Checkpoints And Publication' "$antigravity_gemini_rules"
   'Review Before Shipping' "$antigravity_gemini_rules"
   'Cross-Harness Work' "$antigravity_gemini_rules"
+  'Delegation' "$antigravity_gemini_rules"
   'Pull Requests And Issues' "$antigravity_agents"
-  'Delegation' "$antigravity_agents"
+  'Review Threads And Outside Pull Requests' "$antigravity_agents"
   'Tool Routing' "$antigravity_agents"
   'Captures And Sites' "$antigravity_agents"
   'Git Identity' "$antigravity_private"

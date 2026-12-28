@@ -1,0 +1,20 @@
+A review app's thread holds a concern that is to be answered before the merge, and the resolved mark records that it was. The agents responsible for the repository set that mark themselves, without asking the human operator (the person these agents act for, never an agent that directs your work), when all three of these hold:
+
+- **The concern is settled, and not on the author's say alone.** The app says that its concern is addressed or accepts the answer; or a commit fixes the finding, and that commit was independently reviewed before it was pushed; or an adjudicator separate from the author ruled the finding invalid, and the reply on the thread gives the adjudicator's reason and asks the app to look again.
+- **The thread says so.** A reply on the thread says what settled it, and names the commit where there is one.
+- **The app has had its say**, where it has not itself agreed:
+  - For a fix in a CodeRabbit thread, CodeRabbit has reviewed a head that carries the fix, before or after your reply. Reply once, naming the commit and asking CodeRabbit to look again. Then wait until CodeRabbit has reviewed or answered since that reply, or 24 hours have passed since you last asked, with neither.
+  - For a fix in another app's thread, the app has reviewed the head that carries the fix.
+  - For a finding ruled invalid, the app has reviewed the pull request since the reply, or 24 hours have passed since you last asked with no such review.
+
+  In every case the app neither raised the finding again nor said why the thread should stay open. A notice that a review has started, or that a review limit is reached, is neither a review nor an answer. Where a limit notice names when the app can review again, ask once more after that time, and not again.
+
+  The two 24-hour waits apply only in the human operator's own repositories. Elsewhere, use a wait only where the repository's own rules set one; otherwise silence settles nothing, so leave the thread open and ask the repository's operator.
+
+Where the app objects or asks for more, make the fix or ask the human operator. A valid finding left for later is a deferral, not a settled concern. A finding set aside without a fix that could have changed their decision (a security or data-loss finding, for example) goes to them first. A person's thread is that person's to resolve. Where a repository's own written rule covers review threads, that rule governs there.
+
+**Accepted deferrals.** You may also resolve a thread when CodeRabbit's reply on it accepts the deferral and does not ask for the fix before merge. Quote that reply, with any stored notes CodeRabbit lists as used for it, in your merge report. Where the reply objects, make the fix or ask the human operator. A deferral that could have changed their decision goes to them first.
+
+**Resolving.** For a CodeRabbit thread, reply `@coderabbitai resolve` inside the thread (preferred), or resolve it by hand. CodeRabbit obeys that reply even when it disagrees, so meet the conditions first. For another app's thread, resolve by hand. Post no top-level command to resolve a thread unless the human operator has authorized that command, CodeRabbit has reviewed the current head, every open CodeRabbit thread is a deferral they accepted, and no CodeRabbit pre-merge check is failing. An approval that follows from it is not a hosted review. Post `@coderabbitai approve` only on the human operator's own command.
+
+**Before you approve or merge** a Dependabot pull request, or one from, or carrying content from, anyone but a maintainer of the repository or a maintainer's agent, read `docs/agents/dependabot-and-outside-pull-requests.md` in the `nisavid/dotfiles` repository (checked out at `~/.local/share/chezmoi`).
