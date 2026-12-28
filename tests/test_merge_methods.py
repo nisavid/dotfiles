@@ -1,4 +1,4 @@
-"""Exercise the shared Merge Methods rule on small, real Git histories."""
+"""Show, on small real Git histories, what the shared Merge Methods rule guards against."""
 
 import os
 import subprocess
@@ -50,119 +50,137 @@ class MergeMethodsTests(unittest.TestCase):
         self.git("merge", "--squash", source)
         self.git("commit", "-m", f"Squash {source}")
 
-    def hop(self, source):
-        self.git("merge", "--no-ff", "-m", "Merge hop", source)
+    def write(self, name, lines, message):
+        (self.repo / name).write_text("".join(line + "\n" for line in lines), encoding="utf-8")
+        self.git("add", "--", name)
+        self.git("commit", "-m", message)
 
-    def tree(self, ref):
-        return self.git("rev-parse", f"{ref}^{{tree}}")
+    def lines(self, name):
+        return self.git("show", f"HEAD:{name}").splitlines()
 
-    def files(self, ref="HEAD"):
-        return set(self.git("ls-tree", "--name-only", ref).splitlines())
+    def merge(self, source):
+        self.git("merge", "--no-ff", "-m", f"Merge {source}", source)
 
-    def repair(self, target, through, allow_no_op=False):
-        # Each trial starts from the same target. Only the exhaustive trial
-        # allows a no-op through a commit the target already contains.
-        self.git("checkout", "-B", "trial", target)
-        self.git("checkout", "-B", "repair", "trial")
-        self.git("merge", "-s", "ours", "-m", "Record source ancestry", through)
-        self.assertEqual(self.tree("repair"), self.tree(target))
-        self.git("merge-base", "--is-ancestor", through, "repair")
-        self.git("checkout", "trial")
-        self.hop("repair")
-        self.assertEqual(self.tree("trial"), self.tree(target))
-        target_tip = self.git("rev-parse", target)
-        repair_tip = self.git("rev-parse", "repair")
-        if not allow_no_op:
-            self.assertNotEqual(repair_tip, target_tip)
-        if repair_tip != target_tip:
-            self.assertEqual(self.git("show", "-s", "--format=%P", "repair"), f"{target_tip} {through}")
-            self.assertEqual(self.git("show", "-s", "--format=%P", "trial"), f"{target_tip} {repair_tip}")
+    def added_by(self, before, after):
+        """Paths the merge result has that the target did not."""
+        return set(self.git("diff", "--no-renames", "--name-only", "--diff-filter=A", before, after).splitlines())
 
-    def two_squashed_hops(self):
+    def files(self):
+        return set(self.git("ls-tree", "--name-only", "HEAD").splitlines())
+
+    def squashed_sync_then_target_deletion(self):
         self.git("checkout", "-b", "source")
-        first = self.add_file("keep")
-        last_taken = self.add_file("retired")
-        self.git("checkout", "main")
-        self.squash(first)
-        self.squash(last_taken)
-        self.remove_file("retired")
-        self.git("checkout", "source")
-        first_unseen = self.add_file("new")
-        self.add_file("latest")
-        return first, last_taken, first_unseen
-
-    def test_repair_through_last_squash_preserves_the_target_deletion(self):
-        _, last_taken, _ = self.two_squashed_hops()
-        # Give the target's files one parent, the last source state it took.
-        # A normal merge now computes the three-way result with that base.
-        expected_target = self.git(
-            "commit-tree", self.tree("main"), "-p", last_taken, "-m", "Target files on the last squash base",
-        )
-        self.git("checkout", "--detach", expected_target)
-        self.assertEqual(self.git("merge-base", "HEAD", "source"), last_taken)
-        self.hop("source")
-        expected_tree = self.tree("HEAD")
-        self.assertEqual(self.files(), {"base", "keep", "new", "latest"})
-
-        self.repair("main", last_taken)
-        self.hop("source")
-        self.assertEqual(self.tree("HEAD"), expected_tree)
-
-    def test_wrong_repairs_restore_deleted_work_or_skip_new_work(self):
-        first, _, first_unseen = self.two_squashed_hops()
-        with self.subTest(repair="too early"):
-            self.repair("main", first)
-            self.hop("source")
-            self.assertEqual(self.files(), {"base", "keep", "retired", "new", "latest"})
-            self.assertEqual(self.git("show", "HEAD:retired"), "retired")
-
-        with self.subTest(repair="too late"):
-            self.repair("main", first_unseen)
-            self.hop("source")
-            self.git("merge-base", "--is-ancestor", first_unseen, "HEAD")
-            self.assertEqual(self.files(), {"base", "keep", "latest"})
-
-    def test_no_repair_commit_preserves_both_the_hotfix_and_the_deletion(self):
-        self.git("checkout", "-b", "develop")
+        self.add_file("keep")
         self.add_file("retired")
         self.git("checkout", "main")
-        hotfix = self.add_file("hotfix")
-        self.squash("develop")
-        self.git("checkout", "develop")
+        self.squash("source")
         self.remove_file("retired")
+        self.git("checkout", "source")
+        self.add_file("new")
         self.git("checkout", "main")
-        self.add_file("latest")
-        self.assertNotIn("retired", self.files("develop"))
-        self.assertIn("hotfix", self.files("main"))
 
-        # Freeze the entire history before any trial adds its own commits.
-        candidates = self.git("rev-list", "--all").splitlines()
-        self.assertIn(self.git("rev-parse", "develop"), candidates)
-        self.assertIn(self.git("rev-parse", "main"), candidates)
-        for commit in candidates:
-            with self.subTest(through=commit):
-                self.repair("develop", commit, allow_no_op=True)
-                self.hop("main")
-                self.git("merge-base", "--is-ancestor", hotfix, "HEAD")
-                files = self.files()
-                self.assertTrue("retired" in files or "hotfix" not in files, files)
+    def test_plain_hop_is_right_when_earlier_hops_were_merge_commits(self):
+        self.git("checkout", "-b", "source")
+        self.add_file("keep")
+        self.git("checkout", "main")
+        self.merge("source")
+        self.git("checkout", "source")
+        last_taken = self.add_file("retired")
+        self.git("checkout", "main")
+        self.merge("source")
+        self.remove_file("retired")
+        self.git("checkout", "source")
+        self.add_file("new")
+        self.git("checkout", "main")
+        self.assertEqual(self.git("merge-base", "main", "source"), last_taken)
+        self.merge("source")
+        self.assertEqual(self.files(), {"base", "keep", "new"})
 
-    def test_plain_hop_restores_a_file_from_a_squashed_local_pull_request(self):
+    def test_putting_a_removal_back_in_the_hop_holds_through_the_next_hop(self):
+        self.squashed_sync_then_target_deletion()
+        target = self.git("rev-parse", "main")
+        self.merge("source")
+        # Comparing the merge result with the target shows what came back.
+        self.assertEqual(self.added_by(target, "HEAD"), {"new", "retired"})
+        self.remove_file("retired")
+        self.assertEqual(self.files(), {"base", "keep", "new"})
+
+        self.git("checkout", "source")
+        self.add_file("later")
+        self.git("checkout", "main")
+        target = self.git("rev-parse", "main")
+        self.merge("source")
+        self.assertEqual(self.added_by(target, "HEAD"), {"later"})
+        self.assertEqual(self.files(), {"base", "keep", "new", "later"})
+
+    def test_a_removal_that_lands_after_the_comparison_returns(self):
+        self.git("checkout", "-b", "source")
+        self.add_file("keep")
+        self.add_file("retired")
+        self.git("checkout", "main")
+        self.squash("source")
+        self.git("checkout", "source")
+        self.add_file("new")
+        self.git("checkout", "main")
+
+        def merge_result(target):
+            self.git("checkout", "-B", "trial", target)
+            self.merge("source")
+            return self.added_by(target, "HEAD")
+
+        compared = self.git("rev-parse", "main")
+        self.assertEqual(merge_result(compared), {"new"})
+        self.git("checkout", "main")
+        self.remove_file("retired")
+        # The first comparison is stale: only a second one shows the return.
+        self.assertEqual(merge_result(self.git("rev-parse", "main")), {"new", "retired"})
+
+    def test_a_removed_line_returns_when_the_source_moves_it(self):
+        # No squash anywhere: every earlier hop was a merge commit.
+        self.write("a", ["alpha", "setting = 1", "omega"], "Add a")
+        self.write("b", ["one", "two"], "Add b")
+        self.git("branch", "source")
+        self.write("a", ["alpha", "omega"], "Target removes the setting")
+        self.git("checkout", "source")
+        self.add_file("upstream-work")
+        self.git("checkout", "main")
+        self.merge("source")
+        self.assertNotIn("setting = 1", self.lines("a") + self.lines("b"))
+
+        self.git("checkout", "source")
+        self.write("a", ["alpha", "omega"], "Source moves the setting out of a")
+        self.write("b", ["one", "two", "setting = 1"], "Source moves the setting into b")
+        self.git("checkout", "main")
+        target = self.git("rev-parse", "main")
+        self.merge("source")
+        # The merge is clean, and the setting the target removed is back.
+        self.assertIn("setting = 1", self.lines("b"))
+        self.assertIn("+setting = 1", self.git("diff", target, "HEAD").splitlines())
+        self.write("b", ["one", "two"], "Put the removal back")
+
+        self.git("checkout", "source")
+        self.add_file("more-upstream-work")
+        self.git("checkout", "main")
+        self.merge("source")
+        self.assertNotIn("setting = 1", self.lines("a") + self.lines("b"))
+        self.assertIn("more-upstream-work", self.files())
+
+    def test_plain_merge_restores_a_file_from_a_squashed_local_pull_request(self):
         self.git("branch", "source")
         self.git("checkout", "-b", "feature")
         feature = self.add_file("feature-file")
         self.git("checkout", "main")
         self.squash("feature")
         self.git("checkout", "source")
-        self.hop("feature")
+        self.merge("feature")
         self.git("checkout", "main")
         self.remove_file("feature-file")
         self.assertNotIn("feature-file", self.files())
         self.git("merge-base", "--is-ancestor", feature, "source")
-        self.hop("source")
+        self.merge("source")
         self.assertEqual(self.git("ls-tree", "HEAD", "feature-file"), self.git("ls-tree", "feature", "feature-file"))
 
-    def test_plain_reverse_hop_restores_a_file_first_added_on_main(self):
+    def test_plain_merge_restores_a_file_first_added_on_main(self):
         self.git("branch", "release")
         original = self.add_file("retired")
         self.git("checkout", "release")
@@ -170,5 +188,5 @@ class MergeMethodsTests(unittest.TestCase):
         self.git("checkout", "main")
         self.remove_file("retired")
         self.assertNotIn("retired", self.files())
-        self.hop("release")
+        self.merge("release")
         self.assertEqual(self.git("ls-tree", "HEAD", "retired"), self.git("ls-tree", original, "retired"))
