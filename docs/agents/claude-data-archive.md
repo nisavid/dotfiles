@@ -166,18 +166,20 @@ files are gone can recreate some of its folders, such as
 possibly its transcript, with new contents. Before restoring, move any
 recreated folder or transcript aside, except the session folder: a run leaves
 that folder in place when it holds `mcp-tasks/`, so a restorer cannot tell one
-the session recreated from the one the run left. Extract the wanted session's
-files from the tarball at the data directory without overwriting anything: for
-example with `tar --keep-old-files`, which reports an existing file as an
-error and leaves it as it is. The tarball holds no `session-env/<session>/`
+the session recreated from the one the run left. Extract the wanted files from
+the tarball at the data directory without overwriting anything: for example
+with `tar --keep-old-files --touch`, where `--keep-old-files` reports an
+existing file as an error and leaves it as it is and `--touch` sets extracted
+file dates to the restore time. The tarball holds no `session-env/<session>/`
 and no `mcp-tasks/`, so leave those as they are.
 
-Second, restoring from the store keeps the transcript's old timestamps, so
-without a record the next run would treat the session as older than the cutoff
-again. Every restore records the session and the restore time in a private
-local note (whose path a setting gives), and a run counts that session's age
-from there (or from a newer transcript timestamp, if the session is used
-again).
+Second, a restored file must count from its restore, or the next run would
+treat it as older than the cutoff again: `--touch` covers files counted by
+file date, and because a restored transcript keeps its old internal
+timestamps, every restore also records any restored session and the restore
+time in a private local note (whose path a setting gives), so a run counts
+that session's age from there (or from a newer transcript timestamp, if the
+session is used again).
 
 ## Rules
 
@@ -240,17 +242,22 @@ add this procedure's hold rule.
 7. **Held projects stay untouched.** Projects the owner puts on hold are
    barred from permanent deletion (a rule of this procedure, not of the cold
    archive). Every run reads the held project names from a private local file
-   (whose path a setting gives)—blank lines and lines starting with `#` are
-   not names—and stops if the file is missing, empty, or unreadable, or if the
-   desktop app's session records cannot be read. On every run it matches each
-   name, ignoring case and treating any run of non-alphanumeric characters as
-   equal on both sides (folder names rewrite them), as part of each session's
-   project folder name, of the `cwd` entries inside its transcripts, and of
-   its `cwd` and `originCwd` in the desktop app's records; a session matching
-   in any of them is left out of the run entirely (not packed, and none of its
-   files removed) and added to the report. While any project is held, remove
-   nothing of the kinds or files that cannot be traced to a session (such as
-   the paste cache and shell snapshots): they could belong to a held project.
+   (whose path a setting gives): blank lines and lines starting with `#` are
+   not names, and non-alphanumeric characters are trimmed from both ends of
+   each name. The run stops if the file is missing or unreadable, or holds no
+   name (unless its only line that is not blank or a comment is `none`, which
+   declares that nothing is held), or if the desktop app's session records
+   cannot be read or none is found. It matches each name, ignoring case and
+   treating any run of non-alphanumeric characters as equal on both sides
+   (folder names rewrite them), as part of each session's project folder name,
+   of the `cwd` entries inside its transcripts, and of its `cwd` and
+   `originCwd` in the desktop app's records; a session matching in any of them
+   is left out of the run entirely (not packed, and none of its files removed)
+   and added to the report. While any project is held, remove nothing of the
+   kinds or files that cannot be traced to a session (such as the paste cache
+   and shell snapshots): they could belong to a held project. A file is traced
+   to a session only when its path names a session whose transcript is there
+   to check.
 
 ## Decisions by kind
 
@@ -388,15 +395,15 @@ and listed as text that cannot be extracted.
 
 The scanners read text. Leaving out every image and PDF would leave out
 material the owner considers crucial, so their text is extracted and scanned
-instead; compressed helper transcripts are decompressed and JSON strings are
-decoded the same way. Every piece of extracted, decompressed, or decoded text
-goes into the working folder's text folder as `<text>/<number>.txt`, numbered
-from one counter for the whole run. An index file kept beside the text folder
-(not in it), under the working folder's privacy rule, records which staged
-file each number came from (for text decoded from inside other decoded or
-decompressed text, the staged file is still the staged file it came from). A
-finding in a numbered file drops the staged file the index names, and a
-dropped main transcript drops its whole session.
+instead; compressed helper transcripts are decompressed and text is decoded
+the same way. Every piece of extracted, decompressed, or decoded text goes
+into the working folder's text folder as `<text>/<number>.txt`, numbered from
+one counter for the whole run. An index file kept beside the text folder (not
+in it), under the working folder's privacy rule, records which staged file
+each number came from; for text extracted or decoded from inside other text,
+the index names the outermost staged file. A finding in a numbered file drops
+the staged file the index names, and a dropped main transcript drops its whole
+session.
 
 Each staged file is classified by its content, with
 `file --brief --mime-type`, never by its name: an upload keeps whatever name
@@ -411,38 +418,39 @@ text-looking name.
   `tesseract`, appending to the same text file. A PDF with a text layer can
   still hold pages that are images.
 - **Text** (`text/*`, `application/json`, `application/x-ndjson`, and an empty
-  file, `inode/x-empty`): scanned as it is, decoded if it holds JSON or JSON
-  lines, and searched for base64 runs, as the items below say.
+  file, `inode/x-empty`): scanned as it is, decoded whether or not it holds
+  JSON, and searched for base64 runs, as the items below say.
 - **Compressed helper transcripts** (`agent-<id>.jsonl.zst` in a session's
   `subagents/`): a separate tool may have compressed a helper transcript in
   place. It is packed as it is, but decompressed with `zstd` into a numbered
   file in the text folder before checking. If the decompressed bytes classify
-  as text, they are treated like any transcript (scanned, decoded as JSON
-  lines, searched for base64 runs, and read for age). One that cannot be
-  decompressed, or whose decompressed bytes are not text, is left out as text
-  that cannot be extracted.
+  as text, they are treated like any transcript (scanned, decoded, searched
+  for base64 runs, and read for age). One that cannot be decompressed, or
+  whose decompressed bytes are not text, is left out as text that cannot be
+  extracted.
 - **Anything else**, such as HEIC or AVIF photos, other archives, and office
   documents, counts as a file whose text cannot be extracted.
-- **JSON and JSON lines.** A transcript stores message text as JSON, so a line
-  such as `service_api_key = "<32 random letters and digits>"` is saved with
-  its quotes escaped; in a test on made-up data, gitleaks flagged none of
+- **Decoding text and JSON.** A transcript stores message text as JSON, so a
+  line such as `service_api_key = "<32 random letters and digits>"` is saved
+  with its quotes escaped; in a test on made-up data, gitleaks flagged none of
   several such forms in the raw file while it flagged them all once decoded.
-  So every staged file that holds JSON or JSON lines (whatever MIME type
-  `file` gives it, and including decompressed helper transcripts and decoded
-  base64 runs that hold JSON or JSON lines) also has its strings decoded into
-  numbered files in the text folder, indexed to the staged file like extracted
-  text. The decoded text is scanned with the raw file, not instead of it.
-  Decoding parses the file as JSON, or line by line as JSON lines; writes each
-  string unescaped; writes each short string field (under 400 characters) also
-  as `name = "value"`; and keeps unescaping text that is itself escaped or
-  nested JSON, up to four levels, writing each level. A line that is not valid
-  JSON is unescaped as plain text. Image, PDF, and base64 extraction (below)
-  applies to the decoded strings too.
+  Plain tool output such as a grep hit can hold a key with escaped quotes
+  too, and in a test gitleaks flagged it only after unescaping. So every
+  staged text file, whether or not it holds JSON (and every decompressed
+  helper transcript and decoded base64 run that classifies as text), is
+  decoded the same way into numbered files in the text folder, indexed like
+  extracted text. The decoded text is scanned with the raw file, not instead
+  of it. Decoding parses the file as JSON, or line by line as JSON lines;
+  writes each string unescaped; writes each short string field (under 400
+  characters) also as `name = "value"`; and keeps unescaping text that is
+  itself escaped or nested JSON, up to four levels, writing each level. A line
+  that is not valid JSON is unescaped as plain text. Image, PDF, and base64
+  extraction (below) applies to the decoded strings too.
 - **Base64 runs in text.** Claude Code stores an image that was pasted, or
   that a tool read, as base64 inside transcripts and tool results, and other
   payloads can be stored the same way. So in every staged text file,
-  decompressed helper transcript, and decoded JSON string, whatever its name
-  and whether or not it parses as JSON:
+  decompressed helper transcript, and decoded string, whatever its name and
+  whether or not it parses as JSON:
   1. Replace the JSON escape `\/` with `/`.
   2. Join consecutive lines that hold only base64 characters when they have
      the shape of wrapped `base64` output: every line but the last has the
@@ -458,8 +466,7 @@ text-looking name.
   5. Classify the decoded bytes by content, as above:
      - an image or a PDF has its text extracted as above, and if extraction
        fails, the file is left out;
-     - text or JSON is scanned, decoded if it holds JSON or JSON lines, and
-       searched for runs the same way;
+     - text is scanned, decoded, and searched for runs the same way;
      - anything else has its printable strings (`strings -n 8`) scanned, and
        searched for runs the same way.
 
@@ -497,7 +504,7 @@ generic credential in UTF-16 text, whether a staged file or a decoded run, is
 not found, and UTF-16 text inside content read for its strings is not
 extracted. A run shorter than 256 characters (about 190 bytes), escaped or
 nested JSON beyond four levels, base64 next to or split by an escape other
-than `\/` outside decoded JSON (or nested past four levels), base64 wrapped in
+than `\/` outside decoded text (or nested past four levels), base64 wrapped in
 lines that hold anything else or that are narrower than 60 or 77 to 255
 characters wide, base64 in the URL-safe alphabet, and other encodings, such as
 hex, are scanned only as the text they are. The join cannot tell where one
@@ -555,16 +562,16 @@ Each run covers the kinds the owner agreed to, with the age cutoff in force
    figures go by file dates, so they can differ from what a run selects. Do
    not publish the figures.
 3. **Select.** First, read the held project names from the private local
-   held-projects file (rule 7); if the file is missing, empty, or unreadable,
-   or if the desktop app's session records cannot be read, stop without
-   changing anything. Also stop if the private local restore note exists and
-   is unreadable. List the candidates using the age measure in
-   [Scope](#the-owners-questions): for the archived kinds, whole sessions
-   older than the cutoff, together with each session's `uploads/<session>/`,
-   and plan files older than the cutoff; for the removed kinds, files older
-   than the cutoff. (When reading a compressed helper transcript
-   `agent-<id>.jsonl.zst` for its timestamps and `cwd` entries, decompress it
-   read-only without writing outside the working folder.)
+   held-projects file (rule 7); stop without changing anything if the file is
+   missing or unreadable or holds no name (unless `none` under rule 7), if the
+   desktop app's session records cannot be read or none is found, or if the
+   private local restore note exists and is unreadable. List the candidates
+   using the age measure in [Scope](#the-owners-questions): for the archived
+   kinds, whole sessions older than the cutoff, together with each session's
+   `uploads/<session>/`, and plan files older than the cutoff; for the removed
+   kinds, files older than the cutoff. (Read a compressed helper transcript
+   `agent-<id>.jsonl.zst` for its timestamps and `cwd` entries through a pipe
+   with `zstd -dc`, writing no file.)
    A file whose name ends in `.archive-aside` is never selected or packed,
    and does not by itself count as a session file. A session with any file
    that already has a `.archive-aside` file beside it is not selected, nor is
@@ -608,12 +615,13 @@ Each run covers the kinds the owner agreed to, with the age cutoff in force
    file date) too, or its copy is deleted from the staging folder, dropped
    from the hash list, and listed in the report. Classify every remaining
    staged file by its content, decompress every compressed helper transcript
-   (`agent-<id>.jsonl.zst`), decode the strings of every file holding JSON or
-   JSON lines, and extract the text of every image and PDF, and of every
-   base64 run in staged text, decompressed helper transcripts, and decoded
-   strings, into numbered files in the working folder's text folder,
-   recording each numbered file's staged source in the index file beside it,
-   as [Images, PDFs, and other binary files](#images-pdfs-and-other-binary-files)
+   (`agent-<id>.jsonl.zst`), decode every staged text file (whether or not it
+   holds JSON) and decompressed helper transcript, and extract the text of
+   every image and PDF, and of every base64 run in staged text, decompressed
+   helper transcripts, and decoded strings, into numbered files in the working
+   folder's text folder, recording each numbered file's outermost staged
+   source in the index file beside it, as
+   [Images, PDFs, and other binary files](#images-pdfs-and-other-binary-files)
    says. Run the canary probe (including the decoded-text canary), then check
    the staging folder and the text folder with both scanners, as
    [Credential scanners](#credential-scanners) says; none of them writes into
@@ -734,7 +742,7 @@ Each run covers the kinds the owner agreed to, with the age cutoff in force
   not been recycled: from the seat records, or from a list you give for each
   run?
 - A run needs room for several times the size of what it archives (for the
-  staged copies, decompressed helper transcripts, decoded JSON text, extracted
+  staged copies, decompressed helper transcripts, decoded text, extracted
   text, and tarballs). What should the working folder's path be: a path on a
   filesystem other than home, or one on home with runs working in smaller
   batches? (The working folder must also be private and local: it briefly
@@ -752,7 +760,7 @@ Each run covers the kinds the owner agreed to, with the age cutoff in force
   the search for base64 runs have limits too: content inside a run that is not
   an image, a PDF, or text is read only for printable strings, generic
   credentials in UTF-16 text are not found, and short runs, nesting deeper
-  than four levels, other escapes outside decoded JSON, other wrapping, a dump
+  than four levels, other escapes outside decoded text, other wrapping, a dump
   directly below another base64 line, URL-safe base64, and other encodings are
   scanned only as written, as [Images, PDFs, and other binary
   files](#images-pdfs-and-other-binary-files) lists. Do you accept those
