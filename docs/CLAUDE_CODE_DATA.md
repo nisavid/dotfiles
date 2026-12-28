@@ -5,8 +5,10 @@ Claude Code keeps session transcripts and other application data under
 sweep deletes them. The managed settings set that period to ten years (#650,
 #662), so the sweep no longer bounds how much of it stays on disk.
 `claude-data-disk-check` shows how much there is, by kind, and warns when the
-home filesystem runs low (#663). Nothing in this repository moves old data
-off the host or removes it yet.
+home filesystem runs low (#663). `claude-helper-transcripts`
+[compresses old helper-agent transcripts in place](#compress-old-helper-transcripts)
+when you run it (#737). Nothing in this repository moves old data off the
+host.
 
 chezmoi installs the check as `~/.local/bin/claude-data-disk-check` on Linux
 and macOS. On Linux, a user timer also runs it daily and shows a desktop
@@ -177,7 +179,173 @@ Not counted, because the sweep does not delete them: a project's auto memory
 credentials, synced skills, and installed plugins and their install record,
 apart from the plugin and skill paths in the `other` row.
 
+## Compress old helper transcripts
+
+`claude-helper-transcripts` compresses old transcripts of helper agents
+(subagents) where they are, and puts them back on request. chezmoi installs it
+as `~/.local/bin/claude-helper-transcripts` on Linux and macOS. It needs
+Python 3 (CI tests 3.12) and `zstd`, and `lsof` on macOS. Nothing runs it on
+a schedule.
+
+```shell
+claude-helper-transcripts dry-run                    # list what compress would change
+claude-helper-transcripts compress                   # compress, up to the size limit
+claude-helper-transcripts restore a0123456789abcdef  # put one back, by agent ID or path
+```
+
+A session keeps its own history when its helpers are compressed. But Claude
+Code cannot send a compressed helper a follow-up: resuming it fails with "No
+transcript found for agent ID" and works again after `restore`. Whether the
+desktop app's transcript search covers helper transcripts has not been tested.
+
+### What it selects
+
+Only `projects/<project>/<session>/subagents/agent-<id>.jsonl`, beside a main
+transcript `projects/<project>/<session>.jsonl`. It never selects a main
+transcript, the `.meta.json` and `.prefix.json` files beside a helper
+transcript, or anything in `tool-results/`, `workflows/`,
+`subagents/workflows/`, or a project's `memory/`. It does not follow symbolic
+links under the projects folder.
+
+A transcript qualifies when its newest entry is at least 14 days old, by the
+entries' top-level `timestamp`. Without any timestamp, the file's modification
+time counts. When a line or a timestamp cannot be read, the later of the two
+counts. A restored transcript also counts its days from the restore.
+
+It skips a transcript that:
+
+- a process has open;
+- a record cites (see [Citations](#citations));
+- belongs to a project on hold (see [Projects on hold](#projects-on-hold));
+- is a link, or has more than one hard link; or
+- would not get smaller.
+
+A run takes the files with the oldest modification time first and stops before
+the first one that would take it past its size limit. The limit counts bytes
+before compression. A single file larger than the limit is skipped.
+`dry-run` applies the same rules, except that it cannot tell which files would
+not get smaller. It changes nothing.
+
+### Settings
+
+Each option has an environment variable for its default.
+
+| Option | Variable | Default | Meaning |
+|---|---|---|---|
+| `--min-age-days N` | `CLAUDE_HELPER_MIN_AGE_DAYS` | `14` | Days since the newest entry, or since a restore. |
+| `--max-size SIZE` | `CLAUDE_HELPER_MAX_SIZE` | `1G` | Size limit for one run: a whole number of bytes with an optional `K`, `M`, `G`, or `T` suffix (powers of 1024). |
+| `--held-names FILE` | `CLAUDE_HELPER_HELD_NAMES` | `~/.config/claude-data/held-projects` | Names of projects on hold. |
+| `--records PATH` | `CLAUDE_HELPER_RECORDS` | see [Citations](#citations) | A file or folder to search for citations, in place of all the defaults. Repeat the option for more; separate paths in the variable with colons. |
+| `--app-sessions DIR` | `CLAUDE_HELPER_APP_SESSIONS` | `~/.config/Claude/claude-code-sessions`, or `~/Library/Application Support/Claude/claude-code-sessions` on macOS | The desktop app's session records. |
+| `--state-dir DIR` | `CLAUDE_HELPER_STATE_DIR` | `claude-data/helper-transcripts` in `$XDG_STATE_HOME` or `~/.local/state` | Folder of the manifest. It must not be in the projects folder. |
+| `-v`, `--verbose` | | | Also name each skipped file. |
+
+`CLAUDE_CONFIG_DIR` moves the data directory, as for the disk check. `restore`
+takes only `--state-dir`; it applies no hold, citation, age, or size rule,
+because you name what to restore.
+
+### Projects on hold
+
+The held-names file is private and local; this repository does not manage it.
+Create it before the first run, readable only by you:
+
+```text
+# One project name per line. Blank lines and lines starting with # are ignored.
+example-project
+```
+
+Every `dry-run` and `compress` reads it, and stops when it is missing,
+unreadable, or empty, or holds only blank lines and comments. To declare that
+no project is on hold, make its only name `none`. A line of punctuation alone
+also stops the run.
+
+Case does not matter, characters other than letters and digits are dropped
+from both ends of a name, and any run of them inside it matches any other run.
+So `Example Project` matches `example-project` and `example__project`, but not
+`exampleproject`. A name matches anywhere in:
+
+- the project's folder name under `projects/`;
+- any `cwd` or `originCwd` in the session's transcripts: the main one and every
+  helper's, compressed or not; or
+- the `cwd` or `originCwd` of a desktop app session record. This holds the
+  session that the record names, and any session that ran in the same `cwd`.
+
+A short name can match more than you mean, which only holds more. The run
+stops when the app's records are missing or cannot be read, or none has a
+`cwd`; the tool therefore does not work on a host without the desktop app.
+Its output counts held files but names them only with `--verbose`.
+
+### Citations
+
+By default the tool searches these places, and each run prints them:
+
+- `projects/*/memory/` and `plans/` in the data directory; and
+- `~/Documents`.
+
+**Add the other places where you keep reports and records**, such as a
+repository's working notes. `--records` replaces the default places, so name
+those too. A default place that does not exist is passed over; a place you
+name must exist. A place that cannot be read stops the run. Links to folders
+inside a place are not followed.
+
+A transcript counts as cited when its name, `agent-<id>`, appears anywhere in
+a file there, however the rest of the path is written. The tool cannot tell a
+citation from a mechanical listing of many paths, so a listing in a searched
+place also keeps every transcript it names. To let those go, move the listing
+out of the searched places. The tool's own manifest does not count.
+
+It does not find a citation that gives only the folder, a pattern such as
+`agent-*.jsonl`, or the ID without `agent-`, nor one inside a compressed or
+encoded file such as a PDF. Session transcripts are not searched by default:
+they are history rather than records, and any command output that listed
+transcripts would count as a citation. Add the `projects` folder to search
+them.
+
+### How it avoids losing anything
+
+For each file, `compress`:
+
+1. hashes the original and compresses it with `zstd` to `….jsonl.zst.partial`;
+2. decompresses that and compares the hash with the original's;
+3. gives it the original's owner, permissions, extended attributes, and times,
+   and the name `….jsonl.zst`;
+4. writes the manifest entry;
+5. renames the original to `….jsonl.original`, so that nothing can newly open
+   it for writing under its old name; and
+6. deletes it only if no process has it open and its hash is still the same.
+   Otherwise it puts the original back and deletes the compressed file.
+
+`restore` writes `….jsonl.partial`, compares its hash with the manifest's,
+records the restore, and only then gives it its name and deletes the
+compressed file. Content, modification time, access time, and permissions come
+back as they were. Without a manifest entry, `zstd`'s own checksum is the
+check. macOS access control lists are not kept.
+
+The next run recognizes what an interrupted run left. It puts back a
+transcript that was set aside, removes a partial file only while its source is
+there, and finishes a file present in both forms only when both hold the same
+content. When they differ, as when Claude Code wrote a new transcript under
+the old name, it keeps both, names the file, and exits `1`; decide by hand
+which to keep. Only one run changes files at a time.
+
+On Linux, open files are found through `/proc`, which does not show the open
+files of other users' processes, or of a few protected ones of your own; a run
+says how many of yours it could not read.
+
+`manifest.jsonl` in the state folder records every change with its path, hash,
+sizes, and times. It also holds the restore dates, so without it a restored
+transcript counts its days from its entries again. A damaged manifest stops
+the run.
+
+Exit status: `0` when done, `1` when done but some files need attention, `2`
+for a usage error, and `3` when any other failure stopped the run.
+
 ## Tests
+
+`tests/test_claude_helper_transcripts.py` runs `claude-helper-transcripts`
+against made-up data in scratch folders, in the `python-checks` CI group on
+Linux and macOS. It also cuts `compress` and `restore` off before and after
+every step that changes a file, and checks that nothing is lost.
 
 `tests/claude-data-disk-check.zsh` runs the check against fabricated data in
 a scratch home, in the `shell-bindings` CI group on Linux and macOS.
