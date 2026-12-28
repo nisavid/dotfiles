@@ -29,24 +29,23 @@ The owner asked:
 > restorable from such a cold-archive copy? Or are these not usable
 > backups—would they only have forensic utility?
 
-**When.** Three triggers were considered:
+**When.** Whichever comes first, counting from the last run or the last
+suggestion the owner declined:
 
-- **On a schedule**, such as monthly. Runs would come whether or not space is
-  short, and each run still needs the owner's agreement, so a schedule turns
-  into a recurring request.
-- **When a thread is archived in the app.** No supported hook or documented
-  signal tells a script that a thread was archived. Whether the app's local
-  state could be watched for it is untested. And archiving a thread does not
-  decide what can leave the host: the age cutoff does, by when the session
-  was last used, so a thread archived today may or may not qualify.
-- **On the disk warning.** On Linux, a user timer runs
+- **On the daily disk warning.** On Linux, a user timer runs
   `claude-data-disk-check` daily and shows a desktop warning when the home
-  filesystem has less than 50 GB free.
+  filesystem has less than 50 GB free. Suggest a run only if it would free at
+  least **1 GiB** and at least **7 days** have passed since the last run or
+  declined suggestion.
+- **Monthly.** Suggest a run a month after the last run or declined
+  suggestion, whatever it would free, saying how much that is. Nothing fires
+  the monthly suggestion yet; that is separate work and is not built.
 
-Proposed: **the disk warning.** When it appears, an agent proposes a run to the
-owner, and the run goes ahead only with the owner's agreement. Runs then happen
-only when space is short, and the age cutoff, not the trigger, decides what
-leaves the host. The owner approves or changes the trigger.
+Both numbers (1 GiB and 7 days) are settings. An unanswered suggestion stays
+open and is not repeated. A private local run record, beside the restore note
+(its path is a setting), holds when the last run was and when a suggestion was
+last declined. Each run still needs the owner's agreement, and the age cutoff,
+not the trigger, decides what leaves the host.
 
 **Scope.** Sessions older than the age cutoff, kind by kind as the table under
 [Decisions by kind](#decisions-by-kind) says, along with older files of
@@ -60,10 +59,11 @@ it), or its recorded restore time in the private local restore note if newer;
 an entry's timestamp means its top-level `timestamp` field, not dates quoted
 inside text. A session's other files share that age. A file that belongs to no
 session, or a transcript with no readable timestamp, uses the file's
-last-modified date. Sessions of held projects (rule 7) and of standing seats
-until the seat is recycled (below) are out of scope; while any project is
-held, nothing of the kinds or files that cannot be traced to a session is
-removed.
+last-modified date. Sessions of held projects (rule 7), a standing seat's
+current transcript (or all of its transcripts if its record cannot be read;
+below), and any session the run cannot place against the seat records are out
+of scope; while any project is held, nothing of the kinds or files that cannot
+be traced to a session is removed.
 
 **Operational context.** An agent runs it in a session the owner started, on
 the dotfiles host, with the owner's agreement for that run. It does not depend
@@ -71,13 +71,20 @@ on archiving a thread in the app: the app's archive hides a thread from its
 list, and this procedure selects by age.
 
 **Standing threads.** A standing seat (a long-running agent session kept open
-on purpose) keeps writing to its transcript, so it never passes the cutoff.
-The owner chose to recycle seats: a seat is closed and replaced under the
-seat-rotation policy, and only a recycled seat's sessions are archived, once
-they pass the cutoff. The policy, including the size or age at which a seat is
-recycled, is tracked in
-[IDV-3281](https://linear.app/nisavid/issue/IDV-3281/define-a-seat-rotation-policy-for-standing-agent-seats);
-its owner brings that limit to the owner for approval.
+on purpose) is recycled under the seat-rotation policy
+([IDV-3281](https://linear.app/nisavid/issue/IDV-3281/define-a-seat-rotation-policy-for-standing-agent-seats);
+its owner brings the recycling limit to the owner for approval), either by
+closing and replacing it or by clearing its session in place after it writes a
+handover (keeping its ID and title and starting a new transcript). For a
+standing seat, never select its current transcript, however old; its prior
+transcripts—and a closed seat's—qualify by the normal age rule (still measured
+by the latest entry inside each transcript, so no rotation log is needed).
+This applies to standing seats only: ordinary sessions, including ones
+archived in the app, also name a current transcript in their record and are
+selected as before. Each run builds the standing-seat list from the seat
+records, shows it with each proposal, checks each seat's current and prior
+transcripts from the app's session records (step 3), and keeps any session it
+cannot place.
 
 **Goal.** Free space on the home filesystem while keeping every session's
 record, so that a later reader, or a resumed session, can still use it.
@@ -176,10 +183,10 @@ and no `mcp-tasks/`, so leave those as they are.
 Second, a restored file must count from its restore, or the next run would
 treat it as older than the cutoff again: `--touch` covers files counted by
 file date, and because a restored transcript keeps its old internal
-timestamps, every restore also records any restored session and the restore
-time in a private local note (whose path a setting gives), so a run counts
-that session's age from there (or from a newer transcript timestamp, if the
-session is used again).
+timestamps, every restore also appends one line per restore (the session ID
+and restore time) to a private local restore note (whose path a setting
+gives), so a run counts that session's age from there (or from a newer
+transcript timestamp, if the session is used again).
 
 ## Rules
 
@@ -202,9 +209,10 @@ add this procedure's hold rule.
    folder's full path, the same for every run, and the mount point of the
    disk that holds it (the working folder is inside that mount point, never
    the mount point itself). The working folder never holds the only copy of
-   anything. It holds copies of private data, and credentials too until the
-   check has removed them, so it is private to the owner, outside every
-   repository and synced folder, and deleted by the run that created it when
+   anything. It needs room for several times what a run archives and holds
+   copies of private data, credentials included, until the check removes them,
+   so it is local and private to the owner, outside every repository and
+   synced folder, and deleted by the run that created it when
    it ends, whether it finished or stopped (and by recovery if a run was cut
    off, once the owner confirms), with one exception: when putting files back
    fails, the two tarballs and the hash list stay until recovery deletes the
@@ -233,12 +241,13 @@ add this procedure's hold rule.
    the material that would otherwise be archived, data that can be rebuilt
    is removed instead, and so are exact duplicates of records that a
    canonical source still keeps, once the canonical copy is confirmed to
-   exist. This procedure also proposes removing, never packing, some kinds
-   that are no record at all (see the table below); that is its proposal for
-   the owner, not part of the cold archive's rules.
+   exist. This procedure also removes, without packing, some kinds
+   that are no record at all (see the table below); that is a rule of this
+   procedure, not of the cold archive's rules.
 6. **Public text.** In issues, pull requests, commits, and other public text,
    call the store "the cold archive" and give only the `<project>/<effort>`
-   path, never the service, the store path, or the mount path.
+   path (`claude-code-data/<kinds>-through-<YYYY-MM-DD>`), never the service,
+   the store path, or the mount path.
 7. **Held projects stay untouched.** Projects the owner puts on hold are
    barred from permanent deletion (a rule of this procedure, not of the cold
    archive). Every run reads the held project names from a private local file
@@ -246,25 +255,26 @@ add this procedure's hold rule.
    not names, and non-alphanumeric characters are trimmed from both ends of
    each name. The run stops if the file is missing or unreadable, or holds no
    name (unless its only line that is not blank or a comment is `none`, which
-   declares that nothing is held), or if the desktop app's session records
+   declares that nothing is held), or if the desktop app's own session records
    cannot be read or none is found. It matches each name, ignoring case and
    treating any run of non-alphanumeric characters as equal on both sides
    (folder names rewrite them), as part of each session's project folder name,
    of the `cwd` entries inside its transcripts, and of its `cwd` and
-   `originCwd` in the desktop app's records; a session matching in any of them
-   is left out of the run entirely (not packed, and none of its files removed)
-   and added to the report. While any project is held, remove nothing of the
-   kinds or files that cannot be traced to a session (such as the paste cache
-   and shell snapshots): they could belong to a held project. A file is traced
-   to a session only when its path names a session whose transcript the run
-   read in step 3.
+   `originCwd` read from the desktop app's own session records; a session
+   matching in any of them is left out of the run entirely (not packed, and
+   none of its files removed) and added to the report. While any project is
+   held, remove nothing of the kinds or files that cannot be traced to a
+   session (such as the paste cache and shell snapshots): they could belong to
+   a held project. A file is traced to a session only when its path names a
+   session whose transcript the run read in step 3.
 
 ## Decisions by kind
 
-Each kind has exactly one decision: **Archive**, **Remove** (never packed;
-removed only with the owner's agreement), or **Never pack** (left on disk
-unless the owner says otherwise). These are recommendations for the owner to
-approve or change.
+Each kind has one decision: **Archive**, **Remove** (never packed; removed
+only with the owner's agreement), or **Never pack** (left on disk unless the
+owner says otherwise). The table below stands as decided by the owner,
+including the paste cache's precondition; the procedure itself still awaits
+approval.
 
 | Kind | Decision | Why |
 |---|---|---|
@@ -297,18 +307,12 @@ sessions, so a cached paste cannot be filed with the record it belongs to.
 The documentation says that deleting the cache loses the pasted text in
 recalled prompts (up-arrow and history search), which indicates that the
 transcript keeps what was sent to the model. That has not been verified, and
-removing the cache is right only if it holds. So the removal has a
-precondition: before the first removal, confirm with a fabricated session
-(never real data) that the transcript keeps the full text of a large paste.
-If it does not, the paste cache stays on disk until the owner decides again.
-
-Options:
-
-| Option | Effect |
-|---|---|
-| **Remove old files (recommended)** | Never packed, so no secret in a paste can leak through the archive. Once the precondition holds, the record survives in the transcript, which rule 2 covers. Recalled prompts lose pasted text past the cutoff. |
-| Keep on disk (never pack) | Nothing is lost, and nothing leaves the host. The cache grows for ten years and keeps every pasted secret on disk for as long. |
-| Archive after the credential check | Keeps a second copy of what the transcripts already hold, and moves pastes that the check could not clear into the archive. Not recommended. |
+removing old files rather than packing them (so no pasted secret leaves the
+host, while the record survives in the transcript under rule 2) is right only
+if it holds. So the removal has a precondition, approved with this table:
+before the first removal, confirm with a fabricated session (never real data)
+that the transcript keeps the full text of a large paste. If it does not, the
+paste cache stays on disk until the owner decides again.
 
 ### Credential scanners
 
@@ -355,10 +359,11 @@ and when its report exists and parses: a JSON array for gitleaks, JSON lines
 for trufflehog (an empty file means nothing found). Any other exit, a scan
 error, or a missing or unreadable report stops the run before anything is
 packed. The reports can hold the matched values (trufflehog's always do), so
-the reports folder sits in the working folder under rule 2, and only the file
-paths are taken from them: gitleaks's `File` and trufflehog's
-`SourceMetadata.Data.Filesystem.file`. Each report is deleted as soon as the
-paths are read.
+the reports folder sits in the working folder under rule 2. Take only the file
+paths from them—gitleaks's `File` and trufflehog's
+`SourceMetadata.Data.Filesystem.file`—plus, for the first run's count, whether
+a trufflehog finding matched a thinking signature (never keeping or quoting a
+matched value), then delete each report at once.
 
 **Canary probe (skipped paths and JSON decoding).** gitleaks's built-in rules
 skip some paths whatever they hold: images, PDFs, lock files such as
@@ -383,6 +388,15 @@ each fabricated transcript line (at least one decoded file for each). Any
 other path whose canary is not flagged is one gitleaks skips: that staged file
 is left out, and listed with the files whose text could not be extracted.
 Never quote a real match.
+
+**Thinking signatures (accepted for the first run).** trufflehog's provider
+rules can match the random text of thinking signatures, and a match leaves the
+whole session out. With fabricated transcripts holding 400 random signatures,
+that happened in 5 of 19 test runs (real signatures were not tested), so a run
+may leave out many sessions that used extended thinking and reclaim less space
+than expected; those sessions appear in the run's list of flagged files. The
+owner accepted this for the first run; its report gives the count of sessions
+left out because trufflehog matched a thinking signature.
 
 ### Images, PDFs, and other binary files
 
@@ -514,8 +528,10 @@ line of 60 to 76 base64 characters that does not end in `=`), and is no wider
 than that line, has its first line joined to the run above. A dump as wide as that line is
 carried inside its run, and only the payload at the start of a run is
 classified; a narrower dump loses its first line and is decoded without its
-start. Either way, the dump's payload is not read. Whether to accept these
-risks, OCR's, and the scanners' own misses is an open question for the owner.
+start. Either way, the dump's payload is not read. The owner accepts these
+risks—text recognition's, the scanners' own misses, and the decoding and
+base64 limits above—and images whose text contains random-looking strings are
+not held back.
 
 **Reviewing this step.** A review checks that the rule does what this section
 says and that the limits above are stated truly. An encoding listed above as
@@ -531,6 +547,16 @@ The run needs `file`, `base64`, `strings`, `gitleaks`, `trufflehog`,
 Each run covers the kinds the owner agreed to, with the age cutoff in force
 (60 days now; see [Scope](#the-owners-questions)).
 
+**Proposing a run.** Check the private local run record (beside the restore
+note; path from a setting) and stop if it exists and is unreadable. Do not
+repeat an unanswered suggestion. Follow the trigger in
+[When](#the-owners-questions): on the daily disk warning, suggest a run only
+if at least 7 days have passed since the last run or declined suggestion and
+the run would free at least 1 GiB (both settings); the monthly trigger is not
+built yet. Build the standing-seat list from the seat records and show it with
+each proposal alongside how much space the run would free. If the owner
+declines, record the decline time in the private local run record and stop.
+
 1. **Recover.** Every run starts by recovering from an earlier one. First,
    before looking for the working folder, confirm that the disk at the
    working folder's mount point is mounted; if it is not, stop without
@@ -538,7 +564,7 @@ Each run covers the kinds the owner agreed to, with the age cutoff in force
    folder exists: another run may still be using it, so if it exists, change
    nothing until the owner confirms that the run which made it has ended (if
    not, stop without changing anything). A leftover working folder can hold
-   credentials, so recovery does not wait for the next disk warning: an agent
+   credentials, so recovery does not wait for the next trigger: an agent
    that finds a run was cut off starts this step at once and asks. Next,
    rename back every `*.archive-aside` file in the data directory; if the
    original name exists again, keep both (leaving the renamed file under its
@@ -562,12 +588,20 @@ Each run covers the kinds the owner agreed to, with the age cutoff in force
    figures go by file dates, so they can differ from what a run selects. Do
    not publish the figures.
 3. **Select.** First, read the held project names from the private local
-   held-projects file (rule 7); stop without changing anything if the file is
-   missing or unreadable or holds no name (unless `none` under rule 7), if the
-   desktop app's session records cannot be read or none is found, or if the
-   private local restore note exists and is unreadable. List the candidates
-   using the age measure in [Scope](#the-owners-questions): for the archived
-   kinds, whole sessions older than the cutoff, together with each session's
+   held-projects file (rule 7), read the desktop app's own session records
+   (`cwd`, `originCwd`, and, in the app's current record format,
+   `cliSessionId` for the current transcript and `priorCliSessionIds` for
+   earlier ones), and check the private local restore note (one line per
+   restore with session ID and time) and run record (all three private local
+   files have paths given by settings); stop without changing anything if the
+   held-projects file is missing or unreadable or holds no name (unless `none`
+   under rule 7), if the desktop app's own session records cannot be read,
+   none is found, or those transcript field names are missing from the records
+   altogether (no record has `cliSessionId`), or if the restore note or run
+   record exists and is unreadable. Build the standing-seat list from the seat
+   records (the same list shown with each proposal). List the candidates using
+   the age measure in [Scope](#the-owners-questions): for the archived kinds,
+   whole sessions older than the cutoff, together with each session's
    `uploads/<session>/`, and plan files older than the cutoff; for the removed
    kinds, files older than the cutoff. (Read a compressed helper transcript
    `agent-<id>.jsonl.zst` for its timestamps and `cwd` entries through a pipe
@@ -576,14 +610,21 @@ Each run covers the kinds the owner agreed to, with the age cutoff in force
    and does not by itself count as a session file. A session with any file
    that already has a `.archive-aside` file beside it is not selected, nor is
    such a plan file or removed-kind file; the owner is told.
-   Leave out every session matching a held project (rule 7), every session
-   that is still running, and every session of a standing seat that has not
-   been recycled (recording held sessions for the report), and while any
-   project is held leave out any removed kind or removed-kind file that cannot
-   be traced to a session. An idle seat can pass the age rule, so until the
-   owner has said how a run tells which sessions belong to a standing seat
-   (see the open questions), a run cannot select sessions and stops here. The
-   paste cache is a candidate only once its precondition has been met.
+   Check `sessions/` in the data directory: a session counts as running if a
+   record there names it and that process is alive; a record that cannot be
+   read counts as running (if it cannot be tied to one session, no session is
+   cleared as not running). For standing seats only (ordinary and app-archived
+   sessions also name a current transcript and are selected as before), never
+   select a seat's `cliSessionId`, however old; its `priorCliSessionIds`
+   qualify by the normal age rule (no prior list is normal for a seat never
+   cleared), and if a standing seat's own record cannot be read (or names no
+   `cliSessionId`), keep all of its transcripts. Leave out those kept
+   standing-seat transcripts, every session matching a held project (rule 7),
+   every session that is running, and any session the run cannot place against
+   the seat records—along with all of their files across archived and removed
+   kinds—recording them for the report. While any project is held, leave out
+   any removed kind or removed-kind file that cannot be traced to a session.
+   The paste cache is a candidate only once its precondition has been met.
 4. **Find citations.** Search the places that cite these files by path (local
    notes, agent memory, the owner's repositories, and their issues and pull
    requests) for the candidates' paths and session IDs. Mark each cited file
@@ -630,10 +671,14 @@ Each run covers the kinds the owner agreed to, with the age cutoff in force
    each file whose text cannot be extracted (including a compressed helper
    transcript that cannot be decompressed), is deleted from the staging
    folder, dropped from the hash list, and listed by path. A session whose
-   main transcript is dropped is dropped whole. Never print, quote, or log a
-   matched value.
+   main transcript is dropped is dropped whole. For the first run, count how
+   many sessions are left out because trufflehog matched a thinking signature
+   (taken before deleting the report, as
+   [Credential scanners](#credential-scanners) says). Never print, quote, or
+   log a matched value.
 6. **Pack.** Pack the staging folder, and nothing else, into one tarball per
-   effort in the README's layout, with its `MANIFEST.md` and `.sha256` file.
+   effort in the README's layout, under project `claude-code-data` and effort
+   `<kinds>-through-<YYYY-MM-DD>`, with its `MANIFEST.md` and `.sha256` file.
    Build them in a subfolder of the working folder. The manifest says which
    kinds, which age cutoff, which sessions, and which files were left out and
    why. Read the tarball's file list back and compare it with the hash list:
@@ -642,8 +687,9 @@ Each run covers the kinds the owner agreed to, with the age cutoff in force
    check that the read-back tarball hashes the same as the local one then
    carries this proof to the store. If either comparison fails, stop: store
    nothing, remove nothing, then clean up and report as step 11 says.
-7. **Store.** Store the entry with the README's commands. Entries are
-   write-once: a later run makes a new dated tarball.
+7. **Store.** Store the entry under
+   `claude-code-data/<kinds>-through-<YYYY-MM-DD>` with the README's commands.
+   Entries are write-once: a later run makes a new dated tarball.
 8. **Verify.** Read the tarball back from the store into an empty subfolder
    of the working folder, by the README's restore command, and require its
    SHA-256 to equal the local tarball's. Then hash each file in the read-back
@@ -674,9 +720,10 @@ Each run covers the kinds the owner agreed to, with the age cutoff in force
       name gone and nothing holding it open, nothing can change it, so the
       hash is final (`fuser` sees only the running user's processes, which is
       what holds this data). Also confirm that no new file has appeared under
-      the session's names or folders and that the session is not running; a
-      new file is any file not in step 5's post-copy listing (other than
-      `.archive-aside` files) or any file at a renamed file's original name.
+      the session's names or folders and that the session is not running
+      (re-checking `sessions/` as in step 3); a new file is any file not in
+      step 5's post-copy listing (other than `.archive-aside` files) or any
+      file at a renamed file's original name.
    3. If every check passes, delete the files item 1 renamed. Otherwise rename
       them back; if a new file has taken an old name meanwhile, keep both,
       leaving the renamed file under its `.archive-aside` name. Name every
@@ -693,16 +740,17 @@ Each run covers the kinds the owner agreed to, with the age cutoff in force
    removed kinds selected in step 3 that the owner agreed to (other than cited
    files kept in place by step 4) the same way, with the check after `fuser`
    being that each is still older than the cutoff (by the age measure in
-   [Scope](#the-owners-questions)) and belongs to no session that is running,
-   is held, or was kept above (if that session's transcripts were just removed
-   above, confirm only that no new transcript or restore record has appeared
-   and the session is not running). Keep the files kept in place by step 4,
-   the files of held sessions, any file that cannot be traced to a session
-   while a project is held, and the files left out in step 5. Remove nothing
-   else.
+   [Scope](#the-owners-questions)) and belongs to no session that is running
+   (re-checking `sessions/` as in step 3), held, kept for a standing seat
+   (current transcript or unreadable record), unplaced, or kept above (if that
+   session's transcripts were just removed above, confirm only that no new
+   transcript or restore record has appeared and the session is not running). Keep the files
+   kept in place by step 4, the files of sessions left out in step 3, any file
+   that cannot be traced to a session while a project is held, and the files
+   left out in step 5. Remove nothing else.
 10. **Leave pointers.** In local notes and agent memory, name the store
-    entry. In public text, write "the cold archive" and `<project>/<effort>`
-    only.
+    entry. In public text, write "the cold archive" and
+    `claude-code-data/<kinds>-through-<YYYY-MM-DD>` only.
 11. **Clean up and report.** A run cleans up the working folder only if it
     created it; one that stops without having created it changes nothing and
     goes straight to reporting. Otherwise, clean up at whatever step the run
@@ -715,63 +763,17 @@ Each run covers the kinds the owner agreed to, with the age cutoff in force
     extracted-text index, hash list, and all subfolders and local tarball
     copies), or if putting files back failed, delete everything in it except
     the two tarballs and the hash list, which stay until recovery deletes the
-    folder under step 1. Then tell the owner, in a private
-    channel: the entry, what was packed, which sessions were left out because
-    they matched a held project, the list of files whose text showed a
-    credential or could not be extracted, what else was left out and why,
+    folder under step 1. If the run completed, record the run time in the
+    private local run record. Then tell the owner, in a private channel: the
+    entry, what was packed, which sessions were left out because they are
+    held, kept for a standing seat (current transcript or unreadable record),
+    or unplaced, the list of files whose text showed a credential or could not
+    be extracted (and, for the first run, the count of sessions left out because
+    trufflehog matched a thinking signature), what else was left out and why,
     what stayed because it is cited or could not be traced to a session while
-    a project is held, what stayed because it was open,
-    changed after staging, had a new file appear, already had a
-    `.archive-aside` file, was no longer older than the cutoff, or belongs to
-    a session that is running or was kept (including any file kept under its
-    `.archive-aside` name), any hash-listed file that failed put-back (still
-    missing or not matching its recorded hash), what was removed, and the
-    check's output before and after.
-
-## Open questions for the owner
-
-- Approve, or change, the decision for each kind, the paste cache included.
-- Approve, or change, the trigger: a run proposed when the daily disk warning
-  appears.
-- The cold archive `<project>` and `<effort>` names for these entries, for
-  example `claude-code-data/<kinds>-through-<YYYY-MM-DD>`.
-- How a run tells that a session is running, for steps 3 and 9 (for
-  example, from the running-session records in `sessions/` in the data
-  directory).
-- How should a run tell which sessions belong to a standing seat that has
-  not been recycled: from the seat records, or from a list you give for each
-  run?
-- A run needs room for several times the size of what it archives (for the
-  staged copies, decompressed helper transcripts, decoded text, extracted
-  text, and tarballs). What should the working folder's path be: a path on a
-  filesystem other than home, or one on home with runs working in smaller
-  batches? (The working folder must also be private and local: it briefly
-  holds a full copy of every candidate, credentials included. A run started
-  because space is short could otherwise fill the home filesystem, and running
-  sessions could then lose writes to their transcripts.)
-- The paths and formats for the private local restore note, the private local
-  held-projects file, and the desktop app's records (`cwd` and `originCwd`).
-- Text recognition misreads text even in sharp screenshots, and the scanners
-  pass some credentials that are read correctly, such as generic passwords
-  that contain no digit. In a test with sharp images of generic passwords,
-  about one in ten was not flagged (between 1 in 40 and 1 in 5 per batch),
-  from the two causes together, so a credential shown in an image, or a
-  generic password in plain text, can pass both scanners. JSON decoding and
-  the search for base64 runs have limits too: content inside a run that is not
-  an image, a PDF, or text is read only for printable strings, generic
-  credentials in UTF-16 text are not found, and short runs, nesting deeper
-  than four levels, other escapes outside decoded text, other wrapping, a dump
-  directly below another base64 line, URL-safe base64, and other encodings are
-  scanned only as written, as [Images, PDFs, and other binary
-  files](#images-pdfs-and-other-binary-files) lists. Do you accept those
-  risks, or should each run also hold back, for you to look at, every image
-  whose text contains a long random-looking string?
-- trufflehog's provider rules can match the random text of thinking
-  signatures, and a match leaves the whole session out. With fabricated
-  transcripts holding 400 random signatures, that happened in 5 of 19 test
-  runs (real signatures were not tested), so a run may leave out many sessions
-  that used extended thinking and reclaim less space than expected; such
-  sessions appear in the run's list of flagged files. Do you accept that, or
-  should the procedure change before you approve it?
-- Approve the paste cache's precondition: removal waits until a fabricated
-  session shows that the transcript keeps the full text of a large paste.
+    a project is held, what stayed because it was open, changed after staging,
+    had a new file appear, already had a `.archive-aside` file, was no longer
+    older than the cutoff, or belongs to a session that is running or was kept
+    (including any file kept under its `.archive-aside` name), any hash-listed
+    file that failed put-back (still missing or not matching its recorded
+    hash), what was removed, and the check's output before and after.
