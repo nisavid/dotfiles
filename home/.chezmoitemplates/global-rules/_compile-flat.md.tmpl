@@ -2,11 +2,9 @@
 {{- $harness := .harness -}}
 {{- $sections := list -}}
 {{- range $rule := $root.globalRules.rules -}}
-{{-   if eq $rule.scope "all" -}}
-{{-     $body := includeTemplate (printf "global-rules/%s.md.tmpl" $rule.slug) (dict "root" $root "harness" $harness) | trim -}}
-{{-     if $body -}}
-{{-       $sections = append $sections (printf "## %s\n\n%s" $rule.heading $body) -}}
-{{-     end -}}
+{{-   $body := includeTemplate (printf "global-rules/%s.md.tmpl" $rule.slug) (dict "root" $root "harness" $harness) | trim -}}
+{{-   if $body -}}
+{{-     $sections = append $sections (printf "## %s\n\n%s" $rule.heading $body) -}}
 {{-   end -}}
 {{- end -}}
 {{- printf "%s\n" (join "\n\n" $sections) -}}
