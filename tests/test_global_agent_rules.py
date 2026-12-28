@@ -619,13 +619,43 @@ class TestSingleSourceParity(unittest.TestCase):
                         self.assertIn("local-only and non-blocking", canonical_body)
                         self.assertIn("are gates", canonical_body)
                     elif slug == "review-rigor":
-                        self.assertIn("exempt from code review", canonical_body)
-                        self.assertIn("cold reads still apply", canonical_body)
-                        self.assertIn("(in the tool's tracker, or in the repository's when it has none)", canonical_body)
+                        paragraphs = canonical_body.split("\n\n")
+                        code_review = [p for p in paragraphs if "Tricritical review" in p]
+                        cold_read = [p for p in paragraphs if "isolated cold read" in p]
+                        self.assertEqual(len(code_review), 1, "review-rigor must define one Tricritical review block")
+                        self.assertEqual(len(cold_read), 1, "review-rigor must define one isolated cold-read block")
+                        self.assertNotEqual(
+                            code_review[0],
+                            cold_read[0],
+                            "review-rigor code-review and cold-read gates must be distinct blocks",
+                        )
+                        for clause in (
+                            "opening a pull request as ready",
+                            "marking one ready",
+                            "exempt from code review",
+                            "cold reads still apply",
+                        ):
+                            self.assertIn(clause, code_review[0], f"review-rigor code-review block missing {clause!r}")
+                        for clause in (
+                            "opening a pull request as ready",
+                            "marking one ready",
+                            "making a substantive edit to a ready pull request",
+                            "recommending merge",
+                            "(in the tool's tracker, or in the repository's when it has none)",
+                        ):
+                            self.assertIn(clause, cold_read[0], f"review-rigor cold-read block missing {clause!r}")
                     elif slug == "tool-routing":
                         idx_c7 = canonical_body.find("Context7 MCP")
                         idx_fc = canonical_body.find("Firecrawl")
                         self.assertTrue(0 <= idx_c7 < idx_fc, "tool-routing must order Context7 MCP before Firecrawl")
+                        for clause in (
+                            "when Ivan requests",
+                            "`coderabbit auth status`",
+                            "`coderabbit review --agent`",
+                            "narrowest relevant diff",
+                            "never sending known secrets, credentials, or unrelated files",
+                        ):
+                            self.assertIn(clause, canonical_body, f"tool-routing missing {clause!r}")
                     elif slug == "loom-kit-guardrail":
                         self.assertIn("using-loom-kit-safely", canonical_body)
                     elif slug == "merge-methods":
