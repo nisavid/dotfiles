@@ -99,6 +99,12 @@ it:
   session with its history, and it answered a new question from the earlier
   turns.
 
+On another made-up session in the terminal (Claude Code 2.1.358, 2026-12-28),
+with only its session folder's `subagents/` moved away, the session still
+resumed and knew what its helper agent had reported, a follow-up message to
+that helper failed with "No transcript found for agent ID", and putting the
+files back let the helper answer again.
+
 No test had uploads, so whether a resumed session reads restored uploads is
 untested.
 
@@ -106,7 +112,8 @@ A restore gives back:
 
 - the transcript, so the conversation can be resumed with its full history,
   by its session ID or from the `claude --resume` picker;
-- the session's tool results and uploads, where they were packed; and
+- the session's tool results, `subagents/`, and uploads, where they were
+  packed; and
 - plan files.
 
 A restore does not give back:
@@ -123,30 +130,23 @@ A restore does not give back:
 
 **Desktop app: the owner checks it before this change merges.** Whether the
 desktop app lists and opens a restored session has not been checked yet. The
-owner runs the check below before this change merges, and its result replaces
-this paragraph. No agent can run it: the check needs the app quit and
-reopened, and quitting it would stop every session running in it, including
-the agent doing the check, the agents it reports to, and the standing seats.
-A second app instance on a throwaway profile would avoid the quit, but it
-would hold none of the main profile's sessions, so it could not show whether a
-restored session comes back. The check does to a made-up session what a run
-does:
-
-1. In the desktop app, start a Code session in a new empty folder, give it
-   only harmless invented text, and note its session ID. Its transcript should
-   be `projects/<project>/<session>.jsonl` in the data directory. If it is not
-   there, stop and record that, because a run would then not reach desktop
-   sessions at all.
-2. Quit the app. Archive the transcript, with the session folder beside it
-   (its tool results) and `uploads/<session>/`, where they exist, but leave
-   out the session folder's `mcp-tasks/`, which a run never packs. Delete what
-   was archived and `file-history/<session>/`, and leave
-   `session-env/<session>/` and any `mcp-tasks/` in place. Reopen the app and
-   confirm that it no longer opens the session.
-3. Quit the app again and restore the archived files as the restoring trap
-   below says: reopening the app may have recreated some of the session's
-   folders. Reopen the app and check that the session is listed, opens with
-   its history, and can continue.
+owner runs this check before this change merges, and its result replaces this
+paragraph. No agent can run it: the check needs the app quit and reopened,
+and quitting it would stop every session running in it, including the agent
+doing the check, the agents it reports to, and the standing seats. The check
+needs one app restart and can ride on a restart the owner is making anyway.
+Before the restart, the owner starts two made-up desktop sessions in two new
+folders: one that reads an attached file and produces a long tool output, and
+one that uses a helper agent. While the app is quit, the first is archived
+and removed as a run would (leaving `mcp-tasks/` in place, and also removing
+`file-history/<session>/`), and the second loses only its `subagents/` files.
+After reopening, the owner looks at the first (expected not to open),
+confirms the second opens and continues, and records what a follow-up to its
+helper does; then the first is restored with the app open, following the
+restoring trap below, and checked again (listed, opens with its history,
+continues, and reads the attached file's restored copy under `uploads/` from
+disk, not the original and not from memory). If it does not open until a later
+restart, that is recorded.
 
 So these are usable backups of the conversation, not only forensic copies, at
 least in the terminal. They do not restore the session's working state: the
@@ -177,10 +177,15 @@ they win. The rules below restate them as they apply to Claude Code data.
    the copies, and pack only those copies, never the live files, which a
    resumed session can change after the check. Leave out any file that
    either scanner flags, and tell the owner which files were left out. Name
-   the files; never quote what matched. The staging folder holds copies of
-   private data, and credentials too until the check has removed them, so
-   it is private to the owner, outside every repository and synced folder,
-   and deleted when the run ends, whether the run finished or stopped.
+   the files; never quote what matched. All of a run's folders and files
+   (staging, text, canary, reports, the extracted-text index, the hash list,
+   the post-copy listing, the local tarball with its manifest and checksum,
+   and the read-back copy) sit under one working folder at a place fixed for
+   every run. The working folder holds copies of private data, and
+   credentials too until the check has removed them, so it is private to the
+   owner, outside every repository and synced folder, and deleted when the
+   run ends, whether the run finished or stopped (and at once, by the
+   recovery step, if a run was killed).
 3. **Cited files stay in place.** A file that a report cites by its path is
    never removed, so the citation still resolves. It may still be packed if
    its kind is archived.
@@ -188,12 +193,16 @@ they win. The rules below restate them as they apply to Claude Code data.
    of the tarball read back from the store hashes the same as the local
    tarball. The uploaded `.sha256` file was computed locally, so comparing
    against it proves nothing. Then remove only files the tarball holds, and
-   of those only a file that belongs to no running session and whose content
-   hashes the same as its packed copy. Each file is first renamed aside in
-   its own directory, so no session can write to it under its old name while
-   it is checked, and only the renamed file is deleted. A file that fails a
-   check goes back under its own name, stays in place, and is named in the
-   report, so removal never deletes content the archive does not hold.
+   of those only files that belong to no running session, that no process has
+   open, and that hash the same as their packed copies. Each file is first
+   renamed aside in its own directory (by appending `.archive-aside`, never
+   overwriting an existing `.archive-aside` file), so nothing can open it under
+   its old name; once `fuser` confirms no process has it open, its hash is
+   final, and only the renamed file is deleted.
+   Each session is removed as one unit, whole or not at all. Any file or
+   session that fails a check goes back under its own name, stays in place,
+   and is named in the report, so removal never deletes content the archive
+   does not hold.
 5. **Only material with keeping value is archived.** Unique records that
    cannot be regenerated and that a later reader might need are archived. Of
    the material that would otherwise be archived, data that can be rebuilt
@@ -302,8 +311,8 @@ and when its report exists and parses: a JSON array for gitleaks, JSON lines
 for trufflehog (an empty file means nothing found). Any other exit, a scan
 error, or a missing or unreadable report stops the run before anything is
 packed. The reports can hold the matched values (trufflehog's always do), so
-the reports folder follows the staging folder's rule, and only the file paths
-are taken from them: gitleaks's `File` and trufflehog's
+the reports folder sits in the working folder under rule 2, and only the file
+paths are taken from them: gitleaks's `File` and trufflehog's
 `SourceMetadata.Data.Filesystem.file`. Each report is deleted as soon as the
 paths are read.
 
@@ -311,14 +320,17 @@ paths are read.
 they hold: images, PDFs, lock files such as `yarn.lock`, `*.svg`, and anything
 under `node_modules/`, among others. Only trufflehog would then check such a
 file, and it has no rule for passwords or generic keys. So a canary probe
-finds those paths before the scans. For every file in either tree, except
-staged files classified as images or PDFs (which are checked through their
-extracted text), write a file at the same relative path in a canary folder
-beside the staging and text folders, under the staging folder's rule, holding
+finds those paths before the scans, including whether the working folder's
+path makes gitleaks skip the text folder. For every staged file, except
+images and PDFs (which are checked through their extracted text), write a
+file at the same relative path in the working folder's canary folder, holding
 one fabricated generic key line, such as
-`service_api_key = "<32 random letters and digits>"`. Run the gitleaks
-command on the canary folder. A path whose canary is not flagged is one
-gitleaks skips: the staged file it belongs to is left out, and listed with
+`service_api_key = "<32 random letters and digits>"`. Also write one canary
+named `1.txt` at the top of the canary folder, in the same position under the
+working folder's path as the text folder's numbered files. Run the gitleaks
+command on the canary folder. If `1.txt` is not flagged, the working folder's
+path is one gitleaks skips: stop the run. Any other path whose canary is not
+flagged is one gitleaks skips: that staged file is left out, and listed with
 the files whose text could not be extracted.
 
 ### Images, PDFs, and other binary files
@@ -331,11 +343,14 @@ cannot be extracted.
 
 The scanners read text. Leaving out every image and PDF would leave out
 material the owner considers crucial, so their text is extracted and scanned
-instead. Each piece of text goes into a text folder beside the staging folder,
-under the same rule, at the staged path with `.txt` appended, never replacing
-a suffix: `uploads/<session>/photo.png` gives
-`<text>/uploads/<session>/photo.png.txt`. Under the image's own name,
-gitleaks would skip the text.
+instead. Every piece of extracted or decoded text goes into the working
+folder's text folder as `<text>/<number>.txt`, numbered from one counter for
+the whole run. An index file kept beside the text folder (not in it), under
+the working folder's privacy rule, records which staged file each number came
+from (for text decoded from a run inside other decoded text, the staged file
+is still the one that holds the outermost run). A finding in a numbered file
+drops the staged file the index names, and a dropped transcript drops its
+whole session.
 
 Each staged file is classified by its content, with
 `file --brief --mime-type`, never by its name: an upload keeps whatever name
@@ -377,10 +392,7 @@ text-looking name.
      - anything else has its printable strings (`strings -n 8`) scanned, and
        searched for runs the same way.
 
-  Each result goes to `<text>/<staged path>.block-<n>.txt`. A finding in it
-  drops the file that holds the run, and a dropped transcript drops its whole
-  session. No payload's shape, label, or file name decides whether it is
-  looked at.
+  No payload's shape, label, or file name decides whether it is looked at.
 
 An image, PDF, or decoded run whose text is clean is packed with its file. One
 whose text shows a credential is left out. An image or PDF whose text cannot
@@ -430,104 +442,157 @@ a limit is not a finding, and neither is a payload's shape, label, or file
 name, because the rule uses none of them.
 
 The run needs `file`, `base64`, `strings`, `gitleaks`, `trufflehog`,
-`tesseract` with English text data, `pdftotext`, `pdftoppm`, and `jq`. If any
-is missing, the run stops before staging.
+`tesseract` with English text data, `pdftotext`, `pdftoppm`, `jq`, and
+`fuser`. If any is missing, the run stops before staging.
 
 ## Procedure
 
 Each run covers the kinds the owner agreed to, with the age cutoff in force
 (60 days now; see [Scope](#the-owners-questions)).
 
-1. **Measure.** Run `claude-data-disk-check`, with `--repo` for repositories
+1. **Recover.** Every run starts by recovering from an earlier one. First
+   rename back every `*.archive-aside` file in the data directory; if the
+   original name exists again, keep both (leaving the renamed file under its
+   `.archive-aside` name) and tell the owner. Next, if an earlier run left a
+   working folder, use it before deleting it: its manifest and hash list
+   record which store entry it made and which files it held. If the folder
+   shows that the run stored an entry and a session it held was removed only
+   in part (some of its packed files are missing while others remain),
+   restore the missing files from that entry without overwriting anything,
+   since only files verified in the store are ever deleted; a run killed
+   before it stored anything removed nothing. Then delete the working folder.
+   A leftover working folder can hold credentials, so recovery does not wait
+   for the next disk warning: an agent that finds a run was cut off does this
+   step at once.
+2. **Measure.** Run `claude-data-disk-check`, with `--repo` for repositories
    whose worktrees matter, and keep its output for the run's report. Do not
    publish the figures.
-2. **Select.** List the candidates: for the archived kinds, whole sessions
+3. **Select.** List the candidates: for the archived kinds, whole sessions
    whose transcript and session files were all last modified before the
    cutoff, together with that session's `uploads/<session>/`, and plan files
    older than the cutoff; for the removed kinds, files older than the cutoff.
+   A file whose name ends in `.archive-aside` is never selected or packed,
+   and does not by itself count as a session file. A session with any file
+   that already has a `.archive-aside` file beside it is not selected, nor is
+   such a plan file or removed-kind file; the owner is told.
    Leave out everything of a session that is still running or was used since
    the cutoff, and every session of a standing seat that has not been
    recycled. An idle seat can pass the age rule, so until the owner has
    said how a run tells which sessions belong to a standing seat (see the
    open questions), a run cannot select sessions and stops here. The paste
    cache is a candidate only once its precondition has been met.
-3. **Find citations.** Search the places that cite these files by path (local
+4. **Find citations.** Search the places that cite these files by path (local
    notes, agent memory, the owner's repositories, and their issues and pull
    requests) for the candidates' paths and session IDs. Mark each cited file
    as kept in place.
-4. **Stage and check for credentials.** Create a new staging folder that only
-   the owner can read, outside every repository and synced folder. Copy the
-   archive candidates into it, with paths relative to the data directory.
-   Each copy is an independent file, never a hard link to the live file (so
-   not `cp -l` or `rsync --link-dest`): a session that writes to a linked
-   file would change the staged bytes after their check. Record the SHA-256
-   of each copy in a hash list kept beside the staging folder, not in it.
-   Classify every staged file by its content, and extract the text of every
-   image and PDF, and of every base64 run in a text file, into the text
-   folder, as
+5. **Stage and check for credentials.** Create the run's working folder at
+   its fixed place, readable only by the owner and outside every repository
+   and synced folder, with a staging folder inside it. Copy the archive
+   candidates into the staging folder, with paths relative to the data
+   directory; a session's `mcp-tasks/` is never packed or counted. Each copy
+   is an independent file, never a hard link to the live file (so not `cp -l`
+   or `rsync --link-dest`): a session that writes to a linked file would
+   change the staged bytes after their check. Record the SHA-256 of each copy
+   in a hash list kept beside the staging folder, not in it. Right after
+   copying, and before anything is scanned, for each selected session, list
+   its live files again (ignoring `.archive-aside` files and keeping that
+   listing in the working folder) and hash each one: the list must name
+   exactly the files copied, and each hash must equal its copy's. Otherwise
+   the whole session is dropped from the run, its
+   copies are deleted from the staging folder, its entries are dropped from
+   the hash list, and it is listed in the report. Classify every remaining staged file
+   by its content, and extract the text of every image and PDF, and of every
+   base64 run in a text file, into the working folder's text folder,
+   recording each numbered file's staged source in the index file beside it,
+   as
    [Images, PDFs, and other binary files](#images-pdfs-and-other-binary-files)
    says. Run the canary probe, then check the staging folder and the text
    folder with both scanners, as
    [Credential scanners](#credential-scanners) says; none of them writes into
    either folder. Each staged file that a scanner flags, directly or through
-   extracted text, each file whose path gitleaks skips, and each file whose
-   text cannot be extracted, is deleted from the staging folder, dropped from
-   the hash list, and listed by path. A session whose transcript is dropped
-   is dropped whole. Never print, quote, or log a matched value.
-5. **Pack.** Pack the staging folder, and nothing else, into one tarball per
+   a numbered file in the index, each file whose path gitleaks skips, and
+   each file whose text cannot be extracted, is deleted from the staging
+   folder, dropped from the hash list, and listed by path. A session whose
+   transcript is dropped is dropped whole. Never print, quote, or log a
+   matched value.
+6. **Pack.** Pack the staging folder, and nothing else, into one tarball per
    effort in the README's layout, with its `MANIFEST.md` and `.sha256` file.
-   Build them in a folder under the same rule as the staging folder: private
-   to the owner, outside every repository and synced folder. The manifest
-   says which kinds, which age cutoff, which sessions, and which files were
-   left out and why. Read the tarball's file list back and compare it with
-   the hash list: they must name the same files. Then hash each file in the
-   local tarball and compare with the hash list: each must have its recorded
-   hash. Step 7's check that the read-back tarball hashes the same as the
-   local one then carries this proof to the store. If either comparison
-   fails, stop: store nothing, remove nothing, then clean up and report as
-   step 10 says.
-6. **Store.** Store the entry with the README's commands. Entries are
+   Build them in a subfolder of the working folder. The manifest says which
+   kinds, which age cutoff, which sessions, and which files were left out and
+   why. Read the tarball's file list back and compare it with the hash list:
+   they must name the same files. Then hash each file in the local tarball
+   and compare with the hash list: each must have its recorded hash. Step 8's
+   check that the read-back tarball hashes the same as the local one then
+   carries this proof to the store. If either comparison fails, stop: store
+   nothing, remove nothing, then clean up and report as step 11 says.
+7. **Store.** Store the entry with the README's commands. Entries are
    write-once: a later run makes a new dated tarball.
-7. **Verify.** Read the tarball back from the store into an empty folder
-   under the same rule as the staging folder, by the README's restore
-   command, and require its SHA-256 to equal the local tarball's. Then hash
-   each file in the read-back tarball and compare with the hash list: the
-   tarball must hold exactly the hash list's files, each with its recorded
-   hash. If anything differs or the read-back fails, stop: remove nothing,
-   then clean up and report as step 10 says. Report an entry already stored
-   that fails this check to the owner as possibly holding unscanned bytes.
-8. **Remove.** For each file that the verified tarball holds, other than
-   the files kept in place by step 3:
-   1. Rename the live file aside, in its own directory, to a name no session
-      uses. A session that writes to the old name from now on creates a new
-      file instead of changing this one.
-   2. Check the renamed file: it must belong to no running session, and its
-      content must hash the same as the copy recorded in the hash list.
-   3. If both hold, delete the renamed file. Otherwise rename it back; if a
-      new file has taken the old name meanwhile, keep both, the renamed one
-      under its aside name. Name every kept file in the report.
+8. **Verify.** Read the tarball back from the store into an empty subfolder
+   of the working folder, by the README's restore command, and require its
+   SHA-256 to equal the local tarball's. Then hash each file in the read-back
+   tarball and compare with the hash list: the tarball must hold exactly the
+   hash list's files, each with its recorded hash. If anything differs or the
+   read-back fails, stop: remove nothing, then clean up and report as step 11
+   says. Report an entry already stored that fails this check to the owner as
+   possibly holding unscanned bytes.
+9. **Remove.** Removal treats each session in the verified tarball (its
+   transcript, its session folder's packed files, and its packed uploads) as
+   one unit, removed whole or not at all. Cited files stay in place as rule 3
+   says; leaving them is not a failed check. A session's `mcp-tasks/` is
+   never packed or counted, and a leftover `.archive-aside` file is never
+   overwritten, deleted, or counted as a session file. For each session:
+   1. Rename all of its packed files, other than cited files kept in place by
+      step 4, aside in their own directories by appending `.archive-aside`,
+      never overwriting an existing `.archive-aside` file; if one already
+      exists for any of them, leave it untouched and go to item 3 as a failed
+      check. A process that opens the old name from now on creates a new file
+      instead of changing this one.
+   2. Check every packed file of the session (renamed files under their
+      `.archive-aside` names, cited files under their own names) in this
+      order: first confirm with `fuser` that no process has it open (`fuser`
+      exits `1` both when no process has the file open and when it fails, so
+      a file counts as not open only when `fuser`, without `-s`, exits `1`,
+      names no process, and prints no error), then confirm its content hashes
+      the same as its copy in the hash list. For a renamed file, with the old
+      name gone and nothing holding it open, nothing can change it, so the
+      hash is final (`fuser` sees only the running user's processes, which is
+      what holds this data). Also confirm that no new file has appeared under
+      the session's names or folders and that the session is not running; a
+      new file is any file not in step 5's post-copy listing (other than
+      `.archive-aside` files) or any file at a renamed file's original name.
+   3. If every check passes, delete the files item 1 renamed. Otherwise rename
+      them back; if a new file has taken an old name meanwhile, keep both,
+      leaving the renamed file under its `.archive-aside` name. Name every
+      kept file in the report.
 
-   Remove the files of the removed kinds that the owner agreed to the same
-   way, with the check in item 2 being that each is still older than the
+   Plan files and files of removed kinds are handled one at a time. For each
+   plan file that the verified tarball holds, other than cited files kept in
+   place by step 4, rename it aside by appending `.archive-aside` (never
+   overwriting an existing `.archive-aside` file; if one already exists, leave
+   both in place and report it), check it with `fuser` and then its hash as in
+   item 2, and delete it or rename it back as in item 3. Remove the files of
+   the removed kinds that the owner agreed to (other than cited files kept in
+   place by step 4) the same way,
+   with the check after `fuser` being that each is still older than the
    cutoff and belongs to no running session. Keep the files kept in place by
-   step 3 and the files left out in step 4. Remove nothing else.
-9. **Leave pointers.** In local notes and agent memory, name the store
-   entry. In public text, write "the cold archive" and `<project>/<effort>`
-   only.
-10. **Clean up and report.** First rename back any live file still under an
-    aside name from step 8, as step 8's item 3 says. Then delete the staging
-    folder, the text folder, the canary folder, the hash list, the scanners'
-    reports, the local tarball with its `MANIFEST.md` and `.sha256` copies,
-    and the read-back folder, unless the cold archive's README says to keep
-    one of them. Do the same at whatever
-    step a run stops, before reporting: these hold copies of private data,
-    and a run that stops during step 4 can leave files that hold
-    credentials. Then tell the owner, in a private channel: the entry, what
-    was packed, the list of files whose text showed a credential or could
-    not be extracted, what else was left out and why, what stayed because it
-    is cited, what stayed because it changed after staging or belongs to a
-    running session, what was removed, and the check's output before and
-    after.
+   step 4 and the files left out in step 5. Remove nothing else.
+10. **Leave pointers.** In local notes and agent memory, name the store
+    entry. In public text, write "the cold archive" and `<project>/<effort>`
+    only.
+11. **Clean up and report.** First rename back any `*.archive-aside` file
+    left by step 9, as step 9's item 3 says. Then delete the working folder
+    (including the extracted-text index, hash list, and all subfolders and
+    local tarball copies), unless the cold archive's README says to keep one
+    of those files. Do the same at whatever step a run stops, before
+    reporting: the working folder holds copies of private data, and a run that
+    stops during step 5 can leave files that hold credentials. Then tell the owner, in a
+    private channel: the entry, what was packed, the list of files whose text
+    showed a credential or could not be extracted, what else was left out and
+    why, what stayed because it is cited, what stayed because it was open,
+    changed after staging, had a new file appear, already had a
+    `.archive-aside` file, or belongs to a running session (including any file
+    kept under its `.archive-aside` name), what was removed, and the check's
+    output before and after.
 
 ## Open questions for the owner
 
@@ -536,18 +601,19 @@ Each run covers the kinds the owner agreed to, with the age cutoff in force
   appears.
 - The cold archive `<project>` and `<effort>` names for these entries, for
   example `claude-code-data/<kinds>-through-<YYYY-MM-DD>`.
-- How a run tells that a session is running, for steps 2 and 8 (for
+- How a run tells that a session is running, for steps 3 and 9 (for
   example, from the running-session records in `sessions/` in the data
   directory).
 - How should a run tell which sessions belong to a standing seat that has
   not been recycled: from the seat records, or from a list you give for each
   run?
 - A run needs room for about one and a half times the size of what it
-  archives. Should staging go on a filesystem other than home, or should runs
-  work in smaller batches? (Staging must also be private and local: it
-  briefly holds a full copy of every candidate, credentials included. A run
-  started because space is short could otherwise fill the home filesystem,
-  and running sessions could then lose writes to their transcripts.)
+  archives. Where should the working folder's fixed place be: on a filesystem
+  other than home, or on home with runs working in smaller batches? (The
+  working folder must also be private and local: it briefly holds a full copy
+  of every candidate, credentials included. A run started because space is
+  short could otherwise fill the home filesystem, and running sessions could
+  then lose writes to their transcripts.)
 - Text recognition misreads text even in sharp screenshots, and the scanners
   pass some credentials that are read correctly, such as generic passwords
   that contain no digit. In a test with sharp images of generic passwords,
