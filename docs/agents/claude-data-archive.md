@@ -260,10 +260,13 @@ add this procedure's hold rule.
    cannot be read or none is found. It matches each name, ignoring case and
    treating any run of non-alphanumeric characters as equal on both sides
    (folder names rewrite them), as part of each session's project folder name,
-   of the `cwd` entries inside its transcripts, and of its `cwd` and
-   `originCwd` read from the desktop app's own session records; a session
-   matching in any of them is left out of the run entirely (not packed, and
-   none of its files removed) and added to the report. While any project is
+   of the `cwd` entries inside its transcripts, and of the `cwd` and
+   `originCwd` read from the desktop app's own session records; each record's
+   `cwd` and `originCwd` apply to every transcript it names in `cliSessionId`
+   or `priorCliSessionIds` (where earlier transcripts are listed when a
+   session is cleared in place). A session matching in any of those places is
+   left out of the run entirely (not packed, and none of its files removed)
+   and added to the report. While any project is
    held, remove nothing of the kinds or files that cannot be traced to a
    session (such as the paste cache and shell snapshots): they could belong to
    a held project. A file is traced to a session only when its path names a
@@ -588,12 +591,13 @@ it answered, and if they decline, also record the decline time and stop.
    figures go by file dates, so they can differ from what a run selects. Do
    not publish the figures.
 3. **Select.** First, read the desktop app's own session records (`cwd`,
-   `originCwd`, and `cliSessionId`) and four private local records whose paths
-   are settings: the held-projects file (rule 7), the seat records (each entry
-   identifies a seat's desktop app session record; this list is shown with each
-   proposal), the restore note (one line per restore with session ID and time),
-   and the run record. Stop without changing anything if the held-projects file
-   is missing, unreadable, or holds no name (unless `none` under rule 7); if
+   `originCwd`, `cliSessionId`, and `priorCliSessionIds`) and four private
+   local records whose paths are settings: the held-projects file (rule 7),
+   the seat records (each entry identifies a seat's desktop app session
+   record; this list is shown with each proposal), the restore note (one line
+   per restore with session ID and time), and the run record. Stop without
+   changing anything if the held-projects file is missing, unreadable, or
+   holds no name (unless `none` under rule 7); if
    the seat records cannot be read, list no seat without saying `none`, or list
    a seat with no readable app record naming a `cliSessionId`; if the desktop
    app's own session records cannot be read, none is found, or none has
@@ -613,9 +617,10 @@ it answered, and if they decline, also record the decline time and stop.
    record there names it and that process is alive; a record that cannot be
    read counts as running (if it cannot be tied to one session, no session is
    cleared as not running). Never select a listed standing seat's
-   `cliSessionId`, however old; its prior transcripts and every session not
-   listed are ordinary (including ones archived in the app) and qualify by the
-   normal age rule. Leave out those current standing-seat transcripts, every
+   `cliSessionId`, however old; its prior transcripts—including any in
+   `priorCliSessionIds`—and every session not listed are ordinary (including
+   ones archived in the app) and qualify by the normal age rule. Leave out
+   those current standing-seat transcripts, every
    session matching a held project (rule 7), and every running session—along
    with all of their files across archived and removed kinds—recording them
    for the report. While any project is held, leave out any removed kind or
