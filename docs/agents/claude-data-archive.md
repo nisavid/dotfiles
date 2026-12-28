@@ -3,8 +3,8 @@
 > **DRAFT: awaiting the owner's approval.** No archiving or removal under this
 > procedure may run until the owner approves it. Approval of the procedure
 > does not start a run: each run also needs the owner to ask for it or agree
-> to it. Until both, the only permitted step is running
-> `claude-data-disk-check`, which reads metadata and changes nothing.
+> to it. Until both, only running `claude-data-disk-check` and working out and
+> proposing a run are permitted; neither archives or removes anything.
 
 Claude Code keeps its data for ten years (#650, #662), so old data has to
 leave the home filesystem some other way (#663). This procedure moves the old
@@ -38,14 +38,17 @@ suggestion the owner declined:
   least **1 GiB** and at least **7 days** have passed since the last run or
   declined suggestion.
 - **Monthly.** Suggest a run a month after the last run or declined
-  suggestion, whatever it would free, saying how much that is. Nothing fires
-  the monthly suggestion yet; that is separate work and is not built.
+  suggestion, whatever it would free, saying how much that is.
 
-Both numbers (1 GiB and 7 days) are settings. An unanswered suggestion stays
-open and is not repeated. A private local run record, beside the restore note
-(its path is a setting), holds when the last run was and when a suggestion was
-last declined. Each run still needs the owner's agreement, and the age cutoff,
-not the trigger, decides what leaves the host.
+Nothing makes either suggestion yet: `claude-data-disk-check` only notifies
+the owner, and prompting on the warning or monthly is separate work. What a
+run would free is the total of what step 3 would select, which changes
+nothing. Both numbers (1 GiB and 7 days) are settings. A private local run
+record (path from a setting, beside the restore note) holds when the last run
+was, when a suggestion was last declined, and when a suggestion was last made
+and whether it was answered; an unanswered suggestion newer than any run or
+decline is open, and no other is made. Each run still needs the owner's
+agreement, and the age cutoff, not the trigger, decides what leaves the host.
 
 **Scope.** Sessions older than the age cutoff, kind by kind as the table under
 [Decisions by kind](#decisions-by-kind) says, along with older files of
@@ -59,11 +62,9 @@ it), or its recorded restore time in the private local restore note if newer;
 an entry's timestamp means its top-level `timestamp` field, not dates quoted
 inside text. A session's other files share that age. A file that belongs to no
 session, or a transcript with no readable timestamp, uses the file's
-last-modified date. Sessions of held projects (rule 7), a standing seat's
-current transcript (or all of its transcripts if its record cannot be read;
-below), and any session the run cannot place against the seat records are out
-of scope; while any project is held, nothing of the kinds or files that cannot
-be traced to a session is removed.
+last-modified date. Sessions of held projects (rule 7) and any standing seat's
+current transcript (below) are out of scope; while any project is held,
+nothing of the kinds or files that cannot be traced to a session is removed.
 
 **Operational context.** An agent runs it in a session the owner started, on
 the dotfiles host, with the owner's agreement for that run. It does not depend
@@ -79,12 +80,12 @@ handover (keeping its ID and title and starting a new transcript). For a
 standing seat, never select its current transcript, however old; its prior
 transcripts—and a closed seat's—qualify by the normal age rule (still measured
 by the latest entry inside each transcript, so no rotation log is needed).
-This applies to standing seats only: ordinary sessions, including ones
-archived in the app, also name a current transcript in their record and are
-selected as before. Each run builds the standing-seat list from the seat
-records, shows it with each proposal, checks each seat's current and prior
-transcripts from the app's session records (step 3), and keeps any session it
-cannot place.
+Each run reads the seat records (path from a setting; each entry identifies
+the seat's desktop app session record), shows the standing-seat list with each
+proposal, and checks each seat's `cliSessionId` in its app record, stopping on
+unreadable or unverified records (step 3). Every session not listed is
+ordinary—including ones archived in the app, which also name a current
+transcript—and qualifies by age.
 
 **Goal.** Free space on the home filesystem while keeping every session's
 record, so that a later reader, or a resumed session, can still use it.
@@ -205,17 +206,17 @@ add this procedure's hold rule.
    the files; never quote what matched. All of a run's folders and files
    (staging, text, canary, reports, the extracted-text index, the hash list,
    the post-copy listing, the local tarball with its manifest and checksum,
-   and the read-back copy) sit under one working folder; a setting gives the
-   folder's full path, the same for every run, and the mount point of the
-   disk that holds it (the working folder is inside that mount point, never
-   the mount point itself). The working folder never holds the only copy of
-   anything. It needs room for several times what a run archives and holds
-   copies of private data, credentials included, until the check removes them,
-   so it is local and private to the owner, outside every repository and
-   synced folder, and deleted by the run that created it when
-   it ends, whether it finished or stopped (and by recovery if a run was cut
-   off, once the owner confirms), with one exception: when putting files back
-   fails, the two tarballs and the hash list stay until recovery deletes the
+   and the read-back copy) sit under one working folder, which must be on a
+   filesystem other than the home filesystem (needing room for several times
+   what a run archives). A setting gives its full path (the same for every
+   run) and that filesystem's mount point (the working folder sits inside it,
+   never as the mount point itself); the run checks that the mount point is
+   mounted on a filesystem other than the home filesystem, and stops
+   otherwise. The working folder never holds the only copy of anything, is
+   local and private to the owner, outside every repository and synced folder,
+   and is deleted by the run that created it when it ends, whether it finished
+   or stopped (and by recovery if a run was cut off, once the owner confirms),
+   with one exception: when putting files back fails, the two tarballs and the hash list stay until recovery deletes the
    folder under step 1 (once the missing or differing files are back or the
    owner says to leave them as they are).
 3. **Cited files stay in place.** A file that a report cites by its path is
@@ -547,21 +548,20 @@ The run needs `file`, `base64`, `strings`, `gitleaks`, `trufflehog`,
 Each run covers the kinds the owner agreed to, with the age cutoff in force
 (60 days now; see [Scope](#the-owners-questions)).
 
-**Proposing a run.** Check the private local run record (beside the restore
-note; path from a setting) and stop if it exists and is unreadable. Do not
-repeat an unanswered suggestion. Follow the trigger in
-[When](#the-owners-questions): on the daily disk warning, suggest a run only
-if at least 7 days have passed since the last run or declined suggestion and
-the run would free at least 1 GiB (both settings); the monthly trigger is not
-built yet. Build the standing-seat list from the seat records and show it with
-each proposal alongside how much space the run would free. If the owner
-declines, record the decline time in the private local run record and stop.
+**Proposing a run.** Check the private local run record (path from a setting,
+beside the restore note): stop if it exists and is unreadable, or if it holds
+an unanswered suggestion newer than any run or decline. Follow the triggers in
+[When](#the-owners-questions) (neither is built yet); compute what a run would
+free as the total of what step 3 would select (which changes nothing) and show
+it with the standing-seat list from the seat records. Record the suggestion
+time as unanswered in the run record when made; when the owner answers, mark
+it answered, and if they decline, also record the decline time and stop.
 
 1. **Recover.** Every run starts by recovering from an earlier one. First,
-   before looking for the working folder, confirm that the disk at the
-   working folder's mount point is mounted; if it is not, stop without
-   changing anything. Before renaming anything, check whether the working
-   folder exists: another run may still be using it, so if it exists, change
+   before looking for the working folder, confirm that its mount point is
+   mounted on a filesystem other than the home filesystem; if not, stop
+   without changing anything. Before renaming anything, check whether the
+   working folder exists: another run may still be using it, so if it exists, change
    nothing until the owner confirms that the run which made it has ended (if
    not, stop without changing anything). A leftover working folder can hold
    credentials, so recovery does not wait for the next trigger: an agent
@@ -587,25 +587,24 @@ declines, record the decline time in the private local run record and stop.
    whose worktrees matter, and keep its output for the run's report. Its
    figures go by file dates, so they can differ from what a run selects. Do
    not publish the figures.
-3. **Select.** First, read the held project names from the private local
-   held-projects file (rule 7), read the desktop app's own session records
-   (`cwd`, `originCwd`, and, in the app's current record format,
-   `cliSessionId` for the current transcript and `priorCliSessionIds` for
-   earlier ones), and check the private local restore note (one line per
-   restore with session ID and time) and run record (all three private local
-   files have paths given by settings); stop without changing anything if the
-   held-projects file is missing or unreadable or holds no name (unless `none`
-   under rule 7), if the desktop app's own session records cannot be read,
-   none is found, or those transcript field names are missing from the records
-   altogether (no record has `cliSessionId`), or if the restore note or run
-   record exists and is unreadable. Build the standing-seat list from the seat
-   records (the same list shown with each proposal). List the candidates using
-   the age measure in [Scope](#the-owners-questions): for the archived kinds,
-   whole sessions older than the cutoff, together with each session's
-   `uploads/<session>/`, and plan files older than the cutoff; for the removed
-   kinds, files older than the cutoff. (Read a compressed helper transcript
-   `agent-<id>.jsonl.zst` for its timestamps and `cwd` entries through a pipe
-   with `zstd -dc`, writing no file.)
+3. **Select.** First, read the desktop app's own session records (`cwd`,
+   `originCwd`, and `cliSessionId`) and four private local records whose paths
+   are settings: the held-projects file (rule 7), the seat records (each entry
+   identifies a seat's desktop app session record; this list is shown with each
+   proposal), the restore note (one line per restore with session ID and time),
+   and the run record. Stop without changing anything if the held-projects file
+   is missing, unreadable, or holds no name (unless `none` under rule 7); if
+   the seat records cannot be read, list no seat without saying `none`, or list
+   a seat with no readable app record naming a `cliSessionId`; if the desktop
+   app's own session records cannot be read, none is found, or none has
+   `cliSessionId`; or if the restore note or run record exists and is
+   unreadable. List the candidates using the age measure in
+   [Scope](#the-owners-questions): for the archived kinds, whole sessions older
+   than the cutoff, together with each session's `uploads/<session>/`, and plan
+   files older than the cutoff; for the removed kinds, files older than the
+   cutoff. (Read a compressed helper transcript `agent-<id>.jsonl.zst` for its
+   timestamps and `cwd` entries through a pipe with `zstd -dc`, writing no
+   file.)
    A file whose name ends in `.archive-aside` is never selected or packed,
    and does not by itself count as a session file. A session with any file
    that already has a `.archive-aside` file beside it is not selected, nor is
@@ -613,28 +612,25 @@ declines, record the decline time in the private local run record and stop.
    Check `sessions/` in the data directory: a session counts as running if a
    record there names it and that process is alive; a record that cannot be
    read counts as running (if it cannot be tied to one session, no session is
-   cleared as not running). For standing seats only (ordinary and app-archived
-   sessions also name a current transcript and are selected as before), never
-   select a seat's `cliSessionId`, however old; its `priorCliSessionIds`
-   qualify by the normal age rule (no prior list is normal for a seat never
-   cleared), and if a standing seat's own record cannot be read (or names no
-   `cliSessionId`), keep all of its transcripts. Leave out those kept
-   standing-seat transcripts, every session matching a held project (rule 7),
-   every session that is running, and any session the run cannot place against
-   the seat records—along with all of their files across archived and removed
-   kinds—recording them for the report. While any project is held, leave out
-   any removed kind or removed-kind file that cannot be traced to a session.
-   The paste cache is a candidate only once its precondition has been met.
+   cleared as not running). Never select a listed standing seat's
+   `cliSessionId`, however old; its prior transcripts and every session not
+   listed are ordinary (including ones archived in the app) and qualify by the
+   normal age rule. Leave out those current standing-seat transcripts, every
+   session matching a held project (rule 7), and every running session—along
+   with all of their files across archived and removed kinds—recording them
+   for the report. While any project is held, leave out any removed kind or
+   removed-kind file that cannot be traced to a session. The paste cache is a
+   candidate only once its precondition has been met.
 4. **Find citations.** Search the places that cite these files by path (local
    notes, agent memory, the owner's repositories, and their issues and pull
    requests) for the candidates' paths and session IDs. Mark each cited file
    as kept in place.
 5. **Stage and check for credentials.** Before writing anything at the
-   working folder's path, confirm again that the disk at its mount point is
-   mounted, so that nothing silently lands on another filesystem. Create the
-   working folder at that path with `mkdir -m 700` (without `-p`), so it is
-   readable by the owner only, whatever its parent allows, and stop if it
-   exists; create a staging folder inside it. Copy the archive candidates
+   working folder's path, confirm again that its mount point is mounted on a
+   filesystem other than the home filesystem (stopping otherwise), so nothing
+   silently lands on another filesystem. Create the working folder at that
+   path with `mkdir -m 700` (without `-p`), so it is readable by the owner
+   only, whatever its parent allows, and stop if it exists; create a staging folder inside it. Copy the archive candidates
    into the staging folder, with paths relative to the data directory; a
    session's `mcp-tasks/` is never packed or counted. Each copy is an
    independent file, never a hard link to the live file (so not `cp -l` or
@@ -741,10 +737,10 @@ declines, record the decline time in the private local run record and stop.
    files kept in place by step 4) the same way, with the check after `fuser`
    being that each is still older than the cutoff (by the age measure in
    [Scope](#the-owners-questions)) and belongs to no session that is running
-   (re-checking `sessions/` as in step 3), held, kept for a standing seat
-   (current transcript or unreadable record), unplaced, or kept above (if that
-   session's transcripts were just removed above, confirm only that no new
-   transcript or restore record has appeared and the session is not running). Keep the files
+   (re-checking `sessions/` as in step 3), held, kept as a standing seat's
+   current transcript, or kept above (if that session's transcripts were just
+   removed above, confirm only that no new transcript or restore record has
+   appeared and the session is not running). Keep the files
    kept in place by step 4, the files of sessions left out in step 3, any file
    that cannot be traced to a session while a project is held, and the files
    left out in step 5. Remove nothing else.
@@ -765,13 +761,12 @@ declines, record the decline time in the private local run record and stop.
     the two tarballs and the hash list, which stay until recovery deletes the
     folder under step 1. If the run completed, record the run time in the
     private local run record. Then tell the owner, in a private channel: the
-    entry, what was packed, which sessions were left out because they are
-    held, kept for a standing seat (current transcript or unreadable record),
-    or unplaced, the list of files whose text showed a credential or could not
-    be extracted (and, for the first run, the count of sessions left out because
-    trufflehog matched a thinking signature), what else was left out and why,
-    what stayed because it is cited or could not be traced to a session while
-    a project is held, what stayed because it was open, changed after staging,
+    entry, what was packed, which sessions were left out as held or as a
+    standing seat's current transcript, the list of files whose text showed a
+    credential or could not be extracted (and, for the first run, the count of
+    sessions left out because trufflehog matched a thinking signature), what
+    else was left out and why, what stayed because it is cited or could not be
+    traced to a session while a project is held, what stayed because it was open, changed after staging,
     had a new file appear, already had a `.archive-aside` file, was no longer
     older than the cutoff, or belongs to a session that is running or was kept
     (including any file kept under its `.archive-aside` name), any hash-listed
