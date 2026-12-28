@@ -15,10 +15,10 @@ scope = "all"
 host_gated = false
 
 [[globalRules.rules]]
-slug = "merge-defaults"
-heading = "Merge And Repository Defaults"
+slug = "merge-methods"
+heading = "Merge Methods"
 privacy = "public"
-description = "Personal pull request merge defaults, repository settings profile, and CodeQL dismissal boundary"
+description = "Pull request merge methods, hop rules, repository settings defaults, and CodeQL alert rules"
 scope = "all"
 host_gated = false
 
