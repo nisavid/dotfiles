@@ -3,7 +3,7 @@ A pull request into a long-lived branch is one of two kinds, and its kind decide
 - **Locally developed pull request:** work written for the repository it merges into. Squash it.
 - **Hop PR:** a pull request that carries a sync hop, as defined below. Merge it with a merge commit, so that every commit keeps its identity. Never squash a hop PR.
 
-A sync hop is one step of a sync: a merge commit that brings a parent branch's changes into the maintained branch derived from it. A full sync can take one hop or several. The pull request that carries a hop is a hop PR. A pull request that brings one long-lived branch's history into another without being a step of a sync, such as a development branch into a main branch, is not a hop PR, but these merge-method instructions treat it like one, except in the paragraph on putting the target's version back.
+A sync hop is one step of a sync: a merge commit that brings a parent branch's changes into the maintained branch derived from it. A full sync can take one hop or several. The pull request that carries a hop is a hop PR. A pull request that brings one long-lived branch's history into another without being a step of a sync, such as a development branch into a main branch, is not a hop PR, but these merge-method instructions treat it like one, except that under the paragraph on putting the target's version back you only compare and list, and put nothing back unasked.
 
 Do not use rebase merging for either kind, unless the repository's own written policy requires it or the human operator (the person these agents act for, never an agent that directs your work) explicitly asks for it.
 
@@ -15,7 +15,7 @@ When you squash, let the repository's default supply the squash commit's message
 
 GitHub cannot choose the method for each pull request: a branch that takes both kinds allows both methods. So check a pull request's kind before you authorize or perform its merge, and state the method in words.
 
-Open and merge a hop PR without first asking the human operator, unless another rule requires their approval. Before it merges, compare the merge result with the target branch. Where the merge brings back something the target removed, or undoes a change the target made, put the target's version back in the hop PR, as a fix for what the merge itself broke, and list each one in its description. Ask the human operator only when you cannot tell which version they want and the difference could change their decision.
+Open and merge a hop PR without first asking the human operator, unless another rule requires their approval. Before it merges, compare the merge result with the target branch, and again if the target moves. Where the merge brings back something the target removed, or undoes a change the target made, put the target's version back in the hop PR, as a fix for what the merge itself broke, and list each one in its description. Ask the human operator only when you cannot tell which version they want and the difference could change their decision.
 
 A repository's own written policy wins over these merge-method instructions unless the human operator clearly intends an informed override. When the two conflict and that intent is unclear, ask.
 

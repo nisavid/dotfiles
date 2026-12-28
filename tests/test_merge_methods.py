@@ -113,6 +113,28 @@ class MergeMethodsTests(unittest.TestCase):
         self.assertEqual(self.added_by(target, "HEAD"), {"later"})
         self.assertEqual(self.files(), {"base", "keep", "new", "later"})
 
+    def test_a_removal_that_lands_after_the_comparison_returns(self):
+        self.git("checkout", "-b", "source")
+        self.add_file("keep")
+        self.add_file("retired")
+        self.git("checkout", "main")
+        self.squash("source")
+        self.git("checkout", "source")
+        self.add_file("new")
+        self.git("checkout", "main")
+
+        def merge_result(target):
+            self.git("checkout", "-B", "trial", target)
+            self.merge("source")
+            return self.added_by(target, "HEAD")
+
+        compared = self.git("rev-parse", "main")
+        self.assertEqual(merge_result(compared), {"new"})
+        self.git("checkout", "main")
+        self.remove_file("retired")
+        # The first comparison is stale: only a second one shows the return.
+        self.assertEqual(merge_result(self.git("rev-parse", "main")), {"new", "retired"})
+
     def test_a_removed_line_returns_when_the_source_moves_it(self):
         # No squash anywhere: every earlier hop was a merge commit.
         self.write("a", ["alpha", "setting = 1", "omega"], "Add a")
