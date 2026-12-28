@@ -254,6 +254,9 @@ Create it before the first run, readable only by you:
 example-project
 ```
 
+Each line is one whole name: do not add a comment after it, because the
+comment would become part of the name and the project would not be held.
+
 Every `dry-run` and `compress` reads it, and stops when it is missing,
 unreadable, or empty, or holds only blank lines and comments. To declare that
 no project is on hold, make its only name `none`. A line of punctuation alone
@@ -319,14 +322,17 @@ For each file, `compress`:
 records the restore, and only then gives it its name and deletes the
 compressed file. Content, modification time, access time, and permissions come
 back as they were. Without a manifest entry, `zstd`'s own checksum is the
-check. macOS access control lists are not kept.
+check. On macOS, extended attributes and access control lists are not kept.
 
 The next run recognizes what an interrupted run left. It puts back a
 transcript that was set aside, removes a partial file only while its source is
 there, and finishes a file present in both forms only when both hold the same
 content. When they differ, as when Claude Code wrote a new transcript under
 the old name, it keeps both, names the file, and exits `1`; decide by hand
-which to keep. Only one run changes files at a time.
+which to keep. It looks for such files before it applies any other rule except
+a hold, and names an identical pair too. Such a pair stays while a rule
+protects the transcript; `restore` settles it at once. Only one run at a time
+changes files in a data directory or writes a manifest.
 
 On Linux, open files are found through `/proc`, which does not show the open
 files of other users' processes, or of a few protected ones of your own; a run

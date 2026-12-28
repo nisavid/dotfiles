@@ -48,7 +48,8 @@ PROGRAM = "claude-helper-transcripts"
 CHUNK = 1 << 20
 FORM = re.compile(r"(agent-[A-Za-z0-9_-]+\.jsonl)(|\.zst|\.zst\.partial|\.original|\.partial)")
 CWD = re.compile(rb'"\w{0,40}[cC]wd"\s*:\s*"((?:[^"\\]|\\.)*)"')
-MENTION = re.compile(rb"agent-[A-Za-z0-9_-]+")
+NAME_BYTES = b"abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_-"
+MENTION = re.compile(rb"agent-(?=([A-Za-z0-9_-]{1,255}))")  # overlapping, as in agent-x-agent-y
 UUID = re.compile(r"[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}")
 
 HELD = "of a project on hold"
@@ -197,6 +198,8 @@ class Helper:
         self.aside = self.plain + ".original"
         self.plain_partial = self.plain + ".partial"
         self.is_plain_file = True
+        self.source = self.plain  # where the transcript is; aside in a dry run after a cut-off run
+        self.seen = None  # its status when it was selected
         self.mtime = 0.0
         self.atime_ns = None
 
@@ -249,22 +252,33 @@ def find_helpers(projects):
     return helpers
 
 
-def recover(helper):
-    """Bring a transcript back to a settled state after a run that was cut off."""
+def recover(helper, act=True):
+    """Bring a transcript back to a settled state after a run that was cut off.
+
+    Return the path that has the transcript, if any has. Without act, change nothing.
+    """
+    source = helper.plain
     if present(helper.aside):
         if not present(helper.plain):
-            os.link(helper.aside, helper.plain)
+            if act:
+                os.link(helper.aside, helper.plain)
+            else:
+                source = helper.aside
         elif not same_file(helper.aside, helper.plain):
             raise Problem("set aside by an interrupted run, and a new transcript has its name since; both are kept")
-        os.unlink(helper.aside)
+        if act:
+            os.unlink(helper.aside)
     # A partial file goes only while the file it was made from is there.
-    for partial, source, made in ((helper.packed_partial, helper.plain, helper.packed),
+    for partial, origin, made in ((helper.packed_partial, source, helper.packed),
                                   (helper.plain_partial, helper.packed, helper.plain)):
         if present(partial):
-            if not present(source) and not same_file(partial, made):
+            if not present(origin) and not same_file(partial, made):
                 raise Problem(f"only {os.path.basename(partial)} is left; it is kept")
-            os.unlink(partial)
-    sync_folder(helper.folder)
+            if act:
+                os.unlink(partial)
+    if act:
+        sync_folder(helper.folder)
+    return source
 
 
 # What keeps a transcript as it is
@@ -392,7 +406,7 @@ def cwds_in(path):
 
 
 class Citations:
-    """The helper transcript names that the searched records mention."""
+    """What follows each agent- in the searched records."""
 
     def __init__(self, places, own_folder):
         self.own_folder = os.path.realpath(own_folder)
@@ -434,12 +448,13 @@ class Citations:
                     if not chunk:
                         return
                     # A name can go on in the next chunk.
-                    rest = re.search(rb"[A-Za-z0-9_-]{0,4096}\Z", text)[0]
+                    end = text[-1024:]
+                    rest = end[len(end.rstrip(NAME_BYTES)):]
         except FileNotFoundError:
             return
 
     def include(self, helper):
-        name = helper.name[:-len(".jsonl")].encode()
+        name = helper.name[len("agent-"):-len(".jsonl")].encode()
         index = bisect.bisect_left(self.mentions, name)
         return index < len(self.mentions) and self.mentions[index].startswith(name)
 
@@ -659,8 +674,11 @@ def pack(helper):
     """Write and check the compressed form. Return the original's digest and size."""
     source = open_for_reading(helper.plain)
     try:
-        before = os.fstat(source)
         digest, size = digest_descriptor(source)
+        now, before = os.fstat(source), helper.seen
+        if ((now.st_ino, now.st_size, now.st_mtime_ns) != (before.st_ino, before.st_size, before.st_mtime_ns)
+                or size != before.st_size):
+            raise Skip(CHANGED)
         target = create(helper.packed_partial)
         try:
             run_zstd(["-c", "-12", "-T0", "--check"], source, target)
@@ -738,7 +756,7 @@ def compress(helper, manifest, files):
 
 def check_same(helper):
     """Return the digest and size of a transcript whose compressed form holds the same content."""
-    digest = digest_file(helper.plain)
+    digest = digest_file(helper.source)
     if digest != digest_unpacked(helper.packed):
         raise Problem("the transcript and its compressed form differ; both are kept")
     return digest
@@ -802,59 +820,67 @@ class Report:
 
 
 @contextlib.contextmanager
-def only_run(projects):
-    """Let one run at a time change files."""
-    descriptor = os.open(projects, os.O_RDONLY | os.O_DIRECTORY)
+def only_run(projects, state):
+    """Let one run at a time change files in a data folder, and one at a time write a manifest."""
+    os.makedirs(state, mode=0o700, exist_ok=True)
+    descriptors = []
     try:
-        try:
-            fcntl.flock(descriptor, fcntl.LOCK_EX | fcntl.LOCK_NB)
-        except BlockingIOError as error:
-            raise Stop("another run is changing files") from error
+        for folder in (projects, state):
+            descriptors.append(os.open(folder, os.O_RDONLY | os.O_DIRECTORY))
+            try:
+                fcntl.flock(descriptors[-1], fcntl.LOCK_EX | fcntl.LOCK_NB)
+            except BlockingIOError as error:
+                raise Stop(f"another run is changing files in {show_path(folder)}") from error
         yield
     finally:
-        os.close(descriptor)
+        for descriptor in descriptors:
+            os.close(descriptor)
 
 
-def select(helper, options, holds, citations, manifest, files, act):
-    """Return the file to compress, or raise Skip or Problem."""
+def settle(helper, holds, act):
+    """Recognize what an interrupted run left, whatever the rules then say about the file.
+
+    Raise Skip when the project is on hold, and Problem when someone has to choose.
+    """
+    leftovers = helper.leftovers()
+    if not helper.is_plain_file or not (leftovers or (present(helper.plain) and present(helper.packed))):
+        return
+    if holds.covers(helper):
+        raise Skip(HELD)
+    if leftovers:
+        print(f"  left by an interrupted run: {show_path(helper.plain)}")
+        helper.source = recover(helper, act)
+    if present(helper.source) and present(helper.packed):
+        check_same(helper)
+        print(f"  in both forms, with the same content: {show_path(helper.plain)}")
+
+
+def select(helper, options, holds, citations, manifest, files):
+    """Raise Skip unless the transcript is to be compressed."""
     if not helper.is_plain_file:
         raise Skip("not a plain file")
-    leftovers = helper.leftovers()
-    if not present(helper.plain) and not leftovers:
+    if not present(helper.source):
         raise Skip("already compressed")
     main = helper.session_folder + ".jsonl"
     if not (present(main) and stat.S_ISREG(os.lstat(main).st_mode)):
         raise Skip("no main transcript beside it")
-    path = helper.plain
-    if leftovers:
-        if holds.covers(helper):
-            raise Skip(HELD)
-        print(f"  left by an interrupted run: {show_path(helper.plain)}")
-        if act:
-            recover(helper)
-        elif not present(helper.plain) and present(helper.aside):
-            path = helper.aside
-        if not present(path):
-            if present(helper.packed):
-                raise Skip("already compressed")
-            raise Problem("only a partial file is left; it is kept")
-    status = os.lstat(path)
+    # Taken before the age is read, so that an entry written after that shows.
+    helper.seen = os.lstat(helper.source)
     if helper.atime_ns is None:
-        helper.atime_ns = status.st_atime_ns
-    if status.st_nlink > 1 and not same_file(helper.plain, helper.aside):
+        helper.atime_ns = helper.seen.st_atime_ns
+    if helper.seen.st_nlink > 1 and not same_file(helper.plain, helper.aside):
         raise Skip("with hard links")
     if citations.include(helper):
         raise Skip("cited in a record")
     newest_allowed = time.time() - options.min_age_days * 86400
     if manifest.restored.get(helper.plain, 0) > newest_allowed:
         raise Skip(RECENT)
-    if last_entry_time(path) > newest_allowed:
+    if last_entry_time(helper.source) > newest_allowed:
         raise Skip(RECENT)
-    if files.held_at_start(path):
+    if files.held_at_start(helper.source):
         raise Skip(OPEN)
     if holds.covers(helper):
         raise Skip(HELD)
-    return path
 
 
 def run_compress(options, projects, act):
@@ -868,11 +894,21 @@ def run_compress(options, projects, act):
     done = total = saved = 0
     reached = False
     print(f"Records searched for cited transcripts: {', '.join(options.shown_places)}")
-    helpers = sorted(find_helpers(projects).values(), key=lambda helper: (helper.mtime, helper.plain))
+    helpers = []
+    for helper in sorted(find_helpers(projects).values(), key=lambda helper: (helper.mtime, helper.plain)):
+        try:
+            settle(helper, holds, act)
+            helpers.append(helper)
+        except Skip as reason:
+            report.skip(helper, str(reason))
+        except Problem as error:
+            report.problem(helper, error)
+        except FileNotFoundError:
+            report.skip(helper, CHANGED)
     for index, helper in enumerate(helpers):
         try:
-            path = select(helper, options, holds, citations, manifest, files, act)
-            size = os.lstat(path).st_size
+            select(helper, options, holds, citations, manifest, files)
+            size = helper.seen.st_size
             if size > options.max_size:
                 raise Skip("larger than the size limit")
             if total + size > options.max_size:
@@ -883,8 +919,6 @@ def run_compress(options, projects, act):
                 compress(helper, manifest, files)
                 saved += size - os.stat(helper.packed).st_size
             else:
-                if present(helper.packed) and path == helper.plain:
-                    check_same(helper)
                 total += size
             done += 1
             print(f"  {show_size(size):>10}  {show_path(helper.plain)}")
@@ -1056,12 +1090,12 @@ def main(arguments=None):
         if (os.path.realpath(options.state_dir) + "/").startswith(projects + "/"):
             parser.error("the manifest must not be in the projects folder")
         if options.command == "restore":
-            with only_run(projects):
+            with only_run(projects, options.state_dir):
                 return run_restore(options, projects, parser)
         set_places(options, data, projects)
         if options.command == "dry-run":
             return run_compress(options, projects, act=False)
-        with only_run(projects):
+        with only_run(projects, options.state_dir):
             return run_compress(options, projects, act=True)
     except Stop as error:
         print(f"{PROGRAM}: {error}", file=sys.stderr)

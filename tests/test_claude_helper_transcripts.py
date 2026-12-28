@@ -60,7 +60,14 @@ def unpack(path: Path) -> bytes | None:
 
 
 class Case(unittest.TestCase):
+    # Looking through /proc for each file is slow on a busy host, and only some tests need it.
+    looks_for_open_files = False
+
     def setUp(self):
+        if not self.looks_for_open_files:
+            no_scan = mock.patch.object(tool.OpenFiles, "scan", lambda files: set())
+            no_scan.start()
+            self.addCleanup(no_scan.stop)
         scratch = tempfile.TemporaryDirectory(prefix="claude-helper-transcripts.")
         self.addCleanup(scratch.cleanup)
         self.addCleanup(self.unlock, Path(scratch.name))
@@ -558,6 +565,81 @@ class Interrupted(Case):
             self.assertEqual(self.tree(), before)
             self.assertIn("differ", self.err)
 
+    def test_both_forms_are_recognized_before_any_other_rule(self):
+        path = self.helper()
+        self.run_tool("compress")
+        note = self.records / "note.md"
+        for content, code, said in ((unpack(self.packed(path)), 0, "in both forms, with the same content"),
+                                    (b'{"replaced": true}\n' * 50, 1, "differ")):
+            path.write_bytes(content)
+            old = time.time() - 30 * DAY
+            os.utime(path, (old, old))
+            before = self.tree()
+
+            def check(*options):
+                for command in ("dry-run", "compress"):
+                    self.run_tool(command, *options, code=code)
+                    self.assertEqual(self.tree(), before)
+                    self.assertIn(said, self.out + self.err)
+                    self.assertIn(path.name, self.out + self.err)
+
+            with self.subTest(said=said, rule="age"):
+                os.utime(path)
+                check("--min-age-days", 60)
+                os.utime(path, (old, old))
+            with self.subTest(said=said, rule="citation"):
+                note.write_text(path.name)
+                check()
+                note.unlink()
+            with self.subTest(said=said, rule="open"), path.open(), \
+                    mock.patch.object(tool.OpenFiles, "held_at_start", lambda files, name: True):
+                check()
+            with self.subTest(said=said, rule="size"):
+                check("--max-size", 1)
+            with self.subTest(said=said, rule="size limit reached by an older file"):
+                older = self.helper("aolder0", days=60)
+                newer = self.helper("anewer0", days=50)
+                self.run_tool("compress", "--max-size", older.stat().st_size, code=code)
+                self.assertIn("reached its size limit", self.out)
+                self.assertIn(said, self.out + self.err)
+                self.assertTrue(path.exists() and newer.exists())
+                newer.unlink()
+                self.packed(older).unlink()
+            with self.subTest(said=said, rule="main transcript"):
+                main = self.projects / PROJECT / f"{SESSION}.jsonl"
+                kept = main.read_bytes()
+                main.unlink()
+                before.pop(str(main.relative_to(self.projects)))
+                check()
+                main.write_bytes(kept)
+
+    def test_a_cut_off_restore_followed_by_compress_is_named(self):
+        path = self.helper()
+        self.run_tool("compress")
+        packed = self.packed(path).read_bytes()
+        self.run_tool("restore", HELPER)
+        self.packed(path).write_bytes(packed)
+        before = self.tree()
+        self.run_tool("compress")
+        self.assertEqual(self.tree(), before)
+        self.assertIn("in both forms, with the same content", self.out)
+        self.assertIn(path.name, self.out)
+
+    def test_a_dry_run_reports_what_compress_would(self):
+        path = self.helper()
+        os.rename(path, f"{path}.original")
+        path.write_text("{}\n")
+        for command in ("dry-run", "compress"):
+            self.run_tool(command, code=1)
+            self.assertIn("a new transcript has its name", self.err)
+
+    def test_a_set_aside_transcript_is_put_back_without_a_main_transcript(self):
+        path = self.helper()
+        os.rename(path, f"{path}.original")
+        (self.projects / PROJECT / f"{SESSION}.jsonl").unlink()
+        self.run_tool("compress")
+        self.assertEqual([p.name for p in path.parent.iterdir()], [path.name])
+
     def test_a_damaged_compressed_form_never_costs_the_original(self):
         path = self.helper()
         self.packed(path).write_bytes(b"cut off")
@@ -612,6 +694,18 @@ class Interrupted(Case):
         self.assertIn("another run", self.err)
         self.assertTrue(path.exists())
 
+    def test_two_data_folders_do_not_write_one_manifest_at_a_time(self):
+        path = self.helper()
+        other = self.scratch / "other/projects"
+        other.mkdir(parents=True)
+        with tool.only_run(str(other), str(self.state)):
+            for command, *options in (["compress"], ["restore", HELPER]):
+                self.run_tool(command, *options, code=3)
+                self.assertIn("another run", self.err)
+        self.assertTrue(path.exists())
+        self.run_tool("compress")
+        self.assertFalse(path.exists())
+
 
 class ChangedMeanwhile(Case):
     def change_at(self, method, action):
@@ -635,6 +729,23 @@ class ChangedMeanwhile(Case):
                 path = self.helper()
                 content = path.read_bytes() + b'{"more": 1}\n'
                 with self.change_at(method, lambda path=path: self.append(path)):
+                    self.run_tool("compress", "--verbose")
+                self.assertIn("changed", self.out)
+                self.assertEqual(path.read_bytes(), content)
+                self.assertEqual([p.name for p in path.parent.iterdir()], [path.name])
+
+    def test_an_entry_written_after_the_age_was_read_keeps_the_file(self):
+        entry = json.dumps({"timestamp": iso(time.time()), "text": "follow-up"}) + "\n"
+        for method in ("pack", "digest_descriptor"):
+            with self.subTest(method=method):
+                path = self.helper()
+                content = path.read_bytes() + entry.encode()
+
+                def follow_up(path=path):
+                    with path.open("a") as stream:
+                        stream.write(entry)
+
+                with self.change_at(method, follow_up):
                     self.run_tool("compress", "--verbose")
                 self.assertIn("changed", self.out)
                 self.assertEqual(path.read_bytes(), content)
@@ -667,7 +778,7 @@ class ChangedMeanwhile(Case):
             self.run_tool("compress")
         self.assertEqual(path.read_bytes(), b'{"more": 1}\n')
         self.assertEqual(unpack(self.packed(path)), content)
-        self.run_tool("dry-run", "--min-age-days", 1)
+        self.run_tool("dry-run", code=1)
         self.run_tool("restore", HELPER, code=1)
         self.assertEqual(path.read_bytes(), b'{"more": 1}\n')
         self.assertEqual(unpack(self.packed(path)), content)
@@ -689,6 +800,8 @@ class ChangedMeanwhile(Case):
 
 
 class OpenFile(Case):
+    looks_for_open_files = True
+
     def test_an_open_file_is_skipped(self):
         path = self.helper()
         for mode in ("r", "a"):
@@ -738,7 +851,8 @@ class Cited(Case):
         short = f"projects/{PROJECT}/{SESSION}/subagents/{path.name}"
         for text in (str(path), f"~/.claude/{short}", f"`$HOME/.claude/{short}`:12", f"_{path.name}_",
                      f"{path}\n{path.parent}/agent-another.jsonl\n", "x" * (2**20 - 5) + str(path),
-                     "\0\xff" + str(path)):
+                     "\0\xff" + str(path), f"sub{path.name}", f"agent-another-{path.name}", f"agent-{path.name}",
+                     "x" * (2**20 - 9) + path.name, "x" * (2**20 - 20) + f"agent-another-{path.name}"):
             note.write_text(text, encoding="latin-1")
             self.assert_untouched(path, "cited")
         note.write_text(f"{path.parent}/agent-a0123456789abcde.jsonl and agent {HELPER}\n")
