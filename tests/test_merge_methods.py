@@ -55,18 +55,18 @@ class MergeMethodsTests(unittest.TestCase):
         self.git("add", "--", name)
         self.git("commit", "-m", message)
 
-    def lines(self, name, ref="HEAD"):
-        return self.git("show", f"{ref}:{name}").splitlines()
+    def lines(self, name):
+        return self.git("show", f"HEAD:{name}").splitlines()
 
-    def hop(self, source):
-        self.git("merge", "--no-ff", "-m", "Merge hop", source)
+    def merge(self, source):
+        self.git("merge", "--no-ff", "-m", f"Merge {source}", source)
 
     def added_by(self, before, after):
         """Paths the merge result has that the target did not."""
         return set(self.git("diff", "--no-renames", "--name-only", "--diff-filter=A", before, after).splitlines())
 
-    def files(self, ref="HEAD"):
-        return set(self.git("ls-tree", "--name-only", ref).splitlines())
+    def files(self):
+        return set(self.git("ls-tree", "--name-only", "HEAD").splitlines())
 
     def squashed_sync_then_target_deletion(self):
         self.git("checkout", "-b", "source")
@@ -83,23 +83,23 @@ class MergeMethodsTests(unittest.TestCase):
         self.git("checkout", "-b", "source")
         self.add_file("keep")
         self.git("checkout", "main")
-        self.hop("source")
+        self.merge("source")
         self.git("checkout", "source")
         last_taken = self.add_file("retired")
         self.git("checkout", "main")
-        self.hop("source")
+        self.merge("source")
         self.remove_file("retired")
         self.git("checkout", "source")
         self.add_file("new")
         self.git("checkout", "main")
         self.assertEqual(self.git("merge-base", "main", "source"), last_taken)
-        self.hop("source")
+        self.merge("source")
         self.assertEqual(self.files(), {"base", "keep", "new"})
 
     def test_putting_a_removal_back_in_the_hop_holds_through_the_next_hop(self):
         self.squashed_sync_then_target_deletion()
         target = self.git("rev-parse", "main")
-        self.hop("source")
+        self.merge("source")
         # Comparing the merge result with the target shows what came back.
         self.assertEqual(self.added_by(target, "HEAD"), {"new", "retired"})
         self.remove_file("retired")
@@ -109,7 +109,7 @@ class MergeMethodsTests(unittest.TestCase):
         self.add_file("later")
         self.git("checkout", "main")
         target = self.git("rev-parse", "main")
-        self.hop("source")
+        self.merge("source")
         self.assertEqual(self.added_by(target, "HEAD"), {"later"})
         self.assertEqual(self.files(), {"base", "keep", "new", "later"})
 
@@ -122,7 +122,7 @@ class MergeMethodsTests(unittest.TestCase):
         self.git("checkout", "source")
         self.add_file("upstream-work")
         self.git("checkout", "main")
-        self.hop("source")
+        self.merge("source")
         self.assertNotIn("setting = 1", self.lines("a") + self.lines("b"))
 
         self.git("checkout", "source")
@@ -130,7 +130,7 @@ class MergeMethodsTests(unittest.TestCase):
         self.write("b", ["one", "two", "setting = 1"], "Source moves the setting into b")
         self.git("checkout", "main")
         target = self.git("rev-parse", "main")
-        self.hop("source")
+        self.merge("source")
         # The merge is clean, and the setting the target removed is back.
         self.assertIn("setting = 1", self.lines("b"))
         self.assertIn("+setting = 1", self.git("diff", target, "HEAD").splitlines())
@@ -139,7 +139,7 @@ class MergeMethodsTests(unittest.TestCase):
         self.git("checkout", "source")
         self.add_file("more-upstream-work")
         self.git("checkout", "main")
-        self.hop("source")
+        self.merge("source")
         self.assertNotIn("setting = 1", self.lines("a") + self.lines("b"))
         self.assertIn("more-upstream-work", self.files())
 
@@ -150,12 +150,12 @@ class MergeMethodsTests(unittest.TestCase):
         self.git("checkout", "main")
         self.squash("feature")
         self.git("checkout", "source")
-        self.hop("feature")
+        self.merge("feature")
         self.git("checkout", "main")
         self.remove_file("feature-file")
         self.assertNotIn("feature-file", self.files())
         self.git("merge-base", "--is-ancestor", feature, "source")
-        self.hop("source")
+        self.merge("source")
         self.assertEqual(self.git("ls-tree", "HEAD", "feature-file"), self.git("ls-tree", "feature", "feature-file"))
 
     def test_plain_merge_restores_a_file_first_added_on_main(self):
@@ -166,5 +166,5 @@ class MergeMethodsTests(unittest.TestCase):
         self.git("checkout", "main")
         self.remove_file("retired")
         self.assertNotIn("retired", self.files())
-        self.hop("release")
+        self.merge("release")
         self.assertEqual(self.git("ls-tree", "HEAD", "retired"), self.git("ls-tree", original, "retired"))
