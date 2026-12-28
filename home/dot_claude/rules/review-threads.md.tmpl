@@ -1,3 +1,1 @@
-# Review Threads And Outside Pull Requests
-
-{{ includeTemplate "review-threads.tmpl" . | trim }}
+{{- includeTemplate "global-rules/_render-modular.md.tmpl" (dict "root" . "slug" "review-threads" "harness" "claude") -}}
