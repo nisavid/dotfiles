@@ -630,9 +630,15 @@ class TestSingleSourceParity(unittest.TestCase):
                             "review-rigor code-review and cold-read gates must be distinct blocks",
                         )
                         for clause in (
-                            "opening a pull request as ready",
-                            "marking one ready",
-                            "exempt from code review",
+                            "commit locally, run independent Tricritical review on that commit (not the working tree)",
+                            "push only once its review is clean",
+                            "Do not open a pull request as ready or mark one ready without a clean review of its head commit",
+                            "Tricritical may be installed as `tricritical` or `surreal-tricritical`; "
+                            "when both are on, use `surreal-tricritical`",
+                            "Changing a commit makes its review stale, including by rebase, unless a rebase leaves "
+                            "the change's own diff byte-identical and the new base changes nothing that the change "
+                            "or its review depends on",
+                            "Docs-only and typo changes outside protected paths are exempt from code review",
                             "cold reads still apply",
                         ):
                             self.assertIn(clause, code_review[0], f"review-rigor code-review block missing {clause!r}")
