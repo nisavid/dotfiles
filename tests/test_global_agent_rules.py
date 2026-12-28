@@ -629,11 +629,11 @@ class TestSingleSourceParity(unittest.TestCase):
                     elif slug == "loom-kit-guardrail":
                         self.assertIn("using-loom-kit-safely", canonical_body)
                     elif slug == "merge-methods":
-                        # PR #626 / #731 locked Merge Methods verbatim; changes require fresh approval.
+                        # PR #733 locked Merge Methods verbatim; changes require fresh approval.
                         merge_methods_path = GLOBAL_RULES_TEMPLATES / "merge-methods.md.tmpl"
                         self.assertEqual(
                             hashlib.sha256(merge_methods_path.read_bytes()).hexdigest(),
-                            "8a736fbde013e27e6e4bfa897bed91068b04a16bf67be523042c2a7a14b0f988",
+                            "d3b8e6d9a4d0799435f62f0e3214181fc15b1dad4c5df66307c4bffb21392757",
                         )
                         self.assertEqual(
                             canonical_body,
@@ -656,7 +656,7 @@ class TestSingleSourceParity(unittest.TestCase):
 
             auto_fix_text = (box.home / ".claude/rules/auto-fix.md").read_text(encoding="utf-8")
             self.assertIn(
-                "- **Hops.** On a hop, push only what Merge Methods lets a hop carry.",
+                "- **Hop PRs.** On a hop PR, push only what Merge Methods lets it carry.",
                 auto_fix_text.splitlines(),
             )
             self.assertNotIn("Merge And Repository Defaults", auto_fix_text)
