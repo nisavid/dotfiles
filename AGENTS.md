@@ -37,6 +37,18 @@ CI runs these checks. Local full scanning requires the official checksum-pinned 
 
 Never commit plaintext secrets. Secret-bearing snippets live as `.age` envelopes under `home/`; treat any plaintext credential in the working tree as a stop-and-report gate.
 
+## Cross-Harness Work
+
+A concern is cross-harness when it spans more than one agent harness: a shared rule, skill, tool binding, hook, or shared behavior. Work on it covers every harness it reaches across spec, design, implementation, tests, review, deployment, and regression coverage.
+
+Keep one source for shared behavior and vary only where harnesses differ. Test each part in its own harness against the shared contract; evidence or review from one harness does not stand in for another. When a harness is deferred or unsupported, state which and why in the spec and pull request, track what remains, and never claim coverage for an omitted harness.
+
+## Mislabeled Versions
+
+A build artifact (package, plugin, skill bundle, archive, release, or snapshot) or versioned record (tag or release entry) is mislabeled when its version string does not match what it actually is (for example, a snapshot carrying a release version).
+
+When a mislabeled artifact is found, block further publication, delete or revoke existing publications, correct current public references (leaving edit histories and merged commits intact), and omit the wrong version string in new public references unless historical context requires marking it clearly as mislabeled. A mislabeled artifact does not occupy that version slot; only the human operator may grant an exception. Local or test-rig installs are unaffected.
+
 ## After merging to `main`
 
 Applying the merge to the dotfiles host is part of the merge: the merger does it before calling the merge finished, following `docs/agents/post-merge-apply.md`. While any hold exists, never run a bare `chezmoi apply`, `chezmoi update` or `chezmoi init --apply`, because each also applies held targets.

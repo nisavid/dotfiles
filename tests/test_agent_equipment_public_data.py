@@ -2694,7 +2694,7 @@ class AgentEquipmentPublicDataTest(unittest.TestCase):
             require_age_tooling_or_skip("age-inspect is unavailable")
         credential = provider_credentials()[0]
         native_age = (ROOT / "home/.private-prd-01.toml.age").read_bytes()
-        armored_age = (ROOT / "home/.private-agents.md.age").read_bytes()
+        armored_age = (ROOT / "home/.private-codex-work.toml.age").read_bytes()
         header_only_spoof = (
             b"-----BEGIN AGE ENCRYPTED FILE-----\n"
             + base64.b64encode(b"age-encryption.org/v1\n")

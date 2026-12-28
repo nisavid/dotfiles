@@ -1,3 +1,1 @@
-# Cold Archive
-
-{{ include ".private-cold-archive.md.age" | decrypt | trim }}
+{{- includeTemplate "global-rules/_render-modular.md.tmpl" (dict "root" . "slug" "cold-archive" "harness" "claude") -}}

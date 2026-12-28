@@ -1,0 +1,8 @@
+{{- $ctx := .root -}}
+{{- $globalRules := default (dict) (get $ctx "globalRules") -}}
+{{- if get $globalRules "publicFixture" -}}
+{{- $fixtures := default (dict) (get $globalRules "fixtureBodies") -}}
+{{- default "Synthetic public fixture for the private local artifact store rule." (get $fixtures "artifact-store") -}}
+{{- else -}}
+{{- include ".private-artifact-store.md.age" | decrypt | trim -}}
+{{- end -}}
