@@ -136,17 +136,15 @@ and quitting it would stop every session running in it, including the agent
 doing the check, the agents it reports to, and the standing seats. The check
 needs one app restart and can ride on a restart the owner is making anyway.
 Before the restart, the owner starts two made-up desktop sessions in two new
-folders: one that reads an attached file and produces a long tool output, and
-one that uses a helper agent. While the app is quit, the first is archived
-and removed as a run would (leaving `mcp-tasks/` in place, and also removing
+folders: one that produces a long tool output, and one that uses a helper
+agent. While the app is quit, the first is archived and removed as a run
+would (leaving `mcp-tasks/` in place, and also removing
 `file-history/<session>/`), and the second loses only its `subagents/` files.
 After reopening, the owner looks at the first (expected not to open),
 confirms the second opens and continues, and records what a follow-up to its
 helper does; then the first is restored with the app open, following the
-restoring trap below, and checked again (listed, opens with its history,
-continues, and reads the attached file's restored copy under `uploads/` from
-disk, not the original and not from memory). If it does not open until a later
-restart, that is recorded.
+restoring trap below, and checked again (listed, opens with its history, and
+continues). If it does not open until a later restart, that is recorded.
 
 So these are usable backups of the conversation, not only forensic copies, at
 least in the terminal. They do not restore the session's working state: the
@@ -158,11 +156,10 @@ the session folder beside the transcript, and possibly its transcript, with new
 contents. Before restoring, move any recreated folder or transcript aside,
 except the session folder: a run leaves that folder in place when it holds
 `mcp-tasks/`, so a restorer cannot tell one the session recreated from the
-one the run left. Extract the tarball without overwriting anything, into the
-session folder if it still exists: for example with `tar --keep-old-files`,
-which reports an existing file as an error and leaves it as it is. The
-tarball holds no `session-env/<session>/` and no `mcp-tasks/`, so leave those
-as they are.
+one the run left. Extract the tarball at the data directory without
+overwriting anything: for example with `tar --keep-old-files`, which reports
+an existing file as an error and leaves it as it is. The tarball holds no
+`session-env/<session>/` and no `mcp-tasks/`, so leave those as they are.
 
 ## Rules
 
@@ -180,29 +177,32 @@ they win. The rules below restate them as they apply to Claude Code data.
    the files; never quote what matched. All of a run's folders and files
    (staging, text, canary, reports, the extracted-text index, the hash list,
    the post-copy listing, the local tarball with its manifest and checksum,
-   and the read-back copy) sit under one working folder at a place fixed for
-   every run. The working folder holds copies of private data, and
-   credentials too until the check has removed them, so it is private to the
-   owner, outside every repository and synced folder, and deleted when the
-   run ends, whether the run finished or stopped (and at once, by the
-   recovery step, if a run was killed).
+   and the read-back copy) sit under one working folder whose place is a
+   setting. The working folder never holds the only copy of anything. It
+   holds copies of private data, and credentials too until the check has
+   removed them, so it is private to the owner, outside every repository and
+   synced folder, and deleted by the run that created it when it ends,
+   whether it finished or stopped (and by recovery if a run was cut off,
+   once the owner confirms), with one exception: when putting files back
+   fails, the two tarballs and the hash list stay until it succeeds.
 3. **Cited files stay in place.** A file that a report cites by its path is
    never removed, so the citation still resolves. It may still be packed if
    its kind is archived.
 4. **Verify before removing.** Remove none of the packed files until a copy
    of the tarball read back from the store hashes the same as the local
    tarball. The uploaded `.sha256` file was computed locally, so comparing
-   against it proves nothing. Then remove only files the tarball holds, and
-   of those only files that belong to no running session, that no process has
-   open, and that hash the same as their packed copies. Each file is first
-   renamed aside in its own directory (by appending `.archive-aside`, never
-   overwriting an existing `.archive-aside` file), so nothing can open it under
-   its old name; once `fuser` confirms no process has it open, its hash is
-   final, and only the renamed file is deleted.
+   against it proves nothing. Then, for the archived kinds, remove only files
+   the tarball holds, and of those only files that belong to no running
+   session, that no process has open, and that hash the same as their packed
+   copies. Each file is first renamed aside in its own directory (by
+   appending `.archive-aside`, never overwriting an existing `.archive-aside`
+   file), so nothing can open it under its old name; once `fuser` confirms no
+   process has it open, its hash is final, and only the renamed file is
+   deleted.
    Each session is removed as one unit, whole or not at all. Any file or
    session that fails a check goes back under its own name, stays in place,
-   and is named in the report, so removal never deletes content the archive
-   does not hold.
+   and is named in the report, so removal of the archived kinds never deletes
+   content the archive does not hold.
 5. **Only material with keeping value is archived.** Unique records that
    cannot be regenerated and that a later reader might need are archived. Of
    the material that would otherwise be archived, data that can be rebuilt
@@ -450,20 +450,22 @@ The run needs `file`, `base64`, `strings`, `gitleaks`, `trufflehog`,
 Each run covers the kinds the owner agreed to, with the age cutoff in force
 (60 days now; see [Scope](#the-owners-questions)).
 
-1. **Recover.** Every run starts by recovering from an earlier one. First
-   rename back every `*.archive-aside` file in the data directory; if the
-   original name exists again, keep both (leaving the renamed file under its
-   `.archive-aside` name) and tell the owner. Next, if an earlier run left a
-   working folder, use it before deleting it: its manifest and hash list
-   record which store entry it made and which files it held. If the folder
-   shows that the run stored an entry and a session it held was removed only
-   in part (some of its packed files are missing while others remain),
-   restore the missing files from that entry without overwriting anything,
-   since only files verified in the store are ever deleted; a run killed
-   before it stored anything removed nothing. Then delete the working folder.
-   A leftover working folder can hold credentials, so recovery does not wait
-   for the next disk warning: an agent that finds a run was cut off does this
-   step at once.
+1. **Recover.** Every run starts by recovering from an earlier one. Before
+   renaming anything, check whether a working folder exists: another run may
+   still be using it, so if it exists, change nothing until the owner
+   confirms that the run which made it has ended (if not, stop without
+   changing anything). A leftover working folder can hold credentials, so
+   recovery does not wait for the next disk warning: an agent that finds a
+   run was cut off starts this step at once and asks. Next, rename back every
+   `*.archive-aside` file in the data directory; if the original name exists
+   again, keep both (leaving the renamed file under its `.archive-aside`
+   name) and tell the owner. Then, if a working folder exists, put files
+   back, then delete the folder. To put files back: if the folder holds a
+   read-back tarball that passes step 8's checks, extract from it at the data
+   directory, overwriting nothing, every hash-listed file that is missing.
+   Removal starts only after those checks, so without such a tarball nothing
+   was removed. If a file cannot be put back, delete everything in the folder
+   except the two tarballs and the hash list, tell the owner, and stop.
 2. **Measure.** Run `claude-data-disk-check`, with `--repo` for repositories
    whose worktrees matter, and keep its output for the run's report. Do not
    publish the figures.
@@ -485,26 +487,32 @@ Each run covers the kinds the owner agreed to, with the age cutoff in force
    notes, agent memory, the owner's repositories, and their issues and pull
    requests) for the candidates' paths and session IDs. Mark each cited file
    as kept in place.
-5. **Stage and check for credentials.** Create the run's working folder at
-   its fixed place, readable only by the owner and outside every repository
-   and synced folder, with a staging folder inside it. Copy the archive
-   candidates into the staging folder, with paths relative to the data
-   directory; a session's `mcp-tasks/` is never packed or counted. Each copy
-   is an independent file, never a hard link to the live file (so not `cp -l`
-   or `rsync --link-dest`): a session that writes to a linked file would
-   change the staged bytes after their check. Record the SHA-256 of each copy
-   in a hash list kept beside the staging folder, not in it. Right after
-   copying, and before anything is scanned, for each selected session, list
-   its live files again (ignoring `.archive-aside` files and keeping that
-   listing in the working folder) and hash each one: the list must name
-   exactly the files copied, and each hash must equal its copy's. Otherwise
-   the whole session is dropped from the run, its
-   copies are deleted from the staging folder, its entries are dropped from
-   the hash list, and it is listed in the report. Classify every remaining staged file
-   by its content, and extract the text of every image and PDF, and of every
-   base64 run in a text file, into the working folder's text folder,
-   recording each numbered file's staged source in the index file beside it,
-   as
+5. **Stage and check for credentials.** Before writing anything at the
+   working folder's place, confirm that the disk meant to hold it is mounted,
+   so that nothing silently lands on another filesystem. Create the run's own
+   working folder there with `mkdir -m 700` (without `-p`), so it is readable
+   by the owner only, whatever its parent allows, and stop if it exists;
+   create a staging folder inside it. Copy the archive candidates into the
+   staging folder, with paths relative to the data directory; a session's
+   `mcp-tasks/` is never packed or counted. Each copy is an independent file,
+   never a hard link to the live file (so not `cp -l` or `rsync
+   --link-dest`): a session that writes to a linked file would change the
+   staged bytes after their check. Record the SHA-256 of each copy in a hash
+   list kept beside the staging folder, not in it. Right after copying, and
+   before anything is scanned, for each selected session, list its live files
+   again (ignoring `.archive-aside` files and keeping that listing in the
+   working folder) and hash each one: the list must name exactly the files
+   copied, each hash must equal its copy's, and every live file in the
+   listing must still be last modified before the cutoff. Otherwise the whole
+   session is dropped from the run, its copies are deleted from the staging
+   folder, its entries are dropped from the hash list, and it is listed in
+   the report. Each copied plan file's live file must still be last modified
+   before the cutoff too, or its copy is deleted from the staging folder,
+   dropped from the hash list, and listed in the report. Classify every
+   remaining staged file by its content, and extract the text of every image
+   and PDF, and of every base64 run in a text file, into the working folder's
+   text folder, recording each numbered file's staged source in the index
+   file beside it, as
    [Images, PDFs, and other binary files](#images-pdfs-and-other-binary-files)
    says. Run the canary probe, then check the staging folder and the text
    folder with both scanners, as
@@ -579,16 +587,21 @@ Each run covers the kinds the owner agreed to, with the age cutoff in force
 10. **Leave pointers.** In local notes and agent memory, name the store
     entry. In public text, write "the cold archive" and `<project>/<effort>`
     only.
-11. **Clean up and report.** First rename back any `*.archive-aside` file
-    left by step 9, as step 9's item 3 says. Then delete the working folder
-    (including the extracted-text index, hash list, and all subfolders and
-    local tarball copies), unless the cold archive's README says to keep one
-    of those files. Do the same at whatever step a run stops, before
-    reporting: the working folder holds copies of private data, and a run that
-    stops during step 5 can leave files that hold credentials. Then tell the owner, in a
-    private channel: the entry, what was packed, the list of files whose text
-    showed a credential or could not be extracted, what else was left out and
-    why, what stayed because it is cited, what stayed because it was open,
+11. **Clean up and report.** A run cleans up only a working folder it
+    created; one that stops without having created it changes nothing and
+    goes straight to reporting. Otherwise, clean up at whatever step the run
+    ends or stops, before reporting (the working folder holds copies of
+    private data, and a run that stops during step 5 can leave files that
+    hold credentials): first rename back any `*.archive-aside` file left by
+    step 9, as step 9's item 3 says; **only if the run stopped during step
+    9**, put files back the same way as step 1 (after a completed step 9
+    nothing is put back); then delete the working folder (including the
+    extracted-text index, hash list, and all subfolders and local tarball
+    copies), or if putting files back failed, delete everything in it except
+    the two tarballs and the hash list. Then tell the owner, in a private
+    channel: the entry, what was packed, the list of files whose text showed
+    a credential or could not be extracted, what else was left out and why,
+    what stayed because it is cited, what stayed because it was open,
     changed after staging, had a new file appear, already had a
     `.archive-aside` file, or belongs to a running session (including any file
     kept under its `.archive-aside` name), what was removed, and the check's
@@ -608,7 +621,7 @@ Each run covers the kinds the owner agreed to, with the age cutoff in force
   not been recycled: from the seat records, or from a list you give for each
   run?
 - A run needs room for about one and a half times the size of what it
-  archives. Where should the working folder's fixed place be: on a filesystem
+  archives. Where should the working folder's place be: on a filesystem
   other than home, or on home with runs working in smaller batches? (The
   working folder must also be private and local: it briefly holds a full copy
   of every candidate, credentials included. A run started because space is
