@@ -40,10 +40,11 @@ suggestion the owner declined:
 - **Monthly.** Suggest a run a month after the last run or declined
   suggestion, whatever it would free, saying how much that is.
 
-Nothing makes either suggestion yet: `claude-data-disk-check` only notifies
-the owner, and prompting on the warning or monthly is separate work. What a
-run would free is the total of what step 3 would select, which changes
-nothing. Both numbers (1 GiB and 7 days) are settings. A private local run
+`claude-data-disk-check` only notifies the owner; until prompting is built, an
+agent the owner shows the warning to proposes the run by following "Proposing
+a run" under [Procedure](#procedure). The monthly suggestion is tracked in
+#738 and is not built. What a run would free is the total of what step 3 would
+select, which changes nothing. Both numbers (1 GiB and 7 days) are settings. A private local run
 record (path from a setting, beside the restore note) holds when the last run
 was, when a suggestion was last declined, and when a suggestion was last made
 and whether it was answered; an unanswered suggestion newer than any run or
@@ -208,7 +209,7 @@ add this procedure's hold rule.
    the post-copy listing, the local tarball with its manifest and checksum,
    and the read-back copy) sit under one working folder, which must be on a
    filesystem other than the home filesystem (needing room for several times
-   what a run archives). A setting gives its full path (the same for every
+   what a run archives). Settings give its full path (the same for every
    run) and that filesystem's mount point (the working folder sits inside it,
    never as the mount point itself); the run checks that the mount point is
    mounted on a filesystem other than the home filesystem, and stops
@@ -257,10 +258,10 @@ add this procedure's hold rule.
    each name. The run stops if the file is missing or unreadable, or holds no
    name (unless its only line that is not blank or a comment is `none`, which
    declares that nothing is held), or if the desktop app's own session records
-   cannot be read or none is found. It matches each name, ignoring case and
-   treating any run of non-alphanumeric characters as equal on both sides
-   (folder names rewrite them), as part of each session's project folder name,
-   of the `cwd` entries inside its transcripts, and of the `cwd` and
+   cannot be read, none is found, or none has `cliSessionId`. It matches each
+   name, ignoring case and treating any run of non-alphanumeric characters as
+   equal on both sides (folder names rewrite them), as part of each session's
+   project folder name, of the `cwd` entries inside its transcripts, and of the `cwd` and
    `originCwd` read from the desktop app's own session records; each record's
    `cwd` and `originCwd` apply to every transcript it names in `cliSessionId`
    or `priorCliSessionIds` (where earlier transcripts are listed when a
@@ -537,14 +538,31 @@ risks—text recognition's, the scanners' own misses, and the decoding and
 base64 limits above—and images whose text contains random-looking strings are
 not held back.
 
-**Reviewing this step.** A review checks that the rule does what this section
-says and that the limits above are stated truly. An encoding listed above as
-a limit is not a finding, and neither is a payload's shape, label, or file
-name, because the rule uses none of them.
-
 The run needs `file`, `base64`, `strings`, `gitleaks`, `trufflehog`,
 `tesseract` with English text data, `pdftotext`, `pdftoppm`, `jq`, `zstd`, and
 `fuser`. If any is missing, the run stops before selecting.
+
+## Settings
+
+Every setting this document uses lives in one private local file,
+`~/.config/claude-data/archive.toml`:
+
+- `age_cutoff_days`: age cutoff in days (default `60`).
+- `warning_min_freeable_gib`: minimum GiB a run would free before suggesting
+  one on a disk warning (default `1`).
+- `warning_min_interval_days`: minimum days since the last run or declined
+  suggestion before suggesting one on a disk warning (default `7`).
+- `working_dir`: full path to the working folder (rule 2).
+- `working_mount_point`: mount point of the working folder's filesystem
+  (rule 2).
+- `held_projects_path`: path to the held-projects file (rule 7).
+- `seat_records_path`: path to the standing-seat records.
+- `restore_note_path`: path to the restore note.
+- `run_record_path`: path to the run record.
+
+A run stops without changing anything if the file is missing or unreadable, or
+if a setting it needs is missing (a number with a stated default uses the
+default).
 
 ## Procedure
 
@@ -554,11 +572,11 @@ Each run covers the kinds the owner agreed to, with the age cutoff in force
 **Proposing a run.** Check the private local run record (path from a setting,
 beside the restore note): stop if it exists and is unreadable, or if it holds
 an unanswered suggestion newer than any run or decline. Follow the triggers in
-[When](#the-owners-questions) (neither is built yet); compute what a run would
-free as the total of what step 3 would select (which changes nothing) and show
-it with the standing-seat list from the seat records. Record the suggestion
-time as unanswered in the run record when made; when the owner answers, mark
-it answered, and if they decline, also record the decline time and stop.
+[When](#the-owners-questions); compute what a run would free as the total of
+what step 3 would select (which changes nothing) and show it with the
+standing-seat list from the seat records. Record the suggestion time as
+unanswered in the run record when made; when the owner answers, mark it
+answered, and if they decline, also record the decline time and stop.
 
 1. **Recover.** Every run starts by recovering from an earlier one. First,
    before looking for the working folder, confirm that its mount point is
@@ -591,18 +609,17 @@ it answered, and if they decline, also record the decline time and stop.
    figures go by file dates, so they can differ from what a run selects. Do
    not publish the figures.
 3. **Select.** First, read the desktop app's own session records (`cwd`,
-   `originCwd`, `cliSessionId`, and `priorCliSessionIds`) and four private
+   `originCwd`, `cliSessionId`, and `priorCliSessionIds`) and three private
    local records whose paths are settings: the held-projects file (rule 7),
    the seat records (each entry identifies a seat's desktop app session
-   record; this list is shown with each proposal), the restore note (one line
-   per restore with session ID and time), and the run record. Stop without
-   changing anything if the held-projects file is missing, unreadable, or
-   holds no name (unless `none` under rule 7); if
-   the seat records cannot be read, list no seat without saying `none`, or list
-   a seat with no readable app record naming a `cliSessionId`; if the desktop
-   app's own session records cannot be read, none is found, or none has
-   `cliSessionId`; or if the restore note or run record exists and is
-   unreadable. List the candidates using the age measure in
+   record; this list is shown with each proposal), and the restore note (one
+   line per restore with session ID and time). Stop without changing anything
+   if the held-projects file is missing, unreadable, or holds no name (unless
+   `none` under rule 7); if the seat records cannot be read, list no seat
+   without saying `none`, or list a seat with no readable app record naming a
+   `cliSessionId`; if the desktop app's own session records cannot be read,
+   none is found, or none has `cliSessionId`; or if the restore note exists
+   and is unreadable. List the candidates using the age measure in
    [Scope](#the-owners-questions): for the archived kinds, whole sessions older
    than the cutoff, together with each session's `uploads/<session>/`, and plan
    files older than the cutoff; for the removed kinds, files older than the
