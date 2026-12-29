@@ -377,7 +377,8 @@ class RoundTrip(Case):
 
     def test_restore_takes_an_agent_id_or_either_path(self):
         path = self.helper()
-        for target in (HELPER, f"agent-{HELPER}", path, self.packed(path)):
+        shown = f"~/{path.relative_to(self.home)}"
+        for target in (HELPER, f"agent-{HELPER}", path, self.packed(path), shown, f"{shown}.zst"):
             self.run_tool("compress")
             self.assertFalse(path.exists())
             self.run_tool("restore", target)
@@ -434,10 +435,13 @@ class RoundTrip(Case):
         self.state.mkdir(parents=True)
         manifest = self.state / "manifest.jsonl"
         for bad in ("not json\n", "[]\n", '{"action": "restored"}\n',
-                    json.dumps({"action": "restored", "path": str(path), "time": "soon"}) + "\n"):
+                    json.dumps({"action": "restored", "path": str(path), "time": "soon"}) + "\n",
+                    json.dumps({"action": "compressed", "path": str(path), "time": iso(time.time()),
+                                "mode": 0o600, "mtime_ns": 0, "atime_ns": 0, "size": 1}) + "\n"):
             manifest.write_text(bad)
-            for command in ("dry-run", "compress"):
-                self.run_tool(command, code=3)
+            for command, *options in (["dry-run"], ["compress"], ["restore", HELPER]):
+                self.run_tool(command, *options, code=3)
+                self.assertIn("damaged at line 1", self.err)
             self.assertTrue(path.exists())
         # A run cut off while it wrote its last entry leaves a line without an end.
         manifest.write_text('{"action": "rest')
@@ -897,12 +901,22 @@ class Cited(Case):
         self.assertTrue(path.exists())
 
     def test_the_manifest_is_not_a_citation(self):
+        inside, manifest = self.records / "state", self.state / "manifest.jsonl"
+        for state, place in ((inside, self.records), (self.records, self.records), (self.state, manifest)):
+            with self.subTest(state=state, place=place):
+                path = self.helper()
+                self.run_tool("compress", "--state-dir", state)
+                self.run_tool("restore", HELPER, "--state-dir", state)
+                with mock.patch.object(tool.time, "time", return_value=time.time() + 15 * DAY):
+                    self.run_tool("compress", "--state-dir", state, "--records", place)
+                self.assertFalse(path.exists())
+                self.packed(path).unlink()
+                (state / "manifest.jsonl").unlink()
+
+    def test_a_record_beside_the_manifest_is_a_citation(self):
         path = self.helper()
-        self.run_tool("compress", "--state-dir", self.records / "state")
-        self.run_tool("restore", HELPER, "--state-dir", self.records / "state")
-        with mock.patch.object(tool.time, "time", return_value=time.time() + 15 * DAY):
-            self.run_tool("compress", "--state-dir", self.records / "state")
-        self.assertFalse(path.exists())
+        (self.records / "note.md").write_text(path.name)
+        self.assert_untouched(path, "cited", "--state-dir", self.records)
 
 
 class Held(Case):
@@ -1057,6 +1071,17 @@ class Limit(Case):
         self.assertTrue(large.exists())
         self.assertFalse(small.exists())
         self.assertIn("larger than", self.out)
+
+    def test_a_file_that_is_not_compressed_does_not_count(self):
+        incompressible = self.helper("aincompressible0", days=60)
+        small = self.helper("asmall0", days=30)
+        size = small.stat().st_size
+        incompressible.write_bytes(os.urandom(size))
+        os.utime(incompressible, (time.time() - 60 * DAY,) * 2)
+        self.run_tool("compress", "--verbose", "--max-size", size)
+        self.assertIn("would not get smaller", self.out)
+        self.assertTrue(incompressible.exists())
+        self.assertFalse(small.exists())
 
     def test_sizes(self):
         self.assertEqual(tool.parse_size("2K"), 2048)

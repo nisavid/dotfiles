@@ -408,8 +408,8 @@ def cwds_in(path):
 class Citations:
     """What follows each agent- in the searched records."""
 
-    def __init__(self, places, own_folder):
-        self.own_folder = os.path.realpath(own_folder)
+    def __init__(self, places, manifest):
+        self.manifest = os.stat(manifest) if present(manifest) else None
         found = set()
         for place in places:
             try:
@@ -428,16 +428,14 @@ class Citations:
             if not isinstance(error, FileNotFoundError):
                 raise error
 
-        for folder, folders, files in os.walk(place, onerror=fail):
-            folders[:] = [name for name in folders
-                          if os.path.realpath(os.path.join(folder, name)) != self.own_folder]
+        for folder, _, files in os.walk(place, onerror=fail):
             for name in files:
                 self.search_file(os.path.join(folder, name), found)
 
-    @staticmethod
-    def search_file(path, found):
+    def search_file(self, path, found):
         try:
-            if not stat.S_ISREG(os.stat(path).st_mode):
+            status = os.stat(path)
+            if not stat.S_ISREG(status.st_mode) or (self.manifest and os.path.samestat(status, self.manifest)):
                 return
             with open(path, "rb") as stream:
                 rest = b""
@@ -590,6 +588,8 @@ class Manifest:
             raise ValueError
         if entry["action"] == "compressed":
             if not all(isinstance(entry[key], int) for key in ("mode", "mtime_ns", "atime_ns", "size")):
+                raise ValueError
+            if not isinstance(entry["sha256"], str):
                 raise ValueError
             self.compressed[entry["path"]] = entry
         elif entry["action"] == "restored":
@@ -889,7 +889,7 @@ def run_compress(options, projects, act):
     names = read_held_names(options.held_names)
     holds = Holds(names, options.app_sessions)
     manifest = Manifest(options.state_dir)
-    citations = Citations(options.places, options.state_dir)
+    citations = Citations(options.places, manifest.path)
     report = Report(options.verbose)
     done = total = saved = 0
     reached = False
@@ -915,11 +915,10 @@ def run_compress(options, projects, act):
                 reached = True
                 break
             if act:
-                total += size
                 compress(helper, manifest, files)
+            total += size
+            if act:
                 saved += size - os.stat(helper.packed).st_size
-            else:
-                total += size
             done += 1
             print(f"  {show_size(size):>10}  {show_path(helper.plain)}")
         except Skip as reason:
@@ -951,7 +950,7 @@ def run_restore(options, projects, parser):
     chosen = []
     for target in options.target:
         if "/" in target:
-            path = os.path.abspath(target)
+            path = parse_path(target)
             path = path[:-len(".zst")] if path.endswith(".zst") else path
             path = os.path.join(os.path.realpath(os.path.dirname(path)), os.path.basename(path))
             found = [helpers[path]] if path in helpers else []
