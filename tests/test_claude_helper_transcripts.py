@@ -915,8 +915,13 @@ class Cited(Case):
 
     def test_a_record_beside_the_manifest_is_a_citation(self):
         path = self.helper()
-        (self.records / "note.md").write_text(path.name)
-        self.assert_untouched(path, "cited", "--state-dir", self.records)
+        for state in (self.records, self.records / "state"):
+            with self.subTest(state=state):
+                state.mkdir(exist_ok=True)
+                note = state / "note.md"
+                note.write_text(path.name)
+                self.assert_untouched(path, "cited", "--state-dir", state)
+                note.unlink()
 
 
 class Held(Case):
