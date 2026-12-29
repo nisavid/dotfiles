@@ -61,6 +61,10 @@ FLAT_HARNESSES = {
     "opencode": ("dot_config/opencode/private_AGENTS.md.tmpl", ".config/opencode/AGENTS.md"),
 }
 
+STATIC_CLAUDE_RULES: tuple[tuple[str, str], ...] = (
+    ("auto-fix.md", "Auto-fix on Pull Requests"),
+)
+
 PRIVATE_RULE_ENVELOPES = (
     ".private-cold-archive.md.age",
     ".private-artifact-store.md.age",
@@ -135,8 +139,6 @@ def assert_fits_budget(actual_bytes: int, limit_bytes: int, label: str) -> None:
 
 def modular_source_relpath(harness: str, rule: dict) -> str:
     src_dir, _, suffix = MODULAR_HARNESSES[harness]
-    if rule["scope"] == "claude-only":
-        return f"{src_dir}/{rule['slug']}{suffix}"
     prefix = "private_" if rule["privacy"] == "private" else ""
     return f"{src_dir}/{prefix}{rule['slug']}{suffix}.tmpl"
 
@@ -146,10 +148,14 @@ def modular_target_relpath(harness: str, rule: dict) -> str:
     return f"{dst_dir}/{rule['slug']}{suffix}"
 
 
-def rules_for_harness(rules: list[dict], harness: str) -> list[dict]:
-    if harness == "claude":
-        return [r for r in rules if r["scope"] in ("all", "claude-only")]
-    return [r for r in rules if r["scope"] == "all"]
+def static_claude_rule_source_relpath(filename: str) -> str:
+    src_dir, _, _ = MODULAR_HARNESSES["claude"]
+    return f"{src_dir}/{filename}"
+
+
+def static_claude_rule_target_relpath(filename: str) -> str:
+    _, dst_dir, _ = MODULAR_HARNESSES["claude"]
+    return f"{dst_dir}/{filename}"
 
 
 def parse_antigravity_frontmatter(text: str) -> tuple[dict[str, str], str]:
@@ -330,10 +336,12 @@ def default_age_identity() -> Path | None:
 def all_rule_source_paths(source: Path, rules: list[dict], *, public_only: bool = False) -> list[str]:
     paths: list[str] = []
     for harness in MODULAR_HARNESSES:
-        for rule in rules_for_harness(rules, harness):
+        for rule in rules:
             if public_only and rule["privacy"] != "public":
                 continue
             paths.append(str(source / modular_source_relpath(harness, rule)))
+    for filename, _ in STATIC_CLAUDE_RULES:
+        paths.append(str(source / static_claude_rule_source_relpath(filename)))
     if not public_only:
         for src_rel, _ in FLAT_HARNESSES.values():
             paths.append(str(source / src_rel))
@@ -346,10 +354,12 @@ class TestManifestAndSourceInventory(unittest.TestCase):
         self.assertIs(manifest["publicFixture"], False)
         rules = manifest["rules"]
         self.assertTrue(rules)
+        expected_keys = {"slug", "heading", "privacy", "description", "host_gated"}
         seen_slugs: set[str] = set()
         seen_headings: set[str] = set()
         for rule in rules:
             slug = rule["slug"]
+            self.assertEqual(set(rule.keys()), expected_keys, f"unexpected manifest keys for {slug}")
             self.assertRegex(slug, r"^[a-z0-9]+(?:-[a-z0-9]+)*$")
             self.assertNotIn(slug, seen_slugs, f"duplicate slug {slug}")
             seen_slugs.add(slug)
@@ -357,13 +367,18 @@ class TestManifestAndSourceInventory(unittest.TestCase):
             self.assertNotIn(rule["heading"], seen_headings, f"duplicate heading {rule['heading']}")
             seen_headings.add(rule["heading"])
             self.assertIn(rule["privacy"], ("public", "private"))
-            self.assertIn(rule["scope"], ("all", "claude-only"))
             self.assertIsInstance(rule["host_gated"], bool)
             self.assertTrue(rule["description"].strip())
+        for filename, _ in STATIC_CLAUDE_RULES:
+            self.assertNotIn(
+                Path(filename).stem,
+                seen_slugs,
+                f"static Claude-only rule {filename} must stay decoupled from global-rules.toml",
+            )
 
     def test_template_collection_matches_manifest_exactly(self) -> None:
         rules = load_manifest()["rules"]
-        expected = {f"{r['slug']}.md.tmpl" for r in rules if r["scope"] == "all"} | {
+        expected = {f"{r['slug']}.md.tmpl" for r in rules} | {
             "_compile-flat.md.tmpl",
             "_render-modular.md.tmpl",
         }
@@ -379,8 +394,10 @@ class TestManifestAndSourceInventory(unittest.TestCase):
             self.assertTrue(src_dir.is_dir(), f"missing modular source dir {src_dir_rel}")
             expected_files = {
                 Path(modular_source_relpath(harness, rule)).name
-                for rule in rules_for_harness(rules, harness)
+                for rule in rules
             }
+            if harness == "claude":
+                expected_files |= {filename for filename, _ in STATIC_CLAUDE_RULES}
             actual_files = {p.name for p in src_dir.iterdir() if p.is_file()}
             self.assertEqual(
                 actual_files,
@@ -417,11 +434,41 @@ class TestManifestAndSourceInventory(unittest.TestCase):
         rules = load_manifest()["rules"]
         active_targets: set[str] = set()
         for harness in MODULAR_HARNESSES:
-            for rule in rules_for_harness(rules, harness):
+            for rule in rules:
                 active_targets.add(modular_target_relpath(harness, rule))
+        for filename, _ in STATIC_CLAUDE_RULES:
+            active_targets.add(static_claude_rule_target_relpath(filename))
         for _, dst_rel in FLAT_HARNESSES.values():
             active_targets.add(dst_rel)
         self.assertEqual(remove_entries & active_targets, set(), "chezmoiremove overlaps active rule targets")
+
+    def test_approved_sources_match_pinned_sha256(self) -> None:
+        # Operator-approved texts locked verbatim; edits require fresh approval.
+        pinned_sources = (
+            # PR #733 locked Merge Methods verbatim.
+            (
+                GLOBAL_RULES_TEMPLATES / "merge-methods.md.tmpl",
+                "d3b8e6d9a4d0799435f62f0e3214181fc15b1dad4c5df66307c4bffb21392757",
+            ),
+            # PR #715 / #726 locked Review Threads verbatim.
+            (
+                GLOBAL_RULES_TEMPLATES / "review-threads.md.tmpl",
+                "ad773a51f2dd4545c308f19f69da8b9f45ec5c3ba77897c1d475bdd4964d040e",
+            ),
+            # PR #715 / #726 lock updated for #734 (Review Before Shipping -> Review Rigor) with approval.
+            (
+                ROOT / "docs/agents/dependabot-and-outside-pull-requests.md",
+                "b8341a46875b1203ad38d34d29562182dac47298509a6cb6633cf23e71a70799",
+            ),
+        )
+        for path, expected_sha256 in pinned_sources:
+            rel = path.relative_to(ROOT)
+            with self.subTest(path=str(rel)):
+                self.assertEqual(
+                    hashlib.sha256(path.read_bytes()).hexdigest(),
+                    expected_sha256,
+                    f"approved source {rel} drifted from its pinned SHA-256 lock",
+                )
 
 
 class TestDeploymentAndPermissions(unittest.TestCase):
@@ -442,7 +489,7 @@ class TestDeploymentAndPermissions(unittest.TestCase):
                 box.run(["--source-path", "dump", "--format", "json", *sources], override_data=override).stdout
             )
             for harness in MODULAR_HARNESSES:
-                for rule in rules_for_harness(rules, harness):
+                for rule in rules:
                     rel = modular_target_relpath(harness, rule)
                     target = box.home / rel
                     expected_mode = 0o600 if rule["privacy"] == "private" else 0o644
@@ -466,6 +513,17 @@ class TestDeploymentAndPermissions(unittest.TestCase):
                         self.assertTrue(text.startswith(f"# {rule['heading']}\n\n"), rel)
                     else:
                         self.assertTrue(text.startswith(f"# {rule['heading']}\n\n"), rel)
+
+            for filename, heading in STATIC_CLAUDE_RULES:
+                rel = static_claude_rule_target_relpath(filename)
+                target = box.home / rel
+                self.assertTrue(target.is_file(), f"missing deployed static Claude rule {rel}")
+                self.assertEqual(stat.S_IMODE(target.stat().st_mode), 0o644, rel)
+                self.assertTrue(rel in dump, f"missing {rel} in chezmoi dump")
+                self.assertEqual(dump[rel]["perm"], 0o644, rel)
+                text = target.read_text(encoding="utf-8")
+                self.assertEqual(text, dump[rel]["contents"], f"deployed content mismatch for {rel}")
+                self.assertTrue(text.startswith(f"# {heading}\n\n"), rel)
 
             for harness, (_, dst_rel) in FLAT_HARNESSES.items():
                 target = box.home / dst_rel
@@ -495,12 +553,16 @@ class TestDeploymentAndPermissions(unittest.TestCase):
             box.run(["--source-path", "verify", *sources], override_data=override)
 
             for harness in MODULAR_HARNESSES:
-                for rule in rules_for_harness(rules, harness):
+                for rule in rules:
                     target = box.home / modular_target_relpath(harness, rule)
                     if rule["host_gated"]:
                         self.assertFalse(target.exists(), f"host-gated rule deployed on unlisted host: {target}")
                     else:
                         self.assertTrue(target.is_file(), f"non-host-gated rule missing: {target}")
+
+            for filename, _ in STATIC_CLAUDE_RULES:
+                target = box.home / static_claude_rule_target_relpath(filename)
+                self.assertTrue(target.is_file(), f"static Claude-only rule missing on unlisted host: {target}")
 
             for harness, (_, dst_rel) in FLAT_HARNESSES.items():
                 text = (box.home / dst_rel).read_text(encoding="utf-8")
@@ -510,7 +572,6 @@ class TestDeploymentAndPermissions(unittest.TestCase):
 class TestSingleSourceParity(unittest.TestCase):
     def test_all_six_harnesses_receive_identical_shared_bodies_and_correct_adapters(self) -> None:
         rules = load_manifest()["rules"]
-        shared_rules = [r for r in rules if r["scope"] == "all"]
         host = listed_inference_host()
         override = default_override_data(host, public_fixture=PUBLIC_ONLY)
 
@@ -524,7 +585,7 @@ class TestSingleSourceParity(unittest.TestCase):
 
             modular_bodies: dict[str, dict[str, str]] = {h: {} for h in MODULAR_HARNESSES}
             for harness in MODULAR_HARNESSES:
-                for rule in shared_rules:
+                for rule in rules:
                     raw = (box.home / modular_target_relpath(harness, rule)).read_text(encoding="utf-8")
                     self.assertTrue("@[" not in raw, f"stray Antigravity include syntax in {harness}/{rule['slug']}")
                     self.assertTrue("<!-- context7 -->" not in raw, f"stray context7 marker in {harness}/{rule['slug']}")
@@ -541,7 +602,7 @@ class TestSingleSourceParity(unittest.TestCase):
                 self.assertTrue("@[" not in raw, f"stray Antigravity include syntax in {dst_rel}")
                 self.assertTrue("<!-- context7 -->" not in raw, f"stray context7 marker in {dst_rel}")
                 sections = extract_h2_sections(raw)
-                expected_headings = [r["heading"] for r in shared_rules]
+                expected_headings = [r["heading"] for r in rules]
                 self.assertTrue(
                     list(sections.keys()) == expected_headings,
                     f"{harness} section order or set drifted from manifest "
@@ -549,148 +610,166 @@ class TestSingleSourceParity(unittest.TestCase):
                 )
                 flat_sections[harness] = sections
 
-            for rule in shared_rules:
+            for rule in rules:
                 slug = rule["slug"]
                 heading = rule["heading"]
-                if slug == "operator-attention":
-                    claude_attn = modular_bodies["claude"][slug]
-                    self.assertIn("`AskUserQuestion`", claude_attn)
-                    for clause in (
-                        "`wrap_up`",
-                        "one-click reply button",
-                        "closing message",
-                        "blocked on Ivan",
-                        "Subagents",
-                    ):
-                        self.assertIn(clause, claude_attn, f"Claude operator-attention missing {clause!r}")
-                    self.assertIn("`ask_question`", modular_bodies["antigravity"][slug])
-                    self.assertIn("`request_user_input_async`", flat_sections["codex"][heading])
-                    self.assertIn("`request_user_input`", flat_sections["codex"][heading])
-                    for generic_body in (
-                        modular_bodies["copilot"][slug],
-                        flat_sections["pi"][heading],
-                        flat_sections["opencode"][heading],
-                    ):
-                        for tool_token in ("AskUserQuestion", "request_user_input", "ask_question", "wrap_up"):
-                            self.assertNotIn(tool_token, generic_body)
-                        self.assertIn("interactive question tool", generic_body)
-                    # All six harnesses must share the same core attention paragraphs (including wait-by-default).
-                    core = claude_attn.split("\n\n")[:2]
-                    core_text = "\n\n".join(core)
-                    self.assertIn("Wait for his reply by default", core_text)
-                    self.assertIn("no automatic timeout or auto-resolution", core_text)
-                    for other_body in (
-                        modular_bodies["antigravity"][slug],
-                        modular_bodies["copilot"][slug],
-                        flat_sections["codex"][heading],
-                        flat_sections["pi"][heading],
-                        flat_sections["opencode"][heading],
-                    ):
-                        self.assertEqual(other_body.split("\n\n")[:2], core)
-                else:
-                    canonical_body = modular_bodies["claude"][slug]
-                    self.assertTrue(
-                        modular_bodies["antigravity"][slug] == canonical_body,
-                        f"antigravity body mismatch for {slug}",
-                    )
-                    self.assertTrue(
-                        modular_bodies["copilot"][slug] == canonical_body,
-                        f"copilot body mismatch for {slug}",
-                    )
-                    self.assertTrue(
-                        flat_sections["codex"][heading] == canonical_body,
-                        f"codex body mismatch for {slug}",
-                    )
-                    self.assertTrue(
-                        flat_sections["pi"][heading] == canonical_body,
-                        f"pi body mismatch for {slug}",
-                    )
-                    self.assertTrue(
-                        flat_sections["opencode"][heading] == canonical_body,
-                        f"opencode body mismatch for {slug}",
-                    )
-                    for token in HARNESS_NEUTRAL_FORBIDDEN_TOKENS:
+                with self.subTest(slug=slug):
+                    if slug == "operator-attention":
+                        claude_attn = modular_bodies["claude"][slug]
+                        self.assertIn("`AskUserQuestion`", claude_attn)
+                        for clause in (
+                            "`wrap_up`",
+                            "one-click reply button",
+                            "closing message",
+                            "blocked on Ivan",
+                            "Subagents",
+                        ):
+                            self.assertIn(clause, claude_attn, f"Claude operator-attention missing {clause!r}")
+                        self.assertIn("`ask_question`", modular_bodies["antigravity"][slug])
+                        self.assertIn("`request_user_input_async`", flat_sections["codex"][heading])
+                        self.assertIn("`request_user_input`", flat_sections["codex"][heading])
+                        for generic_harness, generic_body in (
+                            ("copilot", modular_bodies["copilot"][slug]),
+                            ("pi", flat_sections["pi"][heading]),
+                            ("opencode", flat_sections["opencode"][heading]),
+                        ):
+                            for tool_token in HARNESS_NEUTRAL_FORBIDDEN_TOKENS:
+                                self.assertNotIn(
+                                    tool_token,
+                                    generic_body,
+                                    f"{generic_harness} operator-attention must not mention {tool_token!r}",
+                                )
+                            self.assertIn("interactive question tool", generic_body)
+                        # All six harnesses must share the same core attention paragraphs (including wait-by-default).
+                        core = claude_attn.split("\n\n")[:2]
+                        core_text = "\n\n".join(core)
+                        self.assertIn("Wait for his reply by default", core_text)
+                        self.assertIn("no automatic timeout or auto-resolution", core_text)
+                        for other_body in (
+                            modular_bodies["antigravity"][slug],
+                            modular_bodies["copilot"][slug],
+                            flat_sections["codex"][heading],
+                            flat_sections["pi"][heading],
+                            flat_sections["opencode"][heading],
+                        ):
+                            self.assertEqual(other_body.split("\n\n")[:2], core)
+                    else:
+                        canonical_body = modular_bodies["claude"][slug]
                         self.assertTrue(
-                            token not in canonical_body,
-                            f"shared neutral rule {slug} must not mention harness-specific token {token!r}",
+                            modular_bodies["antigravity"][slug] == canonical_body,
+                            f"antigravity body mismatch for {slug}",
                         )
-                    if slug == "git-standing-grants":
-                        self.assertIn("task-owned exact-lease `--force-with-lease`", canonical_body)
-                        self.assertIn("local-only and non-blocking", canonical_body)
-                        self.assertIn("are gates", canonical_body)
-                    elif slug == "review-rigor":
-                        paragraphs = canonical_body.split("\n\n")
-                        code_review = [p for p in paragraphs if "Tricritical review" in p]
-                        cold_read = [p for p in paragraphs if "isolated cold read" in p]
-                        self.assertEqual(len(code_review), 1, "review-rigor must define one Tricritical review block")
-                        self.assertEqual(len(cold_read), 1, "review-rigor must define one isolated cold-read block")
-                        self.assertNotEqual(
-                            code_review[0],
-                            cold_read[0],
-                            "review-rigor code-review and cold-read gates must be distinct blocks",
+                        self.assertTrue(
+                            modular_bodies["copilot"][slug] == canonical_body,
+                            f"copilot body mismatch for {slug}",
                         )
-                        for clause in (
-                            "commit locally, run independent Tricritical review on that commit (not the working tree)",
-                            "push only once its review is clean",
-                            "Do not open a pull request as ready or mark one ready without a clean review of its head commit",
-                            "Tricritical may be installed as `tricritical` or `surreal-tricritical`; "
-                            "when both are on, use `surreal-tricritical`",
-                            "Changing a commit makes its review stale, including by rebase, unless a rebase leaves "
-                            "the change's own diff byte-identical and the new base changes nothing that the change "
-                            "or its review depends on",
-                            "Docs-only and typo changes outside protected paths are exempt from code review",
-                            "cold reads still apply",
-                        ):
-                            self.assertIn(clause, code_review[0], f"review-rigor code-review block missing {clause!r}")
-                        for clause in (
-                            "opening a pull request as ready",
-                            "marking one ready",
-                            "making a substantive edit to a ready pull request",
-                            "recommending merge",
-                            "(in the tool's tracker, or in the repository's when it has none)",
-                        ):
-                            self.assertIn(clause, cold_read[0], f"review-rigor cold-read block missing {clause!r}")
-                    elif slug == "tool-routing":
-                        idx_c7 = canonical_body.find("Context7 MCP")
-                        idx_fc = canonical_body.find("Firecrawl")
-                        self.assertTrue(0 <= idx_c7 < idx_fc, "tool-routing must order Context7 MCP before Firecrawl")
-                        for clause in (
-                            "when Ivan requests",
-                            "`coderabbit auth status`",
-                            "`coderabbit review --agent`",
-                            "narrowest relevant diff",
-                            "never sending known secrets, credentials, or unrelated files",
-                        ):
-                            self.assertIn(clause, canonical_body, f"tool-routing missing {clause!r}")
-                    elif slug == "loom-kit-guardrail":
-                        self.assertIn("using-loom-kit-safely", canonical_body)
-                    elif slug == "merge-methods":
-                        # PR #733 locked Merge Methods verbatim; changes require fresh approval.
-                        merge_methods_path = GLOBAL_RULES_TEMPLATES / "merge-methods.md.tmpl"
-                        self.assertEqual(
-                            hashlib.sha256(merge_methods_path.read_bytes()).hexdigest(),
-                            "d3b8e6d9a4d0799435f62f0e3214181fc15b1dad4c5df66307c4bffb21392757",
+                        self.assertTrue(
+                            flat_sections["codex"][heading] == canonical_body,
+                            f"codex body mismatch for {slug}",
                         )
-                        self.assertEqual(
-                            canonical_body,
-                            merge_methods_path.read_text(encoding="utf-8").strip(),
+                        self.assertTrue(
+                            flat_sections["pi"][heading] == canonical_body,
+                            f"pi body mismatch for {slug}",
                         )
-                    elif slug == "review-threads":
-                        # PR #715 / #726 locked both texts as approved; changes require fresh approval.
-                        self.assertEqual(
-                            hashlib.sha256(
-                                (GLOBAL_RULES_TEMPLATES / "review-threads.md.tmpl").read_bytes()
-                            ).hexdigest(),
-                            "ad773a51f2dd4545c308f19f69da8b9f45ec5c3ba77897c1d475bdd4964d040e",
+                        self.assertTrue(
+                            flat_sections["opencode"][heading] == canonical_body,
+                            f"opencode body mismatch for {slug}",
                         )
-                        self.assertEqual(
-                            hashlib.sha256(
-                                (ROOT / "docs/agents/dependabot-and-outside-pull-requests.md").read_bytes()
-                            ).hexdigest(),
-                            "06638ddb3ff5ad80b0aebb5ae5b0b539a907c5728ea4e8b3271ce256fdf24746",
-                        )
+                        for token in HARNESS_NEUTRAL_FORBIDDEN_TOKENS:
+                            self.assertTrue(
+                                token not in canonical_body,
+                                f"shared neutral rule {slug} must not mention harness-specific token {token!r}",
+                            )
+                        if slug == "git-standing-grants":
+                            self.assertIn("task-owned exact-lease `--force-with-lease`", canonical_body)
+                            self.assertIn("local-only and non-blocking", canonical_body)
+                            self.assertIn("are gates", canonical_body)
+                        elif slug == "review-rigor":
+                            paragraphs = canonical_body.split("\n\n")
+                            code_review = [p for p in paragraphs if "Tricritical review" in p]
+                            cold_read = [p for p in paragraphs if "isolated cold read" in p]
+                            self.assertEqual(len(code_review), 1, "review-rigor must define one Tricritical review block")
+                            self.assertEqual(len(cold_read), 1, "review-rigor must define one isolated cold-read block")
+                            self.assertNotEqual(
+                                code_review[0],
+                                cold_read[0],
+                                "review-rigor code-review and cold-read gates must be distinct blocks",
+                            )
+                            for clause in (
+                                "commit locally, run independent Tricritical review on that commit (not the working tree)",
+                                "push only once its review is clean",
+                                "Do not open a pull request as ready or mark one ready without a clean review of its head commit",
+                                "Tricritical may be installed as `tricritical` or `surreal-tricritical`; "
+                                "when both are on, use `surreal-tricritical`",
+                                "Changing a commit makes its review stale, including by rebase, unless a rebase leaves "
+                                "the change's own diff byte-identical and the new base changes nothing that the change "
+                                "or its review depends on",
+                                "Docs-only and typo changes outside protected paths are exempt from code review",
+                                "cold reads still apply",
+                            ):
+                                self.assertIn(clause, code_review[0], f"review-rigor code-review block missing {clause!r}")
+                            for clause in (
+                                "opening a pull request as ready",
+                                "marking one ready",
+                                "making a substantive edit to a ready pull request",
+                                "recommending merge",
+                                "(in the tool's tracker, or in the repository's when it has none)",
+                            ):
+                                self.assertIn(clause, cold_read[0], f"review-rigor cold-read block missing {clause!r}")
+                        elif slug == "tool-routing":
+                            idx_c7 = canonical_body.find("Context7 MCP")
+                            idx_fc = canonical_body.find("Firecrawl")
+                            self.assertTrue(0 <= idx_c7 < idx_fc, "tool-routing must order Context7 MCP before Firecrawl")
+                            for clause in (
+                                "when Ivan requests",
+                                "`coderabbit auth status`",
+                                "`coderabbit review --agent`",
+                                "narrowest relevant diff",
+                                "never sending known secrets, credentials, or unrelated files",
+                            ):
+                                self.assertIn(clause, canonical_body, f"tool-routing missing {clause!r}")
+                        elif slug == "loom-kit-guardrail":
+                            self.assertIn("using-loom-kit-safely", canonical_body)
+                        elif slug in ("merge-methods", "review-threads"):
+                            self.assertEqual(
+                                canonical_body,
+                                (GLOBAL_RULES_TEMPLATES / f"{slug}.md.tmpl").read_text(encoding="utf-8").strip(),
+                            )
 
-            auto_fix_text = (box.home / ".claude/rules/auto-fix.md").read_text(encoding="utf-8")
+    def test_static_claude_only_auto_fix_rule_deploys_only_to_claude_with_invariants(self) -> None:
+        rules = load_manifest()["rules"]
+        host = listed_inference_host()
+        override = default_override_data(host, public_fixture=PUBLIC_ONLY)
+        auto_fix_source_rel = static_claude_rule_source_relpath("auto-fix.md")
+        auto_fix_source = SOURCE / auto_fix_source_rel
+        self.assertTrue(auto_fix_source.is_file(), f"missing static source home/{auto_fix_source_rel}")
+        assert_plain_source_file(self, auto_fix_source, f"home/{auto_fix_source_rel}")
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            scratch_source = root / "source"
+            copy_global_rules_slice(scratch_source, include_envelopes=not PUBLIC_ONLY)
+            box = ChezmoiSandbox(root / "run", scratch_source, age_identity=default_age_identity())
+            sources = all_rule_source_paths(scratch_source, rules)
+            box.run(["--source-path", "apply", "--parent-dirs", *sources], override_data=override)
+
+            deployed_rel = static_claude_rule_target_relpath("auto-fix.md")
+            deployed = box.home / deployed_rel
+            self.assertTrue(deployed.is_file(), f"missing deployed {deployed_rel}")
+            self.assertEqual(stat.S_IMODE(deployed.stat().st_mode), 0o644)
+            auto_fix_text = deployed.read_text(encoding="utf-8")
+            self.assertEqual(auto_fix_text, auto_fix_source.read_text(encoding="utf-8"))
+
+            for harness, (_, dst_dir, suffix) in MODULAR_HARNESSES.items():
+                if harness != "claude":
+                    self.assertFalse((box.home / f"{dst_dir}/auto-fix{suffix}").exists())
+            for harness, (_, dst_rel) in FLAT_HARNESSES.items():
+                flat_text = (box.home / dst_rel).read_text(encoding="utf-8")
+                self.assertTrue(
+                    "Auto-fix on Pull Requests" not in flat_text,
+                    f"auto-fix leaked into {harness}",
+                )
+
             self.assertIn(
                 "- **Hop PRs.** On a hop PR, push only what Merge Methods lets it carry.",
                 auto_fix_text.splitlines(),
@@ -753,8 +832,11 @@ class TestPrivacyAndCanaryIsolation(unittest.TestCase):
             public_targets = [
                 box.home / modular_target_relpath(harness, rule)
                 for harness in MODULAR_HARNESSES
-                for rule in rules_for_harness(rules, harness)
+                for rule in rules
                 if rule["privacy"] == "public"
+            ] + [
+                box.home / static_claude_rule_target_relpath(filename)
+                for filename, _ in STATIC_CLAUDE_RULES
             ]
             box.run(["--source-path", "apply", "--parent-dirs", *public_sources], override_data=override)
             for target_path in public_targets:
@@ -851,7 +933,7 @@ class TestPrivacyAndCanaryIsolation(unittest.TestCase):
     def _assert_canary_confinement(self, home: Path, rules: list[dict], canaries: dict[str, str]) -> None:
         all_canary_values = tuple(canaries.values())
         for harness in MODULAR_HARNESSES:
-            for rule in rules_for_harness(rules, harness):
+            for rule in rules:
                 path = home / modular_target_relpath(harness, rule)
                 text = path.read_text(encoding="utf-8")
                 mode = stat.S_IMODE(path.stat().st_mode)
@@ -868,6 +950,13 @@ class TestPrivacyAndCanaryIsolation(unittest.TestCase):
                     elif rule["slug"] == "git-identity-defaults":
                         self.assertTrue(canaries["email"] in text, f"missing email canary in {path}")
                         self.assertTrue(canaries["branch"] in text, f"missing branch canary in {path}")
+
+        for filename, _ in STATIC_CLAUDE_RULES:
+            path = home / static_claude_rule_target_relpath(filename)
+            self.assertEqual(stat.S_IMODE(path.stat().st_mode), 0o644, path)
+            text = path.read_text(encoding="utf-8")
+            for value in all_canary_values:
+                self.assertTrue(value not in text, f"canary leaked into static Claude rule {path}")
 
         for _, dst_rel in FLAT_HARNESSES.values():
             path = home / dst_rel
@@ -931,7 +1020,7 @@ class TestPrivacyAndCanaryIsolation(unittest.TestCase):
             rollback.startswith("Reverting to a pre-unification revision "),
             "rollback inventory should be its own paragraph",
         )
-        shared_slugs = [r["slug"] for r in load_manifest()["rules"] if r["scope"] == "all"]
+        shared_slugs = [r["slug"] for r in load_manifest()["rules"]]
         claude_new_slugs = sorted(
             set(shared_slugs) - {"artifact-store", "cold-archive", "local-models", "merge-methods", "review-threads"}
         )
@@ -1018,7 +1107,7 @@ class TestRuntimeBudgets(unittest.TestCase):
             assert_fits_budget(codex_bytes, codex_limit, "Codex AGENTS.md")
 
             antigravity_total = 0
-            for rule in rules_for_harness(rules, "antigravity"):
+            for rule in rules:
                 path = box.home / modular_target_relpath("antigravity", rule)
                 size = path.stat().st_size
                 assert_fits_budget(size, ANTIGRAVITY_FILE_CAP_BYTES, f"Antigravity {rule['slug']}")

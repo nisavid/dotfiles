@@ -29,7 +29,7 @@ The step above is done, no hold covers the pull request, and on the head that is
 
 - Dependabot made and pushed every commit.
 - The latest run of every check has passed, or reads skipped or neutral. CodeRabbit's own check may read skipped. Where an older run on the same head failed or was cancelled and GitHub still blocks on it, rerun it.
-- An independent agent review of that head is clean, in the sense of Review Before Shipping. The approving agent's own read is not that review, and neither is the read of an agent that wrote a commit on the pull request. The review asks whether the diff changes only what the update names and whether the new versions are safe to take. It reads the upstream release notes for the versions crossed, and checks a pinned action or hash against the upstream release.
+- An independent agent review of that head is clean, in the sense of Review Rigor. The approving agent's own read is not that review, and neither is the read of an agent that wrote a commit on the pull request. The review asks whether the diff changes only what the update names and whether the new versions are safe to take. It reads the upstream release notes for the versions crossed, and checks a pinned action or hash against the upstream release.
 - The pull request passes the outside-contribution gate below.
 
 ### The approving review
