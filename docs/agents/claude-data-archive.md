@@ -55,17 +55,20 @@ agreement, and the age cutoff, not the trigger, decides what leaves the host.
 [Decisions by kind](#decisions-by-kind) says, along with older files of
 non-session kinds. The cutoff is a setting, now **60 days**. The target is
 **90 days**, once the first runs have reclaimed enough space; moving the
-setting to 90 is the owner's decision. Because other programs can touch files
-in bulk, age comes from inside the transcripts, not from file dates: a
-session's age is the newest timestamp of any entry in its transcripts, main
-and helper (decompressing any `agent-<id>.jsonl.zst` helper transcript to read
-it), or its recorded restore time in the private local restore note if newer;
-an entry's timestamp means its top-level `timestamp` field, not dates quoted
-inside text. A session's other files share that age. A file that belongs to no
-session, or a transcript with no readable timestamp, uses the file's
-last-modified date. Sessions of held projects (rule 7) and any standing seat's
-current transcript (below) are out of scope; while any project is held,
-nothing of the kinds or files that cannot be traced to a session is removed.
+setting to 90 is the owner's decision. A session is identified by its session
+ID, and one project folder can hold several sessions, including empty terminal
+ones. So this procedure always selects sessions by ID, never by assuming one
+session per folder. Because other programs can touch files in bulk, age comes
+from inside the transcripts, not from file dates: a session's age is the newest
+timestamp of any entry in its transcripts, main and helper (decompressing any
+`agent-<id>.jsonl.zst` helper transcript to read it), or its recorded restore
+time in the private local restore note if newer; an entry's timestamp means
+its top-level `timestamp` field, not dates quoted inside text. A session's
+other files share that age. A file that belongs to no session, or a transcript
+with no readable timestamp, uses the file's last-modified date. Sessions of
+held projects (rule 7) and any standing seat's current transcript (below) are
+out of scope; while any project is held, nothing of the kinds or files that
+cannot be traced to a session is removed.
 
 **Operational context.** An agent runs it in a session the owner started, on
 the dotfiles host, with the owner's agreement for that run. It does not depend
@@ -147,40 +150,44 @@ A restore does not give back:
   extracted (they stay on disk, unless the owner removes them); and
 - anything the desktop app keeps about a session outside the data directory.
 
-**Desktop app: the owner checks it before this change merges.** Whether the
-desktop app lists and opens a restored session has not been checked yet. The
-owner runs this check before this change merges, and its result replaces this
-paragraph. No agent can run it: the check needs the app quit and reopened,
-and quitting it would stop every session running in it, including the agent
-doing the check, the agents it reports to, and the standing seats. The check
-needs one app restart and can ride on a restart the owner is making anyway.
-Before the restart, the owner starts two made-up desktop sessions in two new
-folders: one that produces a long tool output, and one that uses a helper
-agent. While the app is quit, the first is archived and removed as a run
-would (leaving `mcp-tasks/` in place, and also removing
-`file-history/<session>/`), and the second loses only its `subagents/` files.
-After reopening, the owner looks at the first (expected not to open),
-confirms the second opens and continues, and records what a follow-up to its
-helper does; then the first is restored with the app open, following the
-restoring rules below, and checked again (listed, opens with its history, and
-continues). If it does not open until a later restart, that is recorded.
+**Desktop app.** Restoring passed a check in December 2026 on made-up desktop
+sessions, though uploads remain untested; a test script, not this procedure,
+removed and restored the files:
 
-So these are usable backups of the conversation, not only forensic copies, at
-least in the terminal. They do not restore the session's working state: the
-files it changed, its checkpoints, or its worktree.
+- One session was removed whole. While removed, it was still listed. Opening
+  it showed "Couldn't find this session's messages", then "Send a message to
+  start fresh in this folder.", with the buttons "Import CLI sessions",
+  "Archive", and "Delete". None of those buttons was pressed and no message
+  was sent in that state, so their effect is untested. After the restore, the
+  session opened with its history and carried on, without another app restart,
+  although it had shown the missing-messages screen earlier in that same run
+  of the app.
+- Separately, another session had its one helper agent's transcript compressed
+  in place (as `agent-<id>.jsonl.zst`). With the helper transcript compressed,
+  the parent session opened with its full history and a new helper worked. A
+  follow-up message to the old helper failed with "No transcript found for
+  agent ID", and nothing crashed. After the restore, the old helper resumed
+  and answered correctly.
+
+So these are usable backups of the conversation, not only forensic copies, in
+both the terminal and the desktop app. They do not restore the session's
+working state: the files it changed, its checkpoints, or its worktree.
 
 Restoring has two traps. First, opening or resuming the session while its
 files are gone can recreate some of its folders, such as
 `file-history/<session>/` or the session folder beside the transcript, and
-possibly its transcript, with new contents. Before restoring, move any
-recreated folder or transcript aside, except the session folder: a run leaves
-that folder in place when it holds `mcp-tasks/`, so a restorer cannot tell one
-the session recreated from the one the run left. Extract the wanted files from
-the tarball at the data directory without overwriting anything: for example
-with `tar --keep-old-files --touch`, where `--keep-old-files` reports an
-existing file as an error and leaves it as it is and `--touch` sets extracted
-file dates to the restore time. The tarball holds no `session-env/<session>/`
-and no `mcp-tasks/`, so leave those as they are.
+possibly its transcript, with new contents. In the desktop app, if a removed
+session is opened before it is restored, do not press "Import CLI sessions",
+"Archive", or "Delete" on its missing-messages screen, and do not send a
+message there. Before restoring, move any recreated folder or transcript
+aside, except the session folder: a run leaves that folder in place when it
+holds `mcp-tasks/`, so a restorer cannot tell one the session recreated from
+the one the run left. Extract the wanted files from the tarball at the data
+directory without overwriting anything: for example with
+`tar --keep-old-files --touch`, where `--keep-old-files` reports an existing
+file as an error and leaves it as it is and `--touch` sets extracted file
+dates to the restore time. The tarball holds no `session-env/<session>/` and
+no `mcp-tasks/`, so leave those as they are.
 
 Second, a restored file must count from its restore, or the next run would
 treat it as older than the cutoff again: `--touch` covers files counted by
