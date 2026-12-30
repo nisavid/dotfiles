@@ -57,18 +57,18 @@ non-session kinds. The cutoff is a setting, now **60 days**. The target is
 **90 days**, once the first runs have reclaimed enough space; moving the
 setting to 90 is the owner's decision. A session is identified by its session
 ID, and one project folder can hold several sessions, including empty terminal
-ones. So this procedure always selects sessions by ID, never by assuming one
-session per folder. Because other programs can touch files in bulk, age comes
-from inside the transcripts, not from file dates: a session's age is the newest
-timestamp of any entry in its transcripts, main and helper (decompressing any
-`agent-<id>.jsonl.zst` helper transcript to read it), or its recorded restore
-time in the private local restore note if newer; an entry's timestamp means
-its top-level `timestamp` field, not dates quoted inside text. A session's
-other files share that age. A file that belongs to no session, or a transcript
-with no readable timestamp, uses the file's last-modified date. Sessions of
-held projects (rule 7) and any standing seat's current transcript (below) are
-out of scope; while any project is held, nothing of the kinds or files that
-cannot be traced to a session is removed.
+ones. So this procedure always treats each session ID as its own session,
+never assuming one session per folder. Because other programs can touch files
+in bulk, age comes from inside the transcripts, not from file dates: a
+session's age is the newest timestamp of any entry in its transcripts, main
+and helper (decompressing any `agent-<id>.jsonl.zst` helper transcript to read
+it), or its recorded restore time in the private local restore note if newer;
+an entry's timestamp means its top-level `timestamp` field, not dates quoted
+inside text. A session's other files share that age. A file that belongs to no
+session, or a transcript with no readable timestamp, uses the file's
+last-modified date. Sessions of held projects (rule 7) and any standing seat's
+current transcript (below) are out of scope; while any project is held,
+nothing of the kinds or files that cannot be traced to a session is removed.
 
 **Operational context.** An agent runs it in a session the owner started, on
 the dotfiles host, with the owner's agreement for that run. It does not depend
@@ -94,13 +94,14 @@ transcript—and qualifies by age.
 **Goal.** Free space on the home filesystem while keeping every session's
 record, so that a later reader, or a resumed session, can still use it.
 
-**Restorable?** Yes, as a conversation, in the terminal. Three made-up
-sessions were created headless from new empty folders, archived, deleted, and
-restored (Claude Code 2.1.341, 2026-12-10); each test touched only its own
-session's files. The first two tests also packed and restored the session's
+**Restorable?** Yes, as a conversation, in both the terminal and the desktop
+app (the desktop check is below). In the terminal, three made-up sessions were
+created headless from new empty folders, archived, deleted, and restored
+(Claude Code 2.1.341, 2026-12-10); each test touched only its own session's
+files. The first two tests also packed and restored the session's
 `file-history/<session>/` and `session-env/<session>/` folders, which a run
-never packs. The third packed only what a run packs, and this answer rests on
-it:
+never packs. The third packed only what a run packs, and the answer for the
+terminal rests on it:
 
 - The third session read an image, and ran a command whose long output Claude
   Code saved as a tool-result file. Its transcript and its tool results were
@@ -166,8 +167,9 @@ removed and restored the files:
   in place (as `agent-<id>.jsonl.zst`). With the helper transcript compressed,
   the parent session opened with its full history and a new helper worked. A
   follow-up message to the old helper failed with "No transcript found for
-  agent ID", and nothing crashed. After the restore, the old helper resumed
-  and answered correctly.
+  agent ID", and nothing crashed. The check's restore decompressed the file to
+  `agent-<id>.jsonl`; once the uncompressed transcript was put back, the old
+  helper resumed and answered correctly.
 
 So these are usable backups of the conversation, not only forensic copies, in
 both the terminal and the desktop app. They do not restore the session's
@@ -187,7 +189,9 @@ directory without overwriting anything: for example with
 `tar --keep-old-files --touch`, where `--keep-old-files` reports an existing
 file as an error and leaves it as it is and `--touch` sets extracted file
 dates to the restore time. The tarball holds no `session-env/<session>/` and
-no `mcp-tasks/`, so leave those as they are.
+no `mcp-tasks/`, so leave those as they are. A helper transcript packed as
+`agent-<id>.jsonl.zst` comes back compressed, and that helper cannot be
+resumed until the file is decompressed to `agent-<id>.jsonl`.
 
 Second, a restored file must count from its restore, or the next run would
 treat it as older than the cutoff again: `--touch` covers files counted by
