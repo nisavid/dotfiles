@@ -381,7 +381,10 @@ restore) and access time from the manifest when present, flushes the partial,
 writes and flushes `restored` to the manifest, publishes `….jsonl` without
 replacing anything, checks the restored file in place (content, attributes, and
 same inode), flushes the file and folder, confirms both names still point at
-the held files, and only then deletes `….jsonl.zst`. On failure,
+the held files, checks that `….jsonl.zst` still has the owner, permissions,
+extended attributes, and modification time that the restored file was given (if
+not, it keeps both and reports them with exit `1`), and only then deletes
+`….jsonl.zst`. On failure,
 `….jsonl.partial` is deleted only while `….jsonl.zst` is still open and still
 has its name. Without a current `compressed` manifest entry (for example,
 without a manifest, after a `compress` cut off between publishing `.zst` and

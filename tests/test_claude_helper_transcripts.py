@@ -834,6 +834,34 @@ class RoundTrip(Case):
         self.assertTrue(packed.exists())
         self.assertTrue(Path(f"{path}.partial").exists())
 
+    def test_restore_keeps_both_when_packed_permissions_tighten_just_before_delete(self):
+        path = self.helper()
+        path.chmod(0o644)
+        content = path.read_bytes()
+        self.run_tool("compress")
+        packed = self.packed(path)
+        packed_bytes = packed.read_bytes()
+        real_matches = tool.matches_descriptor
+        tightened = False
+
+        def tighten_after_last_identity_check(descriptor, name):
+            nonlocal tightened
+            matched = real_matches(descriptor, name)
+            if not tightened and name == str(packed) and path.exists():
+                tightened = True
+                packed.chmod(0o600)
+            return matched
+
+        with mock.patch.object(tool, "matches_descriptor", tighten_after_last_identity_check):
+            self.run_tool("restore", HELPER, code=1)
+        self.assertTrue(tightened)
+        self.assertEqual(path.read_bytes(), content)
+        self.assertTrue(packed.exists())
+        self.assertEqual(packed.read_bytes(), packed_bytes)
+        self.assertEqual(stat.S_IMODE(packed.stat().st_mode), 0o600)
+        self.assertIn("permissions", self.err)
+        self.assertIn(f"{packed.name} are kept", self.err)
+
     def test_restore_both_forms_same_content_keeps_plain_attributes_and_rechecks(self):
         path = self.helper()
         path.chmod(0o644)

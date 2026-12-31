@@ -1308,6 +1308,12 @@ def restore(helper, manifest):
             sync_folder(helper.folder)
             if not matches_descriptor(partial_fd, helper.plain) or not matches_descriptor(zst_fd, helper.packed):
                 raise Problem(f"changed before {show_path(helper.packed)} was removed; {both_kept}")
+            try:
+                attrs_ok = same_attributes(expected_stat, os.fstat(zst_fd), expected_xattrs, attributes_of(zst_fd))
+            except PermissionError:
+                attrs_ok = False
+            if not attrs_ok:
+                raise Problem(f"the owner, permissions or times of {show_path(helper.packed)} changed before it was removed; {both_kept}")
             os.unlink(helper.packed)
             sync_folder(helper.folder)
             return True
