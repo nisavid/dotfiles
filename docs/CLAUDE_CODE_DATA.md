@@ -404,8 +404,12 @@ descriptors: if both hold the same content, it keeps the plain file with its
 own attributes (attributes need not match), flushes, records `restored`, and
 deletes `….jsonl.zst`. If they differ for any reason, such as a name clash, or
 if a set-aside `….jsonl.original` exists beside a new `….jsonl`, the tool keeps
-both (and `….jsonl.zst` too if it was already published), names every kept
-file, and for a differing `.zst` pair says which is newer.
+both (and `….jsonl.zst` or any partial too if present), names the pair
+(`….jsonl` and `….jsonl.zst`, or `….jsonl` and `….jsonl.original`), and for a
+differing `.zst` pair `restore` says which is newer. On a later run after an
+interruption, it does not name a `….jsonl.zst` (or partial) that also stayed
+beside `….jsonl.original`, so inspect the folder before finishing; a later run
+reports or handles any remaining file once `….jsonl.original` is gone.
 
 Do not simply pick one and delete the other, and **never** redirect a join onto
 `"$X.jsonl"` (`> "$X.jsonl"` empties the file before reading it and loses its
@@ -417,8 +421,11 @@ already starts with everything in the earlier copy (for example, because
 `compress` put the original back after publishing `.zst` or `restore` published
 `.jsonl` and the session then appended to it), `"$X.jsonl"` is already complete
 and must **not** be joined — remove only the redundant copy. Otherwise, write
-the earlier lines followed by the later lines to a new file and move it into
-place before removing the extra copy.
+the earlier lines followed by the later lines to a new file (adding a newline
+between them only when the earlier copy is not empty and lacks a final one),
+check that the merged file starts with the earlier copy byte for byte and ends
+with the later copy byte for byte, and move it into place before removing the
+extra copy; any failure leaves both sources in place.
 
 When `"$X.jsonl"` and `"$X.jsonl.zst"` differ:
 
@@ -427,7 +434,10 @@ zstd -dc "$X.jsonl.zst" > "$X.earlier.jsonl" && [ -f "$X.jsonl" ] &&
 if [ ! -s "$X.earlier.jsonl" ] || head -c "$(($(wc -c < "$X.earlier.jsonl")))" "$X.jsonl" | cmp -s "$X.earlier.jsonl" -; then
   rm "$X.earlier.jsonl" "$X.jsonl.zst"
 else
-  cat "$X.earlier.jsonl" "$X.jsonl" > "$X.merged.jsonl" &&
+  { cat "$X.earlier.jsonl" && (c=$(tail -c 1 "$X.earlier.jsonl") && { [ -z "$c" ] || echo; }) && cat "$X.jsonl"; } > "$X.merged.jsonl" &&
+    [ "$(($(wc -c < "$X.merged.jsonl")))" -ge "$(($(wc -c < "$X.earlier.jsonl") + $(wc -c < "$X.jsonl")))" ] &&
+    head -c "$(($(wc -c < "$X.earlier.jsonl")))" "$X.merged.jsonl" | cmp -s "$X.earlier.jsonl" - &&
+    { { [ -f "$X.jsonl" ] && [ ! -s "$X.jsonl" ]; } || tail -c "$(($(wc -c < "$X.jsonl")))" "$X.merged.jsonl" | cmp -s "$X.jsonl" -; } &&
     mv "$X.merged.jsonl" "$X.jsonl" &&
     rm "$X.earlier.jsonl" "$X.jsonl.zst"
 fi
@@ -441,7 +451,10 @@ also stayed behind from the same clash, run the `.jsonl.zst` block afterward):
 if [ ! -s "$X.jsonl.original" ] || head -c "$(($(wc -c < "$X.jsonl.original")))" "$X.jsonl" | cmp -s "$X.jsonl.original" -; then
   rm "$X.jsonl.original"
 else
-  cat "$X.jsonl.original" "$X.jsonl" > "$X.merged.jsonl" &&
+  { cat "$X.jsonl.original" && (c=$(tail -c 1 "$X.jsonl.original") && { [ -z "$c" ] || echo; }) && cat "$X.jsonl"; } > "$X.merged.jsonl" &&
+    [ "$(($(wc -c < "$X.merged.jsonl")))" -ge "$(($(wc -c < "$X.jsonl.original") + $(wc -c < "$X.jsonl")))" ] &&
+    head -c "$(($(wc -c < "$X.jsonl.original")))" "$X.merged.jsonl" | cmp -s "$X.jsonl.original" - &&
+    { { [ -f "$X.jsonl" ] && [ ! -s "$X.jsonl" ]; } || tail -c "$(($(wc -c < "$X.jsonl")))" "$X.merged.jsonl" | cmp -s "$X.jsonl" -; } &&
     mv "$X.merged.jsonl" "$X.jsonl" &&
     rm "$X.jsonl.original"
 fi
@@ -464,9 +477,16 @@ are disabled or unavailable on the system or filesystem, `compress` stops with
 exit `3` without compressing any transcript, while `dry-run` (without open-file
 checks when leases are unavailable) and `restore` still work. When a single
 file cannot be read or leased (for example, one owned by another user or set to
-mode `000`), a folder under `projects/` cannot be listed or written to, or a
-file disappears during `restore`, it leaves the affected files untouched,
-reports the problem with exit `1`, and continues with other files.
+mode `000`), a session or `subagents/` folder cannot be listed, a `subagents/`
+folder cannot be written to, or a file disappears during `restore`, it leaves
+the affected files untouched, reports the problem with exit `1`, and continues
+with other files. A project folder (`projects/<project>`) that cannot be
+entered (for example, mode `000`, which is also unlistable, or `0444`) stops
+`dry-run` and `compress` with exit `3` under the default citation places,
+because its `memory/` folder cannot be checked; when it can still be entered
+(such as an unlistable `0311` folder with no unreadable `memory/`), when
+`--records` replaces the default places, or during `restore`, unreadable
+project or session folders are skipped with exit `1` and other files continue.
 
 Accepted limits:
 

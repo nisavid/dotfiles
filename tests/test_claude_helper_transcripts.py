@@ -987,96 +987,194 @@ class RoundTrip(Case):
         self.assertEqual(len(orig_blocks), 1)
         zst_cmd, orig_cmd = zst_blocks[0], orig_blocks[0]
 
-        early = b'{"line": 1, "text": "early-1"}\n{"line": 2, "text": "early-2"}\n'
-        late = b'{"line": 3, "text": "late-1"}\n'
-        early_zst = subprocess.run(["zstd", "-cq"], input=early, capture_output=True, check=True).stdout
+        shells = [shell for shell in ("sh", "zsh") if shutil.which(shell)]
+        self.assertIn("sh", shells)
 
-        def run_doc(cmd: str, folder: Path, base: str):
+        def pack_bytes(data: bytes) -> bytes:
+            return subprocess.run(["zstd", "-cq"], input=data, capture_output=True, check=True).stdout
+
+        def run_doc(shell: str, cmd: str, folder: Path, base: str, extra_path: Path | None = None):
+            env = self.environment()
+            if extra_path is not None:
+                env["PATH"] = f"{extra_path}{os.pathsep}{env['PATH']}"
             return subprocess.run(
-                ["sh", "-c", f'X={base}\n{cmd}'],
-                cwd=folder, env=self.environment(), capture_output=True, text=True,
+                [shell, "-c", f'X={base}\n{cmd}'],
+                cwd=folder, env=env, capture_output=True, text=True,
             )
 
-        # 1. .jsonl + .jsonl.zst (split): joins early + late into .jsonl without losing late.
-        path = self.helper("azstsplit")
-        base = path.name[:-len(".jsonl")]
-        path.write_bytes(late)
-        self.packed(path).write_bytes(early_zst)
-        res = run_doc(zst_cmd, path.parent, base)
-        self.assertEqual(res.returncode, 0, res.stderr)
-        self.assertEqual(path.read_bytes(), early + late)
-        self.assertEqual([p.name for p in path.parent.iterdir()], [path.name])
+        early = b'{"line": 1, "text": "early-1"}\n{"line": 2, "text": "early-2"}\n'
+        early_no_nl = b'{"line": 1, "text": "early-1"}\n{"line": 2, "text": "early-2"}'
+        early_cut = b'{"line": 1, "text": "early-1"}\n{"line": 2, "text": "cut'
+        late = b'{"line": 3, "text": "late-1"}\n'
+        disjoint_early = b'{"alpha": "first"}\n'
+        disjoint_early_no_nl = b'{"alpha": "first"}'
+        disjoint_late = b'{"omega": "second"}\n'
 
-        # 2. .jsonl + .jsonl.zst (already complete): does not duplicate early lines.
-        shutil.rmtree(self.projects / PROJECT, ignore_errors=True)
-        path = self.helper("azstfull")
-        base = path.name[:-len(".jsonl")]
-        path.write_bytes(early + late)
-        self.packed(path).write_bytes(early_zst)
-        res = run_doc(zst_cmd, path.parent, base)
-        self.assertEqual(res.returncode, 0, res.stderr)
-        self.assertEqual(path.read_bytes(), early + late)
-        self.assertEqual([p.name for p in path.parent.iterdir()], [path.name])
+        for shell in shells:
+            with self.subTest(shell=shell):
+                # 1. Split merges: earlier with final newline, without final newline (complete entry,
+                #    and cut off mid-entry), and completely disjoint copies, for both blocks.
+                split_cases = [
+                    ("with_nl", early, late, early + late, True),
+                    ("no_nl_complete", early_no_nl, late, early_no_nl + b"\n" + late, True),
+                    ("no_nl_cut", early_cut, late, early_cut + b"\n" + late, False),
+                    ("disjoint_with_nl", disjoint_early, disjoint_late, disjoint_early + disjoint_late, True),
+                    ("disjoint_no_nl", disjoint_early_no_nl, disjoint_late, disjoint_early_no_nl + b"\n" + disjoint_late, True),
+                ]
+                for label, first_bytes, second_bytes, expected, all_json in split_cases:
+                    for kind, cmd in (("zst", zst_cmd), ("orig", orig_cmd)):
+                        with self.subTest(case=f"split_{label}_{kind}"):
+                            shutil.rmtree(self.projects / PROJECT, ignore_errors=True)
+                            path = self.helper("asplit0")
+                            base = path.name[:-len(".jsonl")]
+                            path.write_bytes(second_bytes)
+                            if kind == "zst":
+                                self.packed(path).write_bytes(pack_bytes(first_bytes))
+                            else:
+                                Path(f"{path}.original").write_bytes(first_bytes)
+                            res = run_doc(shell, cmd, path.parent, base)
+                            self.assertEqual(res.returncode, 0, res.stderr)
+                            got = path.read_bytes()
+                            self.assertEqual(got, expected)
+                            self.assertEqual([p.name for p in path.parent.iterdir()], [path.name])
+                            lines = got.splitlines()
+                            if all_json:
+                                self.assertEqual(len(lines), len(first_bytes.splitlines()) + len(second_bytes.splitlines()))
+                                for raw_line in lines:
+                                    json.loads(raw_line)
+                            else:
+                                # First line and all later lines remain valid JSON; cut-off line stays separate.
+                                self.assertEqual(json.loads(lines[0])["line"], 1)
+                                self.assertEqual(lines[1], b'{"line": 2, "text": "cut')
+                                self.assertEqual(json.loads(lines[2])["line"], 3)
 
-        # 3. .jsonl + .jsonl.original (split): joins early + late into .jsonl.
-        shutil.rmtree(self.projects / PROJECT, ignore_errors=True)
-        path = self.helper("aorigsplit")
-        base = path.name[:-len(".jsonl")]
-        path.write_bytes(late)
-        Path(f"{path}.original").write_bytes(early)
-        res = run_doc(orig_cmd, path.parent, base)
-        self.assertEqual(res.returncode, 0, res.stderr)
-        self.assertEqual(path.read_bytes(), early + late)
-        self.assertEqual([p.name for p in path.parent.iterdir()], [path.name])
+                # 2. Already complete: does not duplicate earlier lines, including when earlier lacks a final newline.
+                complete_cases = [
+                    ("with_nl", early, early + late),
+                    ("no_nl_appended", early_no_nl, early_no_nl + b"\n" + late),
+                    ("no_nl_identical", early_no_nl, early_no_nl),
+                    ("no_nl_cut_finished", early_cut, early_cut + b'"}\n' + late),
+                ]
+                for label, first_bytes, full_bytes in complete_cases:
+                    for kind, cmd in (("zst", zst_cmd), ("orig", orig_cmd)):
+                        with self.subTest(case=f"complete_{label}_{kind}"):
+                            shutil.rmtree(self.projects / PROJECT, ignore_errors=True)
+                            path = self.helper("afull0")
+                            base = path.name[:-len(".jsonl")]
+                            path.write_bytes(full_bytes)
+                            if kind == "zst":
+                                self.packed(path).write_bytes(pack_bytes(first_bytes))
+                            else:
+                                Path(f"{path}.original").write_bytes(first_bytes)
+                            res = run_doc(shell, cmd, path.parent, base)
+                            self.assertEqual(res.returncode, 0, res.stderr)
+                            self.assertEqual(path.read_bytes(), full_bytes)
+                            self.assertEqual([p.name for p in path.parent.iterdir()], [path.name])
 
-        # 4. .jsonl + .jsonl.original (already complete): does not duplicate early lines.
-        shutil.rmtree(self.projects / PROJECT, ignore_errors=True)
-        path = self.helper("aorigfull")
-        base = path.name[:-len(".jsonl")]
-        path.write_bytes(early + late)
-        Path(f"{path}.original").write_bytes(early)
-        res = run_doc(orig_cmd, path.parent, base)
-        self.assertEqual(res.returncode, 0, res.stderr)
-        self.assertEqual(path.read_bytes(), early + late)
-        self.assertEqual([p.name for p in path.parent.iterdir()], [path.name])
+                # 3. All three (.jsonl + .jsonl.original + .jsonl.zst): running both blocks in either order
+                #    keeps early + late once with no duplicates or leftovers, with or without a final newline.
+                for label, first_bytes, expected in (
+                    ("with_nl", early, early + late),
+                    ("no_nl", early_no_nl, early_no_nl + b"\n" + late),
+                ):
+                    for order in ((orig_cmd, zst_cmd), (zst_cmd, orig_cmd)):
+                        with self.subTest(case=f"three_{label}_{order[0][:10]}"):
+                            shutil.rmtree(self.projects / PROJECT, ignore_errors=True)
+                            path = self.helper("athree0")
+                            base = path.name[:-len(".jsonl")]
+                            path.write_bytes(late)
+                            Path(f"{path}.original").write_bytes(first_bytes)
+                            self.packed(path).write_bytes(pack_bytes(first_bytes))
+                            for cmd in order:
+                                res = run_doc(shell, cmd, path.parent, base)
+                                self.assertEqual(res.returncode, 0, res.stderr)
+                            self.assertEqual(path.read_bytes(), expected)
+                            self.assertEqual([p.name for p in path.parent.iterdir()], [path.name])
 
-        # 5. All three (.jsonl + .jsonl.original + .jsonl.zst): running both blocks in either order
-        #    keeps early + late once with no duplicates or leftovers.
-        for order in ((orig_cmd, zst_cmd), (zst_cmd, orig_cmd)):
-            with self.subTest(order=order[0][:15]):
+                # 4. Corrupt .jsonl.zst leaves .jsonl and .jsonl.zst untouched.
                 shutil.rmtree(self.projects / PROJECT, ignore_errors=True)
-                path = self.helper("athree0")
+                path = self.helper("acorruptzst")
                 base = path.name[:-len(".jsonl")]
                 path.write_bytes(late)
-                Path(f"{path}.original").write_bytes(early)
-                self.packed(path).write_bytes(early_zst)
-                for cmd in order:
-                    res = run_doc(cmd, path.parent, base)
+                self.packed(path).write_bytes(b"corrupt")
+                res = run_doc(shell, zst_cmd, path.parent, base)
+                self.assertNotEqual(res.returncode, 0)
+                self.assertEqual(path.read_bytes(), late)
+                self.assertEqual(self.packed(path).read_bytes(), b"corrupt")
+
+                # 5. Empty earlier copy keeps .jsonl intact without calling head -c 0.
+                for kind, cmd in (("zst", zst_cmd), ("orig", orig_cmd)):
+                    shutil.rmtree(self.projects / PROJECT, ignore_errors=True)
+                    path = self.helper("aemptyorig")
+                    base = path.name[:-len(".jsonl")]
+                    path.write_bytes(late)
+                    if kind == "zst":
+                        self.packed(path).write_bytes(pack_bytes(b""))
+                    else:
+                        Path(f"{path}.original").write_bytes(b"")
+                    res = run_doc(shell, cmd, path.parent, base)
                     self.assertEqual(res.returncode, 0, res.stderr)
-                self.assertEqual(path.read_bytes(), early + late)
-                self.assertEqual([p.name for p in path.parent.iterdir()], [path.name])
+                    self.assertEqual(path.read_bytes(), late)
+                    self.assertEqual([p.name for p in path.parent.iterdir()], [path.name])
 
-        # 6. Corrupt .jsonl.zst leaves .jsonl and .jsonl.zst untouched.
-        shutil.rmtree(self.projects / PROJECT, ignore_errors=True)
-        path = self.helper("acorruptzst")
-        base = path.name[:-len(".jsonl")]
-        path.write_bytes(late)
-        self.packed(path).write_bytes(b"corrupt")
-        res = run_doc(zst_cmd, path.parent, base)
-        self.assertNotEqual(res.returncode, 0)
-        self.assertEqual(path.read_bytes(), late)
-        self.assertEqual(self.packed(path).read_bytes(), b"corrupt")
+                # 6. Empty later copy keeps earlier copy intact without calling tail -c 0.
+                for label, first_bytes, expected in (("with_nl", early, early), ("no_nl", early_no_nl, early_no_nl + b"\n")):
+                    for kind, cmd in (("zst", zst_cmd), ("orig", orig_cmd)):
+                        shutil.rmtree(self.projects / PROJECT, ignore_errors=True)
+                        path = self.helper("aemptylate")
+                        base = path.name[:-len(".jsonl")]
+                        path.write_bytes(b"")
+                        if kind == "zst":
+                            self.packed(path).write_bytes(pack_bytes(first_bytes))
+                        else:
+                            Path(f"{path}.original").write_bytes(first_bytes)
+                        res = run_doc(shell, cmd, path.parent, base)
+                        self.assertEqual(res.returncode, 0, res.stderr)
+                        self.assertEqual(path.read_bytes(), expected)
+                        self.assertEqual([p.name for p in path.parent.iterdir()], [path.name])
 
-        # 7. Empty .jsonl.original keeps .jsonl intact without calling head -c 0.
-        shutil.rmtree(self.projects / PROJECT, ignore_errors=True)
-        path = self.helper("aemptyorig")
-        base = path.name[:-len(".jsonl")]
-        path.write_bytes(late)
-        Path(f"{path}.original").write_bytes(b"")
-        res = run_doc(orig_cmd, path.parent, base)
-        self.assertEqual(res.returncode, 0, res.stderr)
-        self.assertEqual(path.read_bytes(), late)
-        self.assertEqual([p.name for p in path.parent.iterdir()], [path.name])
+                # 7. Merged-file check failure or mv failure leaves both sources intact.
+                real_cat = shutil.which("cat")
+                assert real_cat is not None
+                overlap_early = b'{"x": 1}\n{"y": 2}\n'
+                overlap_late = b'{"y": 2}\n'
+                failure_cases = [
+                    # Same length and intact tail: only the starts-with check catches this.
+                    ("bad_start", early, late, "cat",
+                     f'#!/bin/sh\ncase "$1" in *.earlier.jsonl|*.original) "{real_cat}" "$1" | tr "{{" "X" ;; *) "{real_cat}" "$1" ;; esac\n'),
+                    # Same length and intact head: only the ends-with check catches this.
+                    ("bad_end", early, late, "cat",
+                     f'#!/bin/sh\ncase "$1" in *.earlier.jsonl|*.original) "{real_cat}" "$1" ;; *) "{real_cat}" "$1" | tr "}}" "X" ;; esac\n'),
+                    # Starts with early and ends with late, but shorter than their sum: only the size check catches this.
+                    ("too_short_overlap", overlap_early, overlap_late, "cat",
+                     f'#!/bin/sh\ncase "$1" in *.earlier.jsonl|*.original) "{real_cat}" "$1" ;; *) ;; esac\n'),
+                    # All content checks pass, but mv fails: neither source is removed.
+                    ("mv_fails", early, late, "mv", "#!/bin/sh\nexit 1\n"),
+                ]
+                for label, first_bytes, second_bytes, tool_name, stub_body in failure_cases:
+                    stub_dir = self.scratch / f"stub-{shell}-{label}"
+                    stub_dir.mkdir(exist_ok=True)
+                    stub = stub_dir / tool_name
+                    stub.write_text(stub_body)
+                    stub.chmod(0o755)
+                    for kind, cmd in (("zst", zst_cmd), ("orig", orig_cmd)):
+                        with self.subTest(case=f"fail_{label}_{kind}"):
+                            shutil.rmtree(self.projects / PROJECT, ignore_errors=True)
+                            path = self.helper("afail0")
+                            base = path.name[:-len(".jsonl")]
+                            path.write_bytes(second_bytes)
+                            if kind == "zst":
+                                packed_bytes = pack_bytes(first_bytes)
+                                self.packed(path).write_bytes(packed_bytes)
+                            else:
+                                Path(f"{path}.original").write_bytes(first_bytes)
+                            res = run_doc(shell, cmd, path.parent, base, extra_path=stub_dir)
+                            self.assertNotEqual(res.returncode, 0)
+                            self.assertEqual(path.read_bytes(), second_bytes)
+                            if kind == "zst":
+                                self.assertEqual(self.packed(path).read_bytes(), packed_bytes)
+                            else:
+                                self.assertEqual(Path(f"{path}.original").read_bytes(), first_bytes)
 
     @unittest.skipUnless(sys.platform.startswith("linux"), "compress requires Linux file leases")
     def test_manifest_removed_or_shortened_mid_run_stops_cleanly(self):
@@ -1578,7 +1676,8 @@ class Interrupted(Case):
         content = path.read_bytes()
         with mock.patch.object(tool, "wait_after_rename", side_effect=KeyboardInterrupt):
             self.run_tool("compress", code=3)
-        self.assertIn("interrupted; nothing was lost; the next run finishes or reports what was left", self.err)
+        self.assertIn("interrupted; the next run finishes or reports what was left", self.err)
+        self.assertNotIn("nothing was lost", self.err)
         self.assertEqual(path.read_bytes(), content)
         self.assertFalse(Path(f"{path}.original").exists())
         self.assertFalse(self.packed(path).exists())
@@ -1756,11 +1855,14 @@ class Interrupted(Case):
             self.run_tool("compress", code=1)
             self.assertIn("Compressed 1 file,", self.out)
             self.assertIn(first.name, self.err)
+            self.assertIn("nothing more was changed", self.err)
+            self.assertNotIn("every form is kept", self.err)
             self.assertTrue(first.exists())
             self.assert_compressed(second, second_bytes)
             self.run_tool("compress", code=1)
             self.assertIn("Compressed 0 files,", self.out)
             self.assertIn(first.name, self.err)
+            self.assertIn("nothing more was changed", self.err)
             self.assertTrue(first.exists())
         finally:
             first.parent.chmod(0o700)
@@ -1777,6 +1879,8 @@ class Interrupted(Case):
         try:
             self.run_tool("restore", "--all", code=1)
             self.assertIn(first.name, self.err)
+            self.assertIn("nothing more was changed", self.err)
+            self.assertNotIn("every form is kept", self.err)
             self.assertFalse(first.exists())
             self.assertTrue(self.packed(first).exists())
             self.assertTrue(second.exists() and not self.packed(second).exists())
@@ -1844,6 +1948,8 @@ class Interrupted(Case):
             third_bytes = third.read_bytes()
             self.run_tool("compress", code=1)
             self.assertIn(first.name, self.err)
+            self.assertIn("nothing more was changed", self.err)
+            self.assertNotIn("every form is kept", self.err)
             self.assertEqual(Path(f"{first}.original").read_bytes(), first_bytes)
             self.assert_compressed(third, third_bytes)
         finally:
@@ -1872,8 +1978,59 @@ class Interrupted(Case):
             self.run_tool("restore", "--all", code=1)
         self.assertTrue(vanished)
         self.assertIn(first.name, self.err)
+        self.assertIn("disappeared during restore; nothing more was changed", self.err)
+        self.assertNotIn("every form is kept", self.err)
         self.assertTrue(second.exists() and not self.packed(second).exists())
         self.assertEqual(second.read_bytes(), second_bytes)
+
+        # 7. Unenterable project folder (000 or 0444) stops dry-run and compress with exit 3 under default
+        #    citation places, while --records, restore, and enterable-only 0311 skip it with exit 1.
+        locked_project = "-made-up-src-locked-project"
+        for mode in (0o000, 0o444):
+            with self.subTest(project_mode=oct(mode)):
+                shutil.rmtree(self.projects / PROJECT, ignore_errors=True)
+                shutil.rmtree(self.projects / locked_project, ignore_errors=True)
+                shutil.rmtree(self.state, ignore_errors=True)
+                locked_file = self.helper("alocked0", project=locked_project, session=SESSION, days=40)
+                healthy = self.helper("ahealthy0", project=PROJECT, session=OTHER_SESSION, days=30)
+                healthy_bytes = healthy.read_bytes()
+                (self.projects / locked_project).chmod(mode)
+                try:
+                    for cmd in ("dry-run", "compress"):
+                        out, err = io.StringIO(), io.StringIO()
+                        with mock.patch.dict(os.environ, self.environment(), clear=True), \
+                                contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+                            status = tool.main([cmd, "--app-sessions", str(self.app)])
+                        self.assertEqual(status, 3, f"{cmd} stdout={out.getvalue()} stderr={err.getvalue()}")
+                        self.assertIn("Permission denied", err.getvalue())
+                        self.assertTrue(healthy.exists())
+                    self.run_tool("compress", code=1)
+                    self.assert_compressed(healthy, healthy_bytes)
+                    self.run_tool("restore", "--all", code=1)
+                    self.assertTrue(healthy.exists() and not self.packed(healthy).exists())
+                    self.assertEqual(healthy.read_bytes(), healthy_bytes)
+                finally:
+                    (self.projects / locked_project).chmod(0o700)
+                self.assertTrue(locked_file.exists())
+
+        shutil.rmtree(self.projects / PROJECT, ignore_errors=True)
+        shutil.rmtree(self.projects / locked_project, ignore_errors=True)
+        shutil.rmtree(self.state, ignore_errors=True)
+        locked_file = self.helper("alocked0", project=locked_project, session=SESSION, days=40)
+        healthy = self.helper("ahealthy0", project=PROJECT, session=OTHER_SESSION, days=30)
+        healthy_bytes = healthy.read_bytes()
+        (self.projects / locked_project).chmod(0o311)
+        try:
+            for cmd in ("dry-run", "compress"):
+                out, err = io.StringIO(), io.StringIO()
+                with mock.patch.dict(os.environ, self.environment(), clear=True), \
+                        contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+                    status = tool.main([cmd, "--app-sessions", str(self.app)])
+                self.assertEqual(status, 1, f"{cmd} stdout={out.getvalue()} stderr={err.getvalue()}")
+            self.assert_compressed(healthy, healthy_bytes)
+        finally:
+            (self.projects / locked_project).chmod(0o700)
+        self.assertTrue(locked_file.exists())
 
 
 class ChangedMeanwhile(Case):

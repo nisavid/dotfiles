@@ -261,7 +261,7 @@ def unpacked_from_descriptor(source_fd, check_lease=None):
     if not aborted and status != 0:
         if check_lease:
             check_lease()
-        raise Problem("the compressed file cannot be read; every form is kept")
+        raise Problem("the compressed file cannot be read; nothing more was changed")
 
 
 def verify_packed(source_fd, packed_fd, expected_size, check_lease):
@@ -401,7 +401,7 @@ def recover(helper, act=True, in_restore=False):
     source, changed = helper.plain, False
     with contextlib.suppress(FileNotFoundError):
         if not stat.S_ISREG(os.lstat(helper.aside).st_mode):
-            raise Problem("not a plain file; every form is kept")
+            raise Problem("not a plain file; nothing was changed")
         clash = "set aside by an interrupted run, and a new transcript has its name since; " + keep_names((helper.plain, helper.aside))
         if act:
             put_back, collided = put_aside_back(helper)
@@ -428,12 +428,12 @@ def recover(helper, act=True, in_restore=False):
             raise missing_origin(partial, origin)
         if act:
             try:
-                holder = open_for_reading(origin, skip_on_block=not in_restore, keep="every form is kept")
+                holder = open_for_reading(origin, skip_on_block=not in_restore, keep="nothing more was changed")
             except FileNotFoundError as error:
                 raise missing_origin(partial, origin) from error
             try:
                 if not stat.S_ISREG(os.fstat(holder).st_mode) or not matches_descriptor(holder, origin) or same_file(partial, origin):
-                    raise Problem(f"{os.path.basename(origin)} changed while recovering; every form is kept")
+                    raise Problem(f"{os.path.basename(origin)} changed while recovering; nothing more was changed")
                 os.unlink(partial)
                 changed = True
             finally:
@@ -1027,7 +1027,7 @@ def put_in_place(partial, target, folder):
     try:
         rename_no_replace(partial, target)
     except FileExistsError as error:
-        raise Problem("another process made a file with its name; every form is kept") from error
+        raise Problem("another process made a file with its name; nothing was replaced (only the partial may be removed)") from error
     sync_folder(folder)
 
 
@@ -1279,7 +1279,7 @@ def restore(helper, manifest):
             try:
                 partial_fd = create(helper.plain_partial)
             except FileExistsError as error:
-                raise Problem(f"{show_path(helper.plain_partial)} already exists; every form is kept") from error
+                raise Problem(f"{show_path(helper.plain_partial)} already exists; nothing more was changed") from error
             try:
                 run_zstd(["-dc"], zst_fd, partial_fd)
             except Stop as error:
@@ -1374,14 +1374,14 @@ def settle(helper, holds, act):
     if held:
         raise Skip(f"{HELD}, set aside by an interrupted run; run restore" if present(helper.aside) else HELD)
     if not helper.is_plain_file:
-        raise Problem("not a plain file beside another form; every form is kept")
+        raise Problem("not a plain file beside another form; nothing was changed")
     if leftovers:
         print(f"  left by an interrupted run: {show_path(helper.plain)}")
         helper.source = recover(helper, act)
         if not act and not os.access(helper.folder, os.W_OK):
             if not present(helper.folder):
                 raise Skip(CHANGED)
-            raise Problem("its folder is not writable; every form is kept")
+            raise Problem("its folder is not writable; nothing was changed")
     if present(helper.source) and present(helper.packed):
         raise Problem(f"both {show_path(helper.source)} and {show_path(helper.packed)} exist; both are kept; run restore to settle them")
 
@@ -1442,7 +1442,7 @@ def run_compress(options, data, projects, act):
         except Problem as error:
             report.problem(helper, error)
         except PermissionError as error:
-            report.problem(helper, f"cannot be changed ({error.strerror or error.__class__.__name__}); every form is kept")
+            report.problem(helper, f"cannot be changed ({error.strerror or error.__class__.__name__}); nothing more was changed")
         except FileNotFoundError:
             report.skip(helper, CHANGED)
     for index, helper in enumerate(helpers):
@@ -1474,7 +1474,7 @@ def run_compress(options, data, projects, act):
             total += error.compressed_orig_size
             report.problem(helper, error)
         except PermissionError as error:
-            report.problem(helper, f"cannot be changed ({error.strerror or error.__class__.__name__}); every form is kept")
+            report.problem(helper, f"cannot be changed ({error.strerror or error.__class__.__name__}); nothing more was changed")
         except FileNotFoundError:
             report.skip(helper, CHANGED)
     if not act and not files.available and not noted_leases:
@@ -1540,9 +1540,9 @@ def run_restore(options, projects, parser):
         except Problem as error:
             report.problem(helper, error)
         except PermissionError as error:
-            report.problem(helper, f"cannot be restored ({error.strerror or error.__class__.__name__}); every form is kept")
+            report.problem(helper, f"cannot be restored ({error.strerror or error.__class__.__name__}); nothing more was changed")
         except FileNotFoundError:
-            report.problem(helper, "disappeared during restore; every form is kept")
+            report.problem(helper, "disappeared during restore; nothing more was changed")
     return 1 if report.problems else 0
 
 
@@ -1661,7 +1661,7 @@ def main(arguments=None):
         where = f": {show_path(error.filename)}" if isinstance(error.filename, str) else ""
         print(f"{PROGRAM}: {error.strerror or error.__class__.__name__}{where}", file=sys.stderr)
     except KeyboardInterrupt:
-        print(f"{PROGRAM}: interrupted; nothing was lost; the next run finishes or reports what was left", file=sys.stderr)
+        print(f"{PROGRAM}: interrupted; the next run finishes or reports what was left", file=sys.stderr)
     return 3
 
 
