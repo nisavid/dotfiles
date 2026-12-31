@@ -351,28 +351,44 @@ def real_folders(path):
     return [entry for entry in list_folder(path) if entry.is_dir(follow_symlinks=False)]
 
 
-def find_helpers(projects):
+def find_helpers(projects, on_error=None):
     """Find projects/<project>/<session>/subagents/agent-<id>.jsonl, in any form. Follow no links."""
+    def scan_dirs(path):
+        try:
+            return real_folders(path)
+        except PermissionError as error:
+            if on_error is None:
+                raise
+            on_error(path, error)
+            return []
+
     helpers = {}
     for project in real_folders(projects):
-        for session in real_folders(project.path):
+        for session in scan_dirs(project.path):
             if session.name == "memory":
                 continue
-            for folder in real_folders(session.path):
+            for folder in scan_dirs(session.path):
                 if folder.name != "subagents":
                     continue
-                for entry in list_folder(folder.path):
-                    match = FORM.fullmatch(entry.name)
-                    if not match:
-                        continue
-                    path = os.path.join(folder.path, match[1])
-                    helper = helpers.setdefault(path, Helper(project.name, session.name, folder.path, match[1]))
-                    with contextlib.suppress(FileNotFoundError):
-                        status = entry.stat(follow_symlinks=False)
+                try:
+                    for entry in list_folder(folder.path):
+                        match = FORM.fullmatch(entry.name)
+                        if not match:
+                            continue
+                        try:
+                            status = entry.stat(follow_symlinks=False)
+                        except FileNotFoundError:
+                            continue
+                        path = os.path.join(folder.path, match[1])
+                        helper = helpers.setdefault(path, Helper(project.name, session.name, folder.path, match[1]))
                         if not stat.S_ISREG(status.st_mode):
                             helper.is_plain_file = False
                         if match[2] in ("", ".original"):
                             helper.mtime, helper.atime_ns = status.st_mtime, status.st_atime_ns
+                except PermissionError as error:
+                    if on_error is None:
+                        raise
+                    on_error(folder.path, error)
     return helpers
 
 
@@ -396,16 +412,25 @@ def recover(helper, act=True, in_restore=False):
             source = helper.aside
         elif not same_file(helper.aside, helper.plain):
             raise Problem(clash)
+    def missing_origin(partial, origin):
+        if partial == helper.plain_partial and present(source):
+            return Problem(f"{os.path.basename(partial)} is left beside {os.path.basename(source)}"
+                           f" with no {os.path.basename(origin)}; it is kept and can be removed if {os.path.basename(source)} is complete")
+        if partial == helper.packed_partial and present(helper.packed):
+            return Problem(f"{os.path.basename(partial)} is left beside {os.path.basename(helper.packed)}"
+                           f" with no {os.path.basename(origin)}; it is kept")
+        return Problem(f"only {os.path.basename(partial)} is left; it is kept")
+
     for partial, origin in ((helper.packed_partial, source), (helper.plain_partial, helper.packed)):
         if not present(partial):
             continue
         if not present(origin):
-            raise Problem(f"only {os.path.basename(partial)} is left; it is kept")
+            raise missing_origin(partial, origin)
         if act:
             try:
                 holder = open_for_reading(origin, skip_on_block=not in_restore, keep="every form is kept")
             except FileNotFoundError as error:
-                raise Problem(f"only {os.path.basename(partial)} is left; it is kept") from error
+                raise missing_origin(partial, origin) from error
             try:
                 if not stat.S_ISREG(os.fstat(holder).st_mode) or not matches_descriptor(holder, origin) or same_file(partial, origin):
                     raise Problem(f"{os.path.basename(origin)} changed while recovering; every form is kept")
@@ -498,6 +523,8 @@ class Holds:
         shown, seen, unreadable, changed = show_path(self.app_sessions), set(), set(), False
 
         def fail(error):
+            if isinstance(error, FileNotFoundError) and error.filename is not None and error.filename != self.app_sessions:
+                return
             raise Stop(f"cannot read the desktop app's session records in {shown}: {error.__class__.__name__}")
 
         for folder, _, files in os.walk(self.app_sessions, onerror=fail):
@@ -896,7 +923,8 @@ class Manifest:
             try:
                 self.take(json.loads(line))
             except (ValueError, KeyError, TypeError) as error:
-                raise Stop(f"{show_path(self.path)} is damaged at line {number}") from error
+                raise Stop(f"{show_path(self.path)} is damaged at line {number};"
+                           " move it aside to continue without a manifest (restore then relies on zstd's checksum alone)") from error
             self.whole += len(line)
 
     def take(self, entry):
@@ -917,21 +945,33 @@ class Manifest:
         now = datetime.datetime.fromtimestamp(time.time(), datetime.timezone.utc)
         entry = {"time": now.isoformat(), "action": action, "path": helper.plain, "sha256": digest, **fields}
         data = (json.dumps(entry) + "\n").encode()
-        new = not present(self.path)
-        os.makedirs(self.folder, mode=0o700, exist_ok=True)
-        descriptor = os.open(self.path, os.O_WRONLY | os.O_CREAT, 0o600)
+        shown = show_path(self.path)
         try:
+            new = not present(self.path)
+            os.makedirs(self.folder, mode=0o700, exist_ok=True)
+            flags = os.O_WRONLY if self.whole > 0 else os.O_WRONLY | os.O_CREAT
+            descriptor = os.open(self.path, flags, 0o600)
+        except OSError as error:
+            raise Stop(f"cannot write {shown}: {error.strerror or error.__class__.__name__}") from error
+        try:
+            if os.fstat(descriptor).st_size < self.whole:
+                raise Stop(f"{shown} was shortened during the run")
             os.ftruncate(descriptor, self.whole)
             os.lseek(descriptor, 0, os.SEEK_END)
             if os.write(descriptor, data) != len(data):
-                raise Stop(f"cannot write {show_path(self.path)}")
+                raise Stop(f"cannot write {shown}")
             self.whole += len(data)
             self.take(entry)
             os.fsync(descriptor)
+        except OSError as error:
+            raise Stop(f"cannot write {shown}: {error.strerror or error.__class__.__name__}") from error
         finally:
             os.close(descriptor)
         if new:
-            sync_folder(self.folder)
+            try:
+                sync_folder(self.folder)
+            except OSError as error:
+                raise Stop(f"cannot write {shown}: {error.strerror or error.__class__.__name__}") from error
 
 
 # Changing files
@@ -1272,11 +1312,13 @@ def restore(helper, manifest):
             sync_folder(helper.folder)
             return True
         finally:
-            if partial_fd is not None and matches_descriptor(zst_fd, helper.packed) and matches_descriptor(partial_fd, helper.plain_partial):
-                os.unlink(helper.plain_partial)
-                sync_folder(helper.folder)
             if partial_fd is not None:
-                os.close(partial_fd)
+                try:
+                    if matches_descriptor(zst_fd, helper.packed) and matches_descriptor(partial_fd, helper.plain_partial):
+                        os.unlink(helper.plain_partial)
+                        sync_folder(helper.folder)
+                finally:
+                    os.close(partial_fd)
     finally:
         os.close(zst_fd)
 
@@ -1292,9 +1334,10 @@ class Report:
         if self.verbose:
             print(f"  skipped, {reason}: {show_path(helper.plain)}")
 
-    def problem(self, helper, error):
+    def problem(self, target, error):
         self.problems += 1
-        print(f"{PROGRAM}: {show_path(helper.plain)}: {error}", file=sys.stderr)
+        path = target.plain if isinstance(target, Helper) else target
+        print(f"{PROGRAM}: {show_path(path)}: {error}", file=sys.stderr)
 
 
 @contextlib.contextmanager
@@ -1322,13 +1365,23 @@ def settle(helper, holds, act):
     leftovers = helper.leftovers()
     if not (leftovers or (present(helper.plain) and present(helper.packed))):
         return
-    if holds.covers(helper):
-        raise Skip(HELD)
+    try:
+        held = holds.covers(helper)
+    except Skip as reason:
+        if present(helper.aside):
+            raise Skip(f"{reason}, set aside by an interrupted run; run restore") from reason
+        raise
+    if held:
+        raise Skip(f"{HELD}, set aside by an interrupted run; run restore" if present(helper.aside) else HELD)
     if not helper.is_plain_file:
         raise Problem("not a plain file beside another form; every form is kept")
     if leftovers:
         print(f"  left by an interrupted run: {show_path(helper.plain)}")
         helper.source = recover(helper, act)
+        if not act and not os.access(helper.folder, os.W_OK):
+            if not present(helper.folder):
+                raise Skip(CHANGED)
+            raise Problem("its folder is not writable; every form is kept")
     if present(helper.source) and present(helper.packed):
         raise Problem(f"both {show_path(helper.source)} and {show_path(helper.packed)} exist; both are kept; run restore to settle them")
 
@@ -1352,10 +1405,10 @@ def select(helper, options, holds, citations, manifest, files, act=True):
     newest_allowed = time.time() - options.min_age_days * 86400
     if citations.include(helper):
         raise Skip("cited in a record")
-    if manifest.restored.get(helper.plain, 0) > newest_allowed or last_entry_time(helper.source) > newest_allowed:
-        raise Skip(RECENT)
     if holds.covers(helper):
         raise Skip(HELD)
+    if manifest.restored.get(helper.plain, 0) > newest_allowed or last_entry_time(helper.source) > newest_allowed:
+        raise Skip(RECENT)
     citations.refresh()
     if citations.include(helper):
         raise Skip("cited in a record")
@@ -1376,7 +1429,11 @@ def run_compress(options, data, projects, act):
     noted_leases = not act and not files.available
     if noted_leases:
         print("Note: open files are not checked without Linux write leases.")
-    for helper in sorted(find_helpers(projects).values(), key=lambda helper: (helper.mtime, helper.plain)):
+
+    def unreadable_folder(path, error):
+        report.problem(path, f"cannot be listed ({error.strerror or error.__class__.__name__}); skipped")
+
+    for helper in sorted(find_helpers(projects, on_error=unreadable_folder).values(), key=lambda helper: (helper.mtime, helper.plain)):
         try:
             settle(helper, holds, act)
             helpers.append(helper)
@@ -1384,6 +1441,8 @@ def run_compress(options, data, projects, act):
             report.skip(helper, str(reason))
         except Problem as error:
             report.problem(helper, error)
+        except PermissionError as error:
+            report.problem(helper, f"cannot be changed ({error.strerror or error.__class__.__name__}); every form is kept")
         except FileNotFoundError:
             report.skip(helper, CHANGED)
     for index, helper in enumerate(helpers):
@@ -1402,6 +1461,10 @@ def run_compress(options, data, projects, act):
                     break
                 compressed_size, size = outcome
                 saved += size - compressed_size
+            elif not os.access(helper.folder, os.W_OK):
+                if not present(helper.folder):
+                    raise Skip(CHANGED)
+                raise Problem("its folder is not writable; it would be left as it is")
             total += size
             done += 1
             print(f"  {show_size(size):>10}  {show_path(helper.plain)}")
@@ -1410,6 +1473,8 @@ def run_compress(options, data, projects, act):
         except Problem as error:
             total += error.compressed_orig_size
             report.problem(helper, error)
+        except PermissionError as error:
+            report.problem(helper, f"cannot be changed ({error.strerror or error.__class__.__name__}); every form is kept")
         except FileNotFoundError:
             report.skip(helper, CHANGED)
     if not act and not files.available and not noted_leases:
@@ -1432,16 +1497,22 @@ def run_restore(options, projects, parser):
     if not options.all_targets and not options.target:
         parser.error("name at least one transcript to restore, or use --all")
     zstd_command()
-    manifest, helpers, chosen = Manifest(options.state_dir), find_helpers(projects), []
+    report = Report(False)
+
+    def unreadable_folder(path, error):
+        report.problem(path, f"cannot be listed ({error.strerror or error.__class__.__name__}); skipped")
+
+    manifest, helpers, chosen = Manifest(options.state_dir), find_helpers(projects, on_error=unreadable_folder), []
     if options.all_targets:
         chosen = [helper for helper in sorted(helpers.values(), key=lambda helper: helper.plain)
                   if present(helper.packed) or helper.leftovers()]
         if not chosen:
-            print("No compressed helper transcripts found.")
-            return 0
+            if not report.problems:
+                print("No compressed helper transcripts found.")
+            return 1 if report.problems else 0
     else:
         for target in options.target:
-            if "/" in target:
+            if "/" in target or target.endswith((".jsonl", ".jsonl.zst")):
                 path = parse_path(target)
                 path = path[:-len(".zst")] if path.endswith(".zst") else path
                 path = os.path.join(os.path.realpath(os.path.dirname(path)), os.path.basename(path))
@@ -1455,7 +1526,6 @@ def run_restore(options, projects, parser):
                 listed = "".join(f"\n  {show_path(helper.plain)}" for helper in found)
                 parser.error(f"more than one helper transcript has the ID {target}; name one by its path:{listed}")
             chosen += [helper for helper in found if helper not in chosen]
-    report = Report(False)
     for helper in chosen:
         try:
             if not helper.is_plain_file:
@@ -1469,6 +1539,10 @@ def run_restore(options, projects, parser):
                 print(f"{show_path(helper.plain)} is not compressed")
         except Problem as error:
             report.problem(helper, error)
+        except PermissionError as error:
+            report.problem(helper, f"cannot be restored ({error.strerror or error.__class__.__name__}); every form is kept")
+        except FileNotFoundError:
+            report.problem(helper, "disappeared during restore; every form is kept")
     return 1 if report.problems else 0
 
 
@@ -1587,7 +1661,7 @@ def main(arguments=None):
         where = f": {show_path(error.filename)}" if isinstance(error.filename, str) else ""
         print(f"{PROGRAM}: {error.strerror or error.__class__.__name__}{where}", file=sys.stderr)
     except KeyboardInterrupt:
-        print(f"{PROGRAM}: interrupted; the next run finishes what was left", file=sys.stderr)
+        print(f"{PROGRAM}: interrupted; nothing was lost; the next run finishes or reports what was left", file=sys.stderr)
     return 3
 
 

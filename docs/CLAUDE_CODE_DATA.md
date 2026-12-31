@@ -361,13 +361,12 @@ puts `….jsonl.original` back under its old name before releasing the lease
 (never replacing another file), deletes its partial, and skips the file (or
 reports a problem with exit `1` or stops with exit `3`, depending on the
 failure). If it happens after `….jsonl.zst` is published while the original is
-still on disk (a window of a few milliseconds), `compress` puts
-`….jsonl.original` back before releasing the lease, drops any POSIX access list
-on `….jsonl.zst` and sets it to mode `0600`, records `undone` in
-`manifest.jsonl` only if `compressed` was already written and the original was
-put back, keeps both files, and either reports the file as a problem with exit
-`1` (on a per-file failure) or stops with exit `3` (on an interrupt or I/O
-error). `compress` never deletes a published `.zst`. An
+still on disk, `compress` puts `….jsonl.original` back before releasing the
+lease, drops any POSIX access list on `….jsonl.zst` and sets it to mode `0600`,
+records `undone` in `manifest.jsonl` only if `compressed` was already written
+and the original was put back, keeps both files, and either reports the file as
+a problem with exit `1` (on a per-file failure) or stops with exit `3` (on an
+interrupt or I/O error). `compress` never deletes a published `.zst`. An
 interrupt after `….jsonl.original` is deleted never changes `….jsonl.zst`'s
 mode or access list and leaves the `compressed` entry in place. If another
 process creates a new file under the old name while the original is set aside
@@ -375,34 +374,77 @@ or just deleted, `compress` touches neither, names both (or all three) files
 on standard error, does not count that file as compressed, and exits `1`.
 
 `restore` holds `….jsonl.zst` open throughout. It writes `….jsonl.partial`,
-compares its hash with the manifest's, copies owner, permissions, extended
-attributes, and modification time from `….jsonl.zst` (so permissions tightened
-on `….jsonl.zst` stay tightened on restore) and access time from the manifest
-when present, flushes the partial, writes and flushes `restored` to the
-manifest, publishes `….jsonl` without replacing anything, checks the restored
-file in place (content, attributes, and same inode), flushes the file and
-folder, confirms both names still point at the held files, and only then
-deletes `….jsonl.zst`. On failure, `….jsonl.partial` is deleted only while
-`….jsonl.zst` is still open and still has its name. Without a manifest entry,
-`zstd`'s own checksum is the check and access time comes from `….jsonl.zst`. On
-macOS, extended attributes and access control lists are not kept.
+compares its hash with the manifest's current `compressed` entry when one is
+present, copies owner, permissions, extended attributes, and modification time
+from `….jsonl.zst` (so permissions tightened on `….jsonl.zst` stay tightened on
+restore) and access time from the manifest when present, flushes the partial,
+writes and flushes `restored` to the manifest, publishes `….jsonl` without
+replacing anything, checks the restored file in place (content, attributes, and
+same inode), flushes the file and folder, confirms both names still point at
+the held files, and only then deletes `….jsonl.zst`. On failure,
+`….jsonl.partial` is deleted only while `….jsonl.zst` is still open and still
+has its name. Without a current `compressed` manifest entry (for example,
+without a manifest, after a `compress` cut off between publishing `.zst` and
+updating the manifest, or when retrying a `restore` cut off after writing
+`restored`), `zstd`'s own checksum is the check and access time comes from
+`….jsonl.zst`. On macOS, extended attributes and access control lists are not
+kept.
 
-After a crash, the original always wins. The next run puts back a set-aside
-`….jsonl.original` without replacing a new transcript, removes a partial only
-while its source file is held open and still has its name (never deleting a
-lone partial), and when both `….jsonl` and `….jsonl.zst` exist keeps both and
-reports them with exit `1` before applying any rule except a project hold.
-`restore` settles a pair through held descriptors: if both hold the same
-content, it keeps the plain file with its own attributes (attributes need not
-match), flushes, records `restored`, and deletes `….jsonl.zst`. If they differ
-for any reason, such as a name clash, it keeps both, names both, and says
-which is newer. Do not simply pick one and delete the other: `….jsonl.zst` can
-hold the earlier part of the transcript and `….jsonl` the later part. Unpack
-the compressed file under another name to inspect it, or join both in order:
+After a crash, the original always wins. Except in a project on hold (or when
+an unreadable app session record leaves the hold unknown), the next run puts
+back a set-aside `….jsonl.original` without replacing a new transcript, removes
+a partial only while its source file is held open and still has its name (never
+deleting a lone partial), and when both `….jsonl` and `….jsonl.zst` exist keeps
+both and reports them with exit `1` before applying any other rule. In a
+project on hold (or when an unreadable app record leaves the hold unknown), all
+three are left untouched, and any set-aside `….jsonl.original` is counted
+separately without naming it so you know to run `restore` (which does not check
+holds). `restore` settles a `….jsonl` and `….jsonl.zst` pair through held
+descriptors: if both hold the same content, it keeps the plain file with its
+own attributes (attributes need not match), flushes, records `restored`, and
+deletes `….jsonl.zst`. If they differ for any reason, such as a name clash, or
+if a set-aside `….jsonl.original` exists beside a new `….jsonl`, the tool keeps
+both (and `….jsonl.zst` too if it was already published), names every kept
+file, and for a differing `.zst` pair says which is newer.
+
+Do not simply pick one and delete the other, and **never** redirect a join onto
+`"$X.jsonl"` (`> "$X.jsonl"` empties the file before reading it and loses its
+lines). Stop the session first, change into the transcript's `subagents/`
+folder, and set `X` to the transcript's base name (for example
+`X=agent-a0123456789abcdef`). Inspect both files without modifying them (for
+`"$X.jsonl.zst"`, unpack it to `"$X.earlier.jsonl"` first). If `"$X.jsonl"`
+already starts with everything in the earlier copy (for example, because
+`compress` put the original back after publishing `.zst` or `restore` published
+`.jsonl` and the session then appended to it), `"$X.jsonl"` is already complete
+and must **not** be joined — remove only the redundant copy. Otherwise, write
+the earlier lines followed by the later lines to a new file and move it into
+place before removing the extra copy.
+
+When `"$X.jsonl"` and `"$X.jsonl.zst"` differ:
 
 ```shell
-zstd -dc X.jsonl.zst > X.earlier.jsonl   # inspect without touching X.jsonl
-zstd -dc X.jsonl.zst | cat - X.jsonl     # earlier lines followed by later ones
+zstd -dc "$X.jsonl.zst" > "$X.earlier.jsonl" && [ -f "$X.jsonl" ] &&
+if [ ! -s "$X.earlier.jsonl" ] || head -c "$(($(wc -c < "$X.earlier.jsonl")))" "$X.jsonl" | cmp -s "$X.earlier.jsonl" -; then
+  rm "$X.earlier.jsonl" "$X.jsonl.zst"
+else
+  cat "$X.earlier.jsonl" "$X.jsonl" > "$X.merged.jsonl" &&
+    mv "$X.merged.jsonl" "$X.jsonl" &&
+    rm "$X.earlier.jsonl" "$X.jsonl.zst"
+fi
+```
+
+When `"$X.jsonl"` and `"$X.jsonl.original"` both exist (if `"$X.jsonl.zst"`
+also stayed behind from the same clash, run the `.jsonl.zst` block afterward):
+
+```shell
+[ -f "$X.jsonl.original" ] && [ -f "$X.jsonl" ] &&
+if [ ! -s "$X.jsonl.original" ] || head -c "$(($(wc -c < "$X.jsonl.original")))" "$X.jsonl" | cmp -s "$X.jsonl.original" -; then
+  rm "$X.jsonl.original"
+else
+  cat "$X.jsonl.original" "$X.jsonl" > "$X.merged.jsonl" &&
+    mv "$X.merged.jsonl" "$X.jsonl" &&
+    rm "$X.jsonl.original"
+fi
 ```
 
 Only one run at a time uses a `projects/` folder (shared across `dry-run`,
@@ -420,22 +462,25 @@ private memory mappings. Each lease check confirms `F_GETLEASE` is still
 succeeds. Outside Linux, or when leases or `renameat2` with `RENAME_NOREPLACE`
 are disabled or unavailable on the system or filesystem, `compress` stops with
 exit `3` without compressing any transcript, while `dry-run` (without open-file
-checks when leases are unavailable) and `restore` still work. When a single file
-cannot be read or leased (for example, one owned by another user or set to
-mode `000`), it leaves the original untouched and reports it with exit `1`.
+checks when leases are unavailable) and `restore` still work. When a single
+file cannot be read or leased (for example, one owned by another user or set to
+mode `000`), a folder under `projects/` cannot be listed or written to, or a
+file disappears during `restore`, it leaves the affected files untouched,
+reports the problem with exit `1`, and continues with other files.
 
 Accepted limits:
 
-- A hold or a citation recorded in the last few milliseconds (after the
-  in-lease refresh) can still be missed. The file is then compressed, not
-  lost, and `restore` brings it back.
+- A hold or a citation recorded in the last moments (after the in-lease refresh
+  — at least a tenth of a second before the delete, a second or more on a busy
+  disk) can still be missed. The file is then compressed, not lost, and
+  `restore` brings it back.
 - Lines written at the exact moment a file is being removed can be lost,
   possibly without notice, and everything earlier is safe in the `.zst`. An
   `open` that had already found `agent-<id>.jsonl` before the rename (not only
   one naming `.original`) and remained delayed inside the kernel past the
   0.1 s wait and final lease check can still reach the deleted inode; if it
-  arrives before the lease is released, the post-delete lease check reports it
-  loudly with exit `1`.
+  arrives before the post-delete lease check, that check reports it loudly with
+  exit `1`.
 - An idle `O_PATH` descriptor does not conflict with `F_SETLEASE` (ordinary
   writers do not use one), and a lease holds only while the tool keeps
   checking within the kernel's `lease-break-time` limit.
@@ -447,8 +492,11 @@ Accepted limits:
 `manifest.jsonl` in the state folder records every change with its path, hash,
 sizes, and times. It also holds the restore dates, so without it a restored
 transcript counts its days from its entries again. A damaged manifest stops
-the run (an unfinished last line without a newline, from a cut-off write, is
-ignored and overwritten on the next update).
+the run, including `restore` (an unfinished last line without a newline, from
+a cut-off write, is ignored and overwritten on the next update). Move the
+damaged file aside to continue without a manifest; `restore` then relies on
+`zstd`'s checksum alone (and takes access times from `….jsonl.zst`), and
+restored transcripts no longer have recorded restore dates.
 
 Exit status: `0` when done, `1` when done but some files need attention, `2`
 for a usage error, and `3` when any other failure stopped the run.
@@ -463,8 +511,9 @@ reverting the change and adding `.local/bin/claude-helper-transcripts` to
 claude-helper-transcripts restore --all
 ```
 
-That verifies each file against `manifest.jsonl` and restores its access time
-and Linux extended attributes. You can remove
+That verifies each file against its current `compressed` entry in
+`manifest.jsonl` (falling back to `zstd`'s checksum when none is present) and
+restores its access time and Linux extended attributes. You can remove
 `~/.local/state/claude-data/helper-transcripts` afterward if you no longer
 need the manifest.
 
@@ -501,9 +550,10 @@ recovery note here.
 `tests/test_claude_helper_transcripts.py` runs `claude-helper-transcripts`
 against made-up data in scratch folders, in the `python-checks` CI group on
 Linux and macOS (`compress` tests require Linux write leases; inode-reuse
-tests run on ext4 when a writable ext4 folder is available). It also cuts
-`compress` and `restore` (both single-file and both-forms) off before and after
-each file-changing step in the tool, and checks that nothing is lost.
+tests run on ext4 when a writable ext4 folder is available). It also simulates
+process death by cutting `compress` and `restore` (both single-file and
+both-forms) off before and after each file-changing step in the tool (and checks
+flush ordering directly), checking that nothing is lost.
 
 `tests/claude-data-disk-check.zsh` runs the check against fabricated data in
 a scratch home, in the `shell-bindings` CI group on Linux and macOS.
