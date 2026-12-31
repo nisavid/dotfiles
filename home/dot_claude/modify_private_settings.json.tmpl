@@ -55,7 +55,8 @@ set -euo pipefail
 # deletes deniedMcpServers if removing entries leaves it empty. Any name not in
 # localServers is never touched, whether added by hand or by another tool;
 # deleting a name from localServers leaves its entry in the settings, so undoing
-# means setting it to true.
+# means setting it to true. When localServers is non-empty, null counts as
+# absent and any other non-array deniedMcpServers fails the apply.
 #
 # The modifier also sets cleanupPeriodDays to 3650, replacing any value already
 # there, and keeps every other key, hooks included, as it is. Claude Code

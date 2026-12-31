@@ -473,7 +473,7 @@ jq -e '
 # removes only that exact serverName) and leaves every other entry untouched.
 # The expected entries come from the data file, so setting a server to true in
 # claude-plugins.toml needs no edit here.
-local_servers=$(python3 -I -S - home/.chezmoidata/claude-plugins.toml <<'PYEOF'
+servers_off=$(python3 -I -S - home/.chezmoidata/claude-plugins.toml <<'PYEOF'
 import json, sys, tomllib
 with open(sys.argv[1], "rb") as data_file:
     plugins = tomllib.load(data_file)["claudePlugins"]
@@ -481,10 +481,9 @@ servers = plugins.get("localServers", {})
 assert isinstance(servers, dict)
 assert all(type(enabled) is bool for enabled in servers.values())
 assert {name.split(":")[1] for name in servers} <= set(plugins["accepted"])
-print(json.dumps(servers, sort_keys=True))
+print(json.dumps([{"serverName": name} for name in sorted(servers) if not servers[name]]))
 PYEOF
 ) || fail 'localServers must map accepted plugins to true or false'
-servers_off=$(jq -c '[to_entries[] | select(.value | not) | {serverName: .key}]' <<< "$local_servers")
 jq -e --argjson off "$servers_off" '
   if ($off | length) == 0 then has("deniedMcpServers") | not
   else .deniedMcpServers == $off end
@@ -501,7 +500,6 @@ cat > "$test_dir/servers-input.json" <<'EOF'
     {"serverName": "fixture-server"},
     {"serverName": "plugin:hand-added:server"},
     {"serverCommand": ["npx", "plugin:fixture"]},
-    {"serverName": "plugin:pdf-viewer:pdf"},
     {"serverUrl": "https://fixture.example.invalid/*"},
     {"serverName": "fixture:plugin:server"}
   ],
@@ -510,23 +508,17 @@ cat > "$test_dir/servers-input.json" <<'EOF'
   "trailing": null
 }
 EOF
-expected_servers=$(jq -c --argjson servers "$local_servers" '
-  reduce ($servers | to_entries[]) as $entry (.deniedMcpServers;
-    if $entry.value then
-      map(select((type == "object" and .serverName == $entry.key) | not))
-    elif any(.[]; type == "object" and .serverName == $entry.key) then
-      .
-    else
-      . + [{serverName: $entry.key}]
-    end)
-' "$test_dir/servers-input.json")
 "$settings_modifier" < "$test_dir/servers-input.json" > "$test_dir/servers-output.json"
-jq -e --argjson expected "$expected_servers" '
-  .deniedMcpServers == $expected and
-  any(.deniedMcpServers[]; . == {serverName: "plugin:hand-added:server"}) and
-  ([.deniedMcpServers[] | select(.serverName == "plugin:pdf-viewer:pdf")] | length) <= 1
+jq -e --argjson off "$servers_off" '
+  .deniedMcpServers == [
+    {serverName: "fixture-server"},
+    {serverName: "plugin:hand-added:server"},
+    {serverCommand: ["npx", "plugin:fixture"]},
+    {serverUrl: "https://fixture.example.invalid/*"},
+    {serverName: "fixture:plugin:server"}
+  ] + $off
 ' "$test_dir/servers-output.json" > /dev/null ||
-  fail 'unlisted plugin denials and other entries must survive, with no duplicate managed entries'
+  fail 'unlisted plugin denials and other entries must survive alongside the false localServers entries'
 jq -e '.enabledPlugins["firebase@synced"] == true and .enabledPlugins["pdf-viewer@synced"] == true' \
   "$test_dir/servers-output.json" > /dev/null ||
   fail 'a plugin whose local server is off must stay on'
@@ -563,8 +555,8 @@ PYEOF
 table_modifier=$test_dir/modify-claude-settings-table
 render_with_local_servers $'[claudePlugins.localServers]\n"plugin:firebase:firebase" = false\n' > "$table_modifier"
 chmod +x "$table_modifier"
-# Applying false twice adds one entry; hand-added and prefix-similar plugin:
-# denials survive.
+# Applying false twice adds one entry; null deniedMcpServers counts as absent,
+# and hand-added and prefix-similar plugin: denials survive.
 print -r -- '{"unrelated": "preserved", "enabledPlugins": {}}' |
   "$table_modifier" > "$test_dir/false-once.json"
 "$table_modifier" < "$test_dir/false-once.json" > "$test_dir/false-twice.json"
@@ -575,6 +567,12 @@ jq -e '
   fail 'false must add one denial when missing'
 cmp -s "$test_dir/false-once.json" "$test_dir/false-twice.json" ||
   fail 'applying false twice must add only one entry and be idempotent'
+print -r -- '{"deniedMcpServers": null, "unrelated": "preserved", "enabledPlugins": {}}' |
+  "$table_modifier" | jq -e '
+    .deniedMcpServers == [{serverName: "plugin:firebase:firebase"}] and
+    .unrelated == "preserved"
+  ' > /dev/null ||
+  fail 'false with a null deniedMcpServers must treat null as absent and write the denial'
 print -r -- '{"deniedMcpServers": [{"serverName": "plugin:hand:blocked"}, {"serverName": "plugin:firebase:firebase-extra"}], "enabledPlugins": {}}' |
   "$table_modifier" | jq -e '
     .deniedMcpServers == [
@@ -586,7 +584,7 @@ print -r -- '{"deniedMcpServers": [{"serverName": "plugin:hand:blocked"}, {"serv
   fail 'a plugin: denial added by hand and prefix-similar entries must survive an apply'
 
 # true removes only its own exact serverName (including duplicates), leaving
-# hand-added, prefix-similar and non-serverName entries untouched.
+# hand-added, prefix-similar, non-serverName and non-object entries untouched.
 render_with_local_servers $'[claudePlugins.localServers]\n"plugin:firebase:firebase" = true\n"plugin:supericons:supericons" = false\n' > "$table_modifier"
 print -r -- '{
   "deniedMcpServers": [
@@ -594,6 +592,7 @@ print -r -- '{
     {"serverName": "plugin:firebase:firebase"},
     {"serverName": "plugin:firebase:firebase-extra"},
     {"serverCommand": ["npx", "plugin:firebase:firebase"]},
+    "plugin:firebase:firebase",
     {"serverName": "plugin:firebase:firebase"}
   ],
   "enabledPlugins": {}
@@ -602,19 +601,25 @@ print -r -- '{
     {serverName: "plugin:hand:blocked"},
     {serverName: "plugin:firebase:firebase-extra"},
     {serverCommand: ["npx", "plugin:firebase:firebase"]},
+    "plugin:firebase:firebase",
     {serverName: "plugin:supericons:supericons"}
   ]
 ' > /dev/null ||
   fail 'true must remove only its own exact serverName and leave every other entry intact'
 
-# Removing the last entry deletes deniedMcpServers; a missing or already-empty
-# deniedMcpServers stays untouched.
+# Removing the last entry deletes deniedMcpServers; a missing, null or
+# already-empty deniedMcpServers stays untouched.
 render_with_local_servers $'[claudePlugins.localServers]\n"plugin:firebase:firebase" = true\n' > "$table_modifier"
 "$table_modifier" < "$test_dir/false-once.json" | jq -e 'has("deniedMcpServers") | not' > /dev/null ||
   fail 'removing the last denial with true must leave no empty deniedMcpServers behind'
 print -r -- '{"unrelated": "preserved", "enabledPlugins": {}}' |
   "$table_modifier" | jq -e '(has("deniedMcpServers") | not) and .unrelated == "preserved"' > /dev/null ||
   fail 'true with no deniedMcpServers must not add one'
+print -r -- '{"deniedMcpServers": null, "unrelated": "preserved", "enabledPlugins": {}}' |
+  "$table_modifier" | jq -e '
+    has("deniedMcpServers") and .deniedMcpServers == null and .unrelated == "preserved"
+  ' > /dev/null ||
+  fail 'true with a null deniedMcpServers must leave it unchanged'
 print -r -- '{"deniedMcpServers": [], "enabledPlugins": {}}' |
   "$table_modifier" | jq -e '.deniedMcpServers == []' > /dev/null ||
   fail 'true with an already-empty deniedMcpServers must leave it unchanged'
@@ -630,13 +635,14 @@ render_with_local_servers $'[claudePlugins.localServers]\n"plugin:supericons:sup
 ' > /dev/null ||
   fail 'deleting a name from localServers must leave its existing denial in place'
 
-# A non-array deniedMcpServers fails the modifier with no output.
-for bad_denied in '{}' '"plugin:firebase:firebase"' 'false' '123'; do
+# Any non-array deniedMcpServers other than null fails the modifier with no
+# output (null counts as absent, tested above).
+for bad_denied in '{}' '"plugin:firebase:firebase"' 'false' 'true' '123'; do
   if bad_output=$(print -r -- "{\"deniedMcpServers\": $bad_denied, \"enabledPlugins\": {}}" |
     "$table_modifier" 2> /dev/null); then
-    fail "a non-array deniedMcpServers must fail the apply: $bad_denied"
+    fail "a non-null non-array deniedMcpServers must fail the apply: $bad_denied"
   fi
-  [[ -z $bad_output ]] || fail "a failing non-array deniedMcpServers must print nothing: $bad_denied"
+  [[ -z $bad_output ]] || fail "a failing non-null non-array deniedMcpServers must print nothing: $bad_denied"
 done
 
 # An empty or missing localServers table changes nothing in deniedMcpServers.
@@ -684,6 +690,13 @@ for invalid_table in 'localServers = []' 'localServers = false' 'localServers = 
   [[ $render_error == *'localServers must be a table'* ]] ||
     fail "a non-table localServers must fail with its own message: $invalid_table"
 done
+if render_error=$(chezmoi -S "$repo_root/home" execute-template \
+  --override-data "$(jq -c '.claudePlugins.localServers = null' <<< "$darwin_data")" \
+  < home/dot_claude/modify_private_settings.json.tmpl 2>&1 > /dev/null); then
+  fail 'a null localServers must fail the render'
+fi
+[[ $render_error == *'localServers must be a table'* ]] ||
+  fail 'a null localServers must fail with its own message'
 for invalid_name in firebase plugin:firebase 'plugin:firebase:' 'plugin:fire base:firebase' "plugin:firebase:fire'base" \
   plugin:firebase:firebase:extra; do
   if render_error=$(render_with_local_servers \
