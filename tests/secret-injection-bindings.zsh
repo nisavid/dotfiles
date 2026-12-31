@@ -476,7 +476,7 @@ servers_off=$(python3 -I -S - home/.chezmoidata/claude-plugins.toml <<'PYEOF'
 import json, sys, tomllib
 with open(sys.argv[1], "rb") as data_file:
     plugins = tomllib.load(data_file)["claudePlugins"]
-names = plugins["localServersOff"]
+names = plugins.get("localServersOff", [])
 assert len(names) == len(set(names))
 assert {name.split(":")[1] for name in names} <= set(plugins["accepted"])
 print(json.dumps([{"serverName": name} for name in names]))
@@ -542,6 +542,21 @@ render_with_servers_off '[]' > "$undo_modifier"
   fail 'an empty localServersOff must remove only the plugin server denials'
 "$undo_modifier" < "$test_dir/settings-output.json" | jq -e 'has("deniedMcpServers") | not' > /dev/null ||
   fail 'an empty localServersOff must leave no empty deniedMcpServers behind'
+# Deleting the whole key is the same as emptying the list.
+no_key_source=$test_dir/no-servers-off-source
+mkdir -p -- "$no_key_source/.chezmoidata"
+python3 -I -S - home/.chezmoidata/claude-plugins.toml > "$no_key_source/.chezmoidata/claude-plugins.toml" <<'PYEOF'
+import re, sys, tomllib
+with open(sys.argv[1], encoding="utf-8") as data_file:
+    text = re.sub(r"^localServersOff = \[.*?\]\n", "", data_file.read(), flags=re.M | re.S)
+assert "localServersOff" not in tomllib.loads(text)["claudePlugins"]
+sys.stdout.write(text)
+PYEOF
+chezmoi -S "$no_key_source" execute-template --override-data "$darwin_data" \
+  < home/dot_claude/modify_private_settings.json.tmpl > "$test_dir/modify-claude-settings-no-key" ||
+  fail 'a missing localServersOff must render'
+cmp -s "$undo_modifier" "$test_dir/modify-claude-settings-no-key" ||
+  fail 'a missing localServersOff must behave like an empty list'
 for invalid_name in firebase plugin:firebase 'plugin:firebase:' 'plugin:fire base:firebase' "plugin:firebase:fire'base" \
   plugin:firebase:firebase:extra; do
   if render_error=$(render_with_servers_off "$(jq -nc --arg name "$invalid_name" '[$name]')" 2>&1 > /dev/null); then

@@ -11,7 +11,8 @@ set -euo pipefail
 {{-     fail (printf "claudePlugins: invalid local-wins plugin name %q" .) }}
 {{-   end }}
 {{- end }}
-{{- range $plugins.localServersOff }}
+{{- $localServersOff := get $plugins "localServersOff" | default list }}
+{{- range $localServersOff }}
 {{-   if not (regexMatch "^plugin:[A-Za-z0-9][A-Za-z0-9._-]*:[A-Za-z0-9][A-Za-z0-9._-]*$" .) }}
 {{-     fail (printf "claudePlugins: invalid local-servers-off name %q" .) }}
 {{-   end }}
@@ -53,7 +54,7 @@ explicitly_off={{ $plugins.explicitlyOff | toJson | squote }}
 local_wins={{ $plugins.oneCopyPerSkill.localWins | toJson | squote }}
 one_copy_off={{ $plugins.oneCopyPerSkill.off | toJson | squote }}
 one_copy_on={{ $plugins.oneCopyPerSkill.on | toJson | squote }}
-local_servers_off={{ $plugins.localServersOff | toJson | squote }}
+local_servers_off={{ $localServersOff | toJson | squote }}
 
 # The registry is used only to find the <name>@<marketplace> keys of the
 # explicitlyOff names. It is read with -n as a list of documents, so an empty
