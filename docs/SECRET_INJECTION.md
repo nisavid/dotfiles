@@ -89,10 +89,10 @@ Anthropic's
 [monthly API credits article](https://support.claude.com/en/articles/17154008)
 describes the monthly API credits included with Max, Ultra, and Team plans for
 a linked Claude Console organization; it does not describe promotional credits.
-Those credits cover Claude Platform usage, including the Claude API and the
-Claude Agent SDK, as well as `claude -p` when you run it yourself with an API
-key from the linked organization (billed as Agent SDK usage). They do not cover
-interactive Claude Code (terminal, IDE, desktop, or web), extra usage in
+The monthly credits cover Claude Platform usage, including the Claude API and
+the Claude Agent SDK, as well as `claude -p` when you run it yourself with an
+API key from the linked organization (billed as Agent SDK usage). They do not
+cover interactive Claude Code (terminal, IDE, desktop, or web), extra usage in
 Claude, Claude Code, or Claude Cowork, or runs started by the Claude Code
 GitHub Action, an IDE extension, or the Claude desktop app, which count as
 Claude Code usage even with `-p`. When you are signed in with a Claude plan
