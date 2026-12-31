@@ -58,11 +58,15 @@ set -euo pipefail
 # means setting it to true. When localServers is non-empty, null counts as
 # absent and any other non-array deniedMcpServers fails the apply.
 #
-# The modifier also sets cleanupPeriodDays to 3650, replacing any value already
-# there, and keeps every other key, hooks included, as it is. Claude Code
-# deletes session transcripts and other application data older than that many
-# days (30 when unset), and records cite those transcripts, so they are kept for
-# ten years (dotfiles#650).
+# The modifier also sets the two keys below, replacing any value already there,
+# and keeps every other key, hooks included, as it is:
+# - cleanupPeriodDays is 3650. Claude Code deletes session transcripts and other
+#   application data older than that many days (30 when unset), and records cite
+#   those transcripts, so they are kept for ten years (dotfiles#650);
+# - skillListingBudgetFraction is 0.02. Claude Code caps the skill list that
+#   Claude sees at that share of the context window (0.01 when unset), and drops
+#   the descriptions of the least-used skills when the list is over the cap. The
+#   larger share lets agents see when to use more of their skills.
 registry={{ joinPath .chezmoi.homeDir ".claude/plugins/installed_plugins.json" | quote }}
 explicitly_off={{ $plugins.explicitlyOff | toJson | squote }}
 local_wins={{ $plugins.oneCopyPerSkill.localWins | toJson | squote }}
@@ -111,6 +115,7 @@ jq \
   .enabledPlugins["github@claude-plugins-official"] = false |
   .enabledPlugins["greptile@claude-plugins-official"] = false |
   .cleanupPeriodDays = 3650 |
+  .skillListingBudgetFraction = 0.02 |
   if ($local_servers | length) > 0 then
     if has("deniedMcpServers") and .deniedMcpServers != null and (.deniedMcpServers | type != "array") then
       error("deniedMcpServers is not an array")

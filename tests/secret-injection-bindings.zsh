@@ -460,13 +460,32 @@ jq -e '.cleanupPeriodDays == 3650' "$test_dir/settings-output.json" > /dev/null 
 print -r -- '{"cleanupPeriodDays": 30, "unrelated": "preserved", "enabledPlugins": {}}' |
   "$settings_modifier" > "$test_dir/cleanup-output.json"
 jq -e '
-  (keys_unsorted - ["deniedMcpServers"]) == ["cleanupPeriodDays", "unrelated", "enabledPlugins"] and
+  (keys_unsorted - ["deniedMcpServers"]) ==
+    ["cleanupPeriodDays", "unrelated", "enabledPlugins", "skillListingBudgetFraction"] and
   .cleanupPeriodDays == 3650 and
   .unrelated == "preserved"
 ' "$test_dir/cleanup-output.json" > /dev/null ||
   fail 'an existing cleanupPeriodDays must be replaced with 3650 in place, with other keys kept'
 "$settings_modifier" < "$test_dir/cleanup-output.json" | cmp -s - "$test_dir/cleanup-output.json" ||
   fail 'the settings modifier must leave cleanupPeriodDays 3650 unchanged'
+# The skill list gets 2% of the context window, so that fewer skills lose their
+# descriptions: a missing skillListingBudgetFraction is written as the number
+# 0.02, and an existing one is replaced in place, with every other key kept.
+jq -e '.skillListingBudgetFraction == 0.02' "$test_dir/settings-output.json" > /dev/null ||
+  fail 'a missing skillListingBudgetFraction must be written as the number 0.02'
+for budget in 0.01 0.5 '"0.02"' null; do
+  print -r -- '{"skillListingBudgetFraction": '"$budget"', "skillListingMaxDescChars": 1000, "enabledPlugins": {}}' |
+    "$settings_modifier" > "$test_dir/skill-budget-output.json"
+  jq -e '
+    (keys_unsorted - ["deniedMcpServers"]) ==
+      ["skillListingBudgetFraction", "skillListingMaxDescChars", "enabledPlugins", "cleanupPeriodDays"] and
+    .skillListingBudgetFraction == 0.02 and
+    .skillListingMaxDescChars == 1000
+  ' "$test_dir/skill-budget-output.json" > /dev/null ||
+    fail "an existing skillListingBudgetFraction must be replaced with 0.02 in place, with other keys kept: $budget"
+done
+"$settings_modifier" < "$test_dir/skill-budget-output.json" | cmp -s - "$test_dir/skill-budget-output.json" ||
+  fail 'the settings modifier must leave skillListingBudgetFraction 0.02 unchanged'
 
 # Some plugins stay on without their local servers: the modifier touches only
 # the names listed in localServers (false adds the denial if missing, true
@@ -523,7 +542,7 @@ jq -e '.enabledPlugins["firebase@synced"] == true and .enabledPlugins["pdf-viewe
   "$test_dir/servers-output.json" > /dev/null ||
   fail 'a plugin whose local server is off must stay on'
 diff <(jq 'del(.enabledPlugins, .deniedMcpServers)' "$test_dir/servers-input.json") \
-  <(jq 'del(.enabledPlugins, .cleanupPeriodDays, .deniedMcpServers)' "$test_dir/servers-output.json") > /dev/null ||
+  <(jq 'del(.enabledPlugins, .cleanupPeriodDays, .skillListingBudgetFraction, .deniedMcpServers)' "$test_dir/servers-output.json") > /dev/null ||
   fail 'hooks and every other setting must be preserved when plugin servers are configured'
 jq '.hooks' "$test_dir/servers-output.json" | grep -q '"timeout": 1.50' ||
   fail 'hook number literals must be preserved when plugin servers are configured'
@@ -872,8 +891,8 @@ jq -e '
 ' "$test_dir/local-wins-output.json" > /dev/null ||
   fail 'linear must stay false at the official marketplace, the Firecrawl and unrelated entries must be kept, and no Firecrawl account entry may be written'
 diff <(jq 'del(.enabledPlugins)' "$test_dir/local-wins-input.json") \
-  <(jq 'del(.enabledPlugins, .cleanupPeriodDays, .deniedMcpServers)' "$test_dir/local-wins-output.json") > /dev/null ||
-  fail 'settings other than enabledPlugins, cleanupPeriodDays and deniedMcpServers must be preserved when the local copy wins'
+  <(jq 'del(.enabledPlugins, .cleanupPeriodDays, .skillListingBudgetFraction, .deniedMcpServers)' "$test_dir/local-wins-output.json") > /dev/null ||
+  fail 'settings other than enabledPlugins, cleanupPeriodDays, skillListingBudgetFraction and deniedMcpServers must be preserved when the local copy wins'
 jq 'del(.enabledPlugins)' "$test_dir/local-wins-output.json" | grep -q '"number": 1.50' ||
   fail 'number literals must be preserved when the local copy wins'
 "$settings_modifier" < "$test_dir/local-wins-output.json" | cmp -s - "$test_dir/local-wins-output.json" ||
@@ -923,8 +942,8 @@ assert not {"unlisted-local", "unlisted-fresh", "supabase-extra", "hand-curated"
     set(plugins["accepted"]) | set(plugins["explicitlyOff"]))
 PYEOF
 diff <(jq 'del(.enabledPlugins)' "$test_dir/plugins-input.json") \
-  <(jq 'del(.enabledPlugins, .cleanupPeriodDays, .deniedMcpServers)' "$test_dir/plugins-output.json") > /dev/null ||
-  fail 'settings other than enabledPlugins, cleanupPeriodDays and deniedMcpServers must be preserved'
+  <(jq 'del(.enabledPlugins, .cleanupPeriodDays, .skillListingBudgetFraction, .deniedMcpServers)' "$test_dir/plugins-output.json") > /dev/null ||
+  fail 'settings other than enabledPlugins, cleanupPeriodDays, skillListingBudgetFraction and deniedMcpServers must be preserved'
 jq 'del(.enabledPlugins)' "$test_dir/plugins-output.json" | grep -q '"number": 1.50' ||
   fail 'number literals in unrelated settings must be preserved byte for byte'
 "$settings_modifier" < "$test_dir/plugins-output.json" > "$test_dir/plugins-output-2.json"
