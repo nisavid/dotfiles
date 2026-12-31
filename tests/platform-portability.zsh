@@ -532,6 +532,7 @@ done
 typeset -a darwin_only_patterns=(
   '.config/claude-display2-sway'
   '.config/environment.d/98-proton-pass.conf'
+  '.config/pacman/build-bin'
   '.config/pacman/makepkg.conf'
   '.config/systemd'
   '.local/bin/claude-data-disk-check-notify'
@@ -558,6 +559,79 @@ done
 # against fake systemd and build-tool binaries, so it runs on every platform.
 zsh -f "$repo_root/tests/build-memory-guards.zsh" ||
   fail 'build-tool shim behavior test failed'
+
+# makepkg.conf prepends pacman/build-bin only when Arch's bun link is executable,
+# so builds and their child scripts use Arch's Bun without bypassing the cmake
+# and ninja guards.
+makepkg_conf=$repo_root/home/dot_config/pacman/makepkg.conf
+for makepkg_tool in bun bunx; do
+  makepkg_link=$repo_root/home/dot_config/pacman/build-bin/symlink_$makepkg_tool
+  [[ -f $makepkg_link && ! -L $makepkg_link && $(<"$makepkg_link") == "/usr/bin/$makepkg_tool" ]] ||
+    fail "pacman/build-bin/symlink_$makepkg_tool must hold /usr/bin/$makepkg_tool"
+done
+
+makepkg_root=$test_root/makepkg-bun
+makepkg_config=$makepkg_root/config
+makepkg_build_bin=$makepkg_config/pacman/build-bin
+makepkg_guards=$makepkg_root/guards
+makepkg_user_bin=$makepkg_root/user-bin
+makepkg_sys_bin=$makepkg_root/sys-bin
+mkdir -p -- "$makepkg_root/home" "$makepkg_build_bin" \
+  "$makepkg_guards" "$makepkg_user_bin" "$makepkg_sys_bin"
+for makepkg_fake in \
+  "$makepkg_guards/cmake" "$makepkg_guards/ninja" \
+  "$makepkg_user_bin/bun" "$makepkg_user_bin/bunx" \
+  "$makepkg_sys_bin/bun" "$makepkg_sys_bin/bunx" \
+  "$makepkg_sys_bin/cmake" "$makepkg_sys_bin/ninja"; do
+  print -r -- '#!/bin/sh' >"$makepkg_fake"
+  chmod 700 "$makepkg_fake"
+done
+ln -s -- "$makepkg_sys_bin/bun" "$makepkg_build_bin/bun"
+ln -s -- "$makepkg_sys_bin/bunx" "$makepkg_build_bin/bunx"
+
+bash_bin=${commands[bash]}
+makepkg_path=$makepkg_guards:$makepkg_user_bin:$makepkg_sys_bin
+check_makepkg_bun() {
+  local desc=$1 want_bun=$2 want_bunx=$3 want_path=$4 actual expected
+  actual=$(
+    unset BASH_ENV
+    HOME=$makepkg_root/home XDG_CONFIG_HOME=$makepkg_config PATH=$makepkg_path \
+      "$bash_bin" --noprofile --norc -c '
+        source "$1" || exit 9
+        printf "%s\n" \
+          "$(command -v bun)" \
+          "$("$BASH" --noprofile --norc -c "command -v bun")" \
+          "$(command -v bunx)" \
+          "$("$BASH" --noprofile --norc -c "command -v bunx")" \
+          "$(command -v cmake)" \
+          "$(command -v ninja)" \
+          "$PATH"
+      ' _ "$makepkg_conf"
+  ) || fail "makepkg.conf failed to source ($desc)"
+  expected=$(
+    print -rl -- \
+      "$want_bun" "$want_bun" \
+      "$want_bunx" "$want_bunx" \
+      "$makepkg_guards/cmake" "$makepkg_guards/ninja" \
+      "$want_path"
+  )
+  [[ $actual == "$expected" ]] ||
+    fail "makepkg.conf PATH resolution mismatch ($desc)"
+}
+
+check_makepkg_bun 'with build-bin/bun' \
+  "$makepkg_build_bin/bun" "$makepkg_build_bin/bunx" "$makepkg_build_bin:$makepkg_path"
+rm -- "$makepkg_sys_bin/bunx"
+[[ -L $makepkg_build_bin/bunx && ! -e $makepkg_build_bin/bunx ]] ||
+  fail 'dangling bunx fixture was not created'
+check_makepkg_bun 'with dangling build-bin/bunx' \
+  "$makepkg_build_bin/bun" "$makepkg_user_bin/bunx" "$makepkg_build_bin:$makepkg_path"
+rm -- "$makepkg_sys_bin/bun"
+check_makepkg_bun 'with dangling build-bin/bun' \
+  "$makepkg_user_bin/bun" "$makepkg_user_bin/bunx" "$makepkg_path"
+rm -- "$makepkg_build_bin/bun"
+check_makepkg_bun 'without build-bin/bun' \
+  "$makepkg_user_bin/bun" "$makepkg_user_bin/bunx" "$makepkg_path"
 
 gui_source_inventory=$(
   find \
