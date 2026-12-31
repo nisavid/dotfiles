@@ -662,7 +662,7 @@ chmod +x "$fake_bin/codex"
 for codex_firecrawl_entry in \
   "$(jq -nc --arg command "$fixture_home/.local/bin/secret-exec" '{name: "firecrawl", transport: {type: "stdio", command: $command, args: ["firecrawl", "--", "npx", "-y", "firecrawl-mcp@3.22.3"], env: {}, env_vars: [], cwd: null}}')" \
   '{"name":"firecrawl","transport":{"type":"streamable_http","url":"https://mcp.firecrawl.dev/v2/mcp","bearer_token_env_var":null,"http_headers":null,"env_http_headers":null,"http_headers_helper":null}}' \
-  '{"name":"firecrawl","transport":{"type":"streamable_http","url":"https://mcp.firecrawl.dev/firecrawl-canary/v2/mcp","bearer_token_env_var":null,"http_headers":{"Authorization":"Bearer firecrawl-canary"},"env_http_headers":null,"http_headers_helper":null}}' \
+  '{"name":"firecrawl","transport":{"type":"streamable_http","url":"https://mcp.firecrawl.dev/firecrawl-canary/v2/mcp","bearer_token_env_var":null,"http_headers":{"Authorization":"firecrawl-canary"},"env_http_headers":null,"http_headers_helper":null}}' \
   '{"name":"firecrawl","enabled":false,"transport":null}'; do
   set +e
   FAKE_FIRECRAWL_ENTRY=$codex_firecrawl_entry \
