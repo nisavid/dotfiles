@@ -68,6 +68,7 @@ STATIC_CLAUDE_RULES: tuple[tuple[str, str], ...] = (
 # Standalone shared rules kept outside global-rules.toml until every managed harness is verified.
 CORE_PRINCIPLE_PARTIAL = SOURCE / ".chezmoitemplates/core-principle.md.tmpl"
 CORE_PRINCIPLE_PARTIAL_SHA256 = "8d73a676e3d47de043dbd69f90541f5f75d3c3684cced5c725e83cdb5a5a1083"
+# Provenance record (not asserted directly; pinned via SHA-256 below).
 PROVINGKIT_CORE_PRINCIPLE_COMMIT = "10817ad4d4b572b7a39ae02a30788fcd4770c48a"
 PROVINGKIT_CORE_PRINCIPLE_BYTES = 1670
 PROVINGKIT_CORE_PRINCIPLE_SHA256 = "9508bee4ec2beb944f514f2f527766f5459055316f321f352f809409c0e3d870"
@@ -599,6 +600,13 @@ class TestDeploymentAndPermissions(unittest.TestCase):
                 target = box.home / static_claude_rule_target_relpath(filename)
                 self.assertTrue(target.is_file(), f"static Claude-only rule missing on unlisted host: {target}")
 
+            for slug, _, harnesses in STANDALONE_SHARED_RULES:
+                for harness in harnesses:
+                    _, dst_dir_rel, ext = MODULAR_HARNESSES[harness]
+                    target = box.home / f"{dst_dir_rel}/{slug}{ext}"
+                    self.assertTrue(target.is_file(), f"standalone shared rule missing on unlisted host: {target}")
+                    self.assertEqual(stat.S_IMODE(target.stat().st_mode), 0o644, target)
+
             for harness, (_, dst_rel) in FLAT_HARNESSES.items():
                 text = (box.home / dst_rel).read_text(encoding="utf-8")
                 self.assertTrue("## Local Models" not in text, f"unexpected Local Models section in {dst_rel}")
@@ -882,6 +890,10 @@ class TestPrivacyAndCanaryIsolation(unittest.TestCase):
             ] + [
                 box.home / static_claude_rule_target_relpath(filename)
                 for filename, _ in STATIC_CLAUDE_RULES
+            ] + [
+                box.home / f"{MODULAR_HARNESSES[harness][1]}/{slug}{MODULAR_HARNESSES[harness][2]}"
+                for slug, _, harnesses in STANDALONE_SHARED_RULES
+                for harness in harnesses
             ]
             box.run(["--source-path", "apply", "--parent-dirs", *public_sources], override_data=override)
             for target_path in public_targets:
@@ -1002,6 +1014,15 @@ class TestPrivacyAndCanaryIsolation(unittest.TestCase):
             text = path.read_text(encoding="utf-8")
             for value in all_canary_values:
                 self.assertTrue(value not in text, f"canary leaked into static Claude rule {path}")
+
+        for slug, _, harnesses in STANDALONE_SHARED_RULES:
+            for harness in harnesses:
+                _, dst_dir_rel, ext = MODULAR_HARNESSES[harness]
+                path = home / f"{dst_dir_rel}/{slug}{ext}"
+                self.assertEqual(stat.S_IMODE(path.stat().st_mode), 0o644, path)
+                text = path.read_text(encoding="utf-8")
+                for value in all_canary_values:
+                    self.assertTrue(value not in text, f"canary leaked into standalone shared rule {path}")
 
         for _, dst_rel in FLAT_HARNESSES.values():
             path = home / dst_rel
@@ -1168,7 +1189,6 @@ class TestRuntimeBudgets(unittest.TestCase):
 
 class TestProvingkitCorePrinciple(unittest.TestCase):
     def test_provingkit_core_principle_hash_exact_wrapper_and_isolation(self) -> None:
-        self.assertEqual(len(PROVINGKIT_CORE_PRINCIPLE_COMMIT), 40)
         rules = load_manifest()["rules"]
         override = default_override_data(listed_inference_host(), public_fixture=PUBLIC_ONLY)
         with tempfile.TemporaryDirectory() as tmp:
@@ -1179,13 +1199,17 @@ class TestProvingkitCorePrinciple(unittest.TestCase):
             sources = all_rule_source_paths(scratch_source, rules)
             box.run(["--source-path", "apply", "--parent-dirs", *sources], override_data=override)
 
+            expected_partial = CORE_PRINCIPLE_PARTIAL.read_text(encoding="utf-8")
+            expected_nonempty_lines = [line for line in expected_partial.splitlines() if line.strip()]
+            heading = dict((slug, h) for slug, h, _ in STANDALONE_SHARED_RULES)["core-principle"]
+            prefix = f"# {heading}\n\n"
+
             claude_path = box.home / ".claude/rules/core-principle.md"
             agy_path = box.home / ".gemini/config/rules/core-principle.md"
             self.assertEqual(stat.S_IMODE(claude_path.stat().st_mode), 0o644)
             self.assertEqual(stat.S_IMODE(agy_path.stat().st_mode), 0o644)
 
             claude_text = claude_path.read_text(encoding="utf-8")
-            prefix = f"# {CORE_PRINCIPLE_HEADING}\n\n"
             self.assertTrue(claude_text.startswith(prefix), "Claude core-principle missing heading")
             claude_body = claude_text[len(prefix):]
 
@@ -1196,6 +1220,11 @@ class TestProvingkitCorePrinciple(unittest.TestCase):
             agy_body = agy_after_fm[1 + len(prefix):]
 
             self.assertEqual(claude_body, agy_body, "Claude and Antigravity core-principle bodies must match")
+            self.assertEqual(
+                claude_body,
+                expected_partial,
+                "Rendered core-principle body must match shared partial byte-for-byte",
+            )
 
             for label, body in (("claude", claude_body), ("antigravity", agy_body)):
                 seen_li = False
@@ -1231,21 +1260,26 @@ class TestProvingkitCorePrinciple(unittest.TestCase):
                     f"{label}: unexpected wrapper lines after core principle",
                 )
 
-            # Isolation check: Codex (#684) and unverified harnesses must not receive core-principle yet.
+            # Isolation check: Codex (#684) and unverified harnesses must exist and contain none of the partial's lines.
             for rel in (
                 ".codex/AGENTS.md",
                 ".pi/agent/AGENTS.md",
                 ".config/opencode/AGENTS.md",
             ):
                 p = box.home / rel
-                if p.exists():
-                    self.assertNotIn("Invulnerable Operator Escape Hatch", p.read_text(encoding="utf-8"), rel)
+                self.assertTrue(p.is_file(), f"expected isolated target missing: {rel}")
+                target_text = p.read_text(encoding="utf-8")
+                for line in expected_nonempty_lines:
+                    self.assertTrue(line not in target_text, f"{rel} leaked core-principle line")
             copilot_dir = box.home / ".copilot/instructions"
-            if copilot_dir.is_dir():
-                for p in copilot_dir.iterdir():
-                    if p.is_file():
-                        self.assertNotIn("core-principle", p.name)
-                        self.assertNotIn("Invulnerable Operator Escape Hatch", p.read_text(encoding="utf-8"), str(p))
+            self.assertTrue(copilot_dir.is_dir(), "expected Copilot instructions dir missing")
+            copilot_files = [p for p in copilot_dir.iterdir() if p.is_file()]
+            self.assertTrue(copilot_files, "expected Copilot instructions dir to contain managed rule files")
+            for p in copilot_files:
+                self.assertNotIn("core-principle", p.name)
+                target_text = p.read_text(encoding="utf-8")
+                for line in expected_nonempty_lines:
+                    self.assertTrue(line not in target_text, f"{p.name} leaked core-principle line")
 
 
 class TestGeminiMdMigration(unittest.TestCase):
