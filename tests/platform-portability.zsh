@@ -575,10 +575,15 @@ makepkg_root=$test_root/makepkg-bun
 makepkg_config=$makepkg_root/config
 makepkg_build_bin=$makepkg_config/pacman/build-bin
 makepkg_home_build_bin=$makepkg_root/home/.config/pacman/build-bin
+makepkg_colon_config=$makepkg_root/config:colon
+makepkg_colon_build_bin=$makepkg_colon_config/pacman/build-bin
+makepkg_rel_config=rel-config
+makepkg_rel_build_bin=$makepkg_root/$makepkg_rel_config/pacman/build-bin
 makepkg_guards=$makepkg_root/guards
 makepkg_user_bin=$makepkg_root/user-bin
 makepkg_sys_bin=$makepkg_root/sys-bin
 mkdir -p -- "$makepkg_build_bin" "$makepkg_home_build_bin" \
+  "$makepkg_colon_build_bin" "$makepkg_rel_build_bin" \
   "$makepkg_guards" "$makepkg_user_bin" "$makepkg_sys_bin"
 for makepkg_fake in \
   "$makepkg_guards/cmake" "$makepkg_guards/ninja" \
@@ -592,6 +597,10 @@ ln -s -- "$makepkg_sys_bin/bun" "$makepkg_build_bin/bun"
 ln -s -- "$makepkg_sys_bin/bunx" "$makepkg_build_bin/bunx"
 ln -s -- "$makepkg_sys_bin/bun" "$makepkg_home_build_bin/bun"
 ln -s -- "$makepkg_sys_bin/bunx" "$makepkg_home_build_bin/bunx"
+ln -s -- "$makepkg_sys_bin/bun" "$makepkg_colon_build_bin/bun"
+ln -s -- "$makepkg_sys_bin/bunx" "$makepkg_colon_build_bin/bunx"
+ln -s -- "$makepkg_sys_bin/bun" "$makepkg_rel_build_bin/bun"
+ln -s -- "$makepkg_sys_bin/bunx" "$makepkg_rel_build_bin/bunx"
 
 bash_bin=${commands[bash]}
 chmod_bin=${commands[chmod]}
@@ -604,6 +613,11 @@ check_makepkg_bun() {
     case $xdg_mode in
       set) export XDG_CONFIG_HOME=$makepkg_config ;;
       unset) ;;
+      colon) export XDG_CONFIG_HOME=$makepkg_colon_config ;;
+      relative)
+        cd -- "$makepkg_root" >/dev/null || exit 10
+        export XDG_CONFIG_HOME=$makepkg_rel_config
+        ;;
       *) exit 8 ;;
     esac
     HOME=$makepkg_root/home PATH=$makepkg_path \
@@ -635,6 +649,10 @@ check_makepkg_bun 'with build-bin/bun' \
 check_makepkg_bun 'with XDG_CONFIG_HOME unset' \
   "$makepkg_home_build_bin/bun" "$makepkg_home_build_bin/bunx" \
   "$makepkg_home_build_bin:$makepkg_path" unset
+check_makepkg_bun 'with colon in XDG_CONFIG_HOME' \
+  "$makepkg_user_bin/bun" "$makepkg_user_bin/bunx" "$makepkg_path" colon
+check_makepkg_bun 'with relative XDG_CONFIG_HOME' \
+  "$makepkg_user_bin/bun" "$makepkg_user_bin/bunx" "$makepkg_path" relative
 rm -- "$makepkg_sys_bin/bunx"
 [[ -L $makepkg_build_bin/bunx && ! -e $makepkg_build_bin/bunx ]] ||
   fail 'dangling bunx fixture was not created'
