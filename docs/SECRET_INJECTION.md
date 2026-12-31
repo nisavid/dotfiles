@@ -107,8 +107,9 @@ folder, while the same balance paid for
 2026-12-31, with an empty `CLAUDE_CONFIG_DIR` folder, `claude -p` reported
 `ANTHROPIC_API_KEY` as its key source and was still refused with "Credit
 balance is too low"; the same key then paid for `ant messages create`, so the
-balance was usable. The likely cause of that `claude -p` refusal (not
-established) is the desktop-app exclusion above: shells under the Claude
+balance was usable. It is not known whether the balance was monthly or
+promotional credits. If monthly, the likely cause of that `claude -p` refusal
+(not established) is the desktop-app exclusion above: shells under the Claude
 desktop app carry `CLAUDE_CODE_ENTRYPOINT=claude-desktop`, so runs started
 there may be counted as Claude Code usage rather than `claude -p` you run
 yourself with a key. Do not remove or change `CLAUDE_CODE_ENTRYPOINT` to get a
