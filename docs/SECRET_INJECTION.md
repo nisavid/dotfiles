@@ -85,6 +85,16 @@ example the entry of `whence -a claude` that is not in the shim directory.
 Anything else the launched command starts keeps the key, except processes that
 pass through a shim or another profile's launch.
 
+On 2026-12-18 Claude Code could not spend a Console account's promotional
+credit: it failed with "Credit balance is too low", both with a `secret-exec`
+profile's key and with an `ant` OAuth token plus `CLAUDE_CONFIG_DIR` pointing
+at an empty folder. The same credit did pay for
+`ant --profile <ant-profile> messages create` with Haiku and Fable. In
+interactive mode Claude Code asks once whether to use `ANTHROPIC_API_KEY` and
+remembers the answer, so the key can reach the process and still go unused.
+Pointing `CLAUDE_CONFIG_DIR` at an empty folder drops that answer and the
+stored login.
+
 Switching to another Anthropic experiment profile replaces the inherited key
 with the selected account's key. Shared profiles and `commands.env` have no
 `ANTHROPIC_API_KEY` binding, so an ordinary `claude` session on an enrolled

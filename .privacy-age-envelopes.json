@@ -2,12 +2,8 @@
   "version": "privacy-age-envelopes/v1",
   "envelopes": [
     {
-      "path": "home/.private-agents.md.age",
-      "sha256": "sha256:5e5d72217c437dab2f5367c3bb377d1e17cf2dfd8b1ac4d5e1b3aaba9d465ebc"
-    },
-    {
       "path": "home/.private-artifact-store.md.age",
-      "sha256": "sha256:694260b6e94ed1ae486114dc1350be921827705f52b4c83a05c3b663d3f4fde4"
+      "sha256": "sha256:c66cb99ba3c41dfc90249b7e44072cf0527041cdca7f1678e1dc8058bbac1037"
     },
     {
       "path": "home/.private-codex-work.toml.age",
@@ -15,7 +11,7 @@
     },
     {
       "path": "home/.private-cold-archive.md.age",
-      "sha256": "sha256:27443b160596c67b3f7c8fe5754a992d5dc89845e0dde38885a19211cb5a89df"
+      "sha256": "sha256:211c6300c1217fc57d2826f96006fbb961aa46a4ee1e207c19fafcf655aa2552"
     },
     {
       "path": "home/.private-daybreak-account-bindings.md.age",
