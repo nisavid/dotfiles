@@ -51,7 +51,7 @@ Create a private per-repo policy entry with:
 - Deny rules for bypassing wrappers.
 - A bypass marker and operator-facing reason requirement.
 
-Do not encode these specifics in committed repo files, global skills, or chat summaries unless the human operator explicitly approves.
+Do not encode these specifics in committed repo files, global skills, or chat summaries.
 
 ## Common Mistakes
 
