@@ -108,6 +108,8 @@ def present(path):
 
 def keep_names(paths):
     shown = [show_path(p) for p in paths]
+    if len(shown) == 1:
+        return f"{shown[0]} is kept"
     return f"both {shown[0]} and {shown[1]} are kept" if len(shown) == 2 else f"{', '.join(shown[:-1])} and {shown[-1]} are kept"
 
 
@@ -560,15 +562,16 @@ class Holds:
         except FileNotFoundError:
             return False
         try:
+            opened = os.fstat(descriptor)
+            if not stat.S_ISREG(opened.st_mode):
+                return False
+            opened_key, opened_sig = (opened.st_dev, opened.st_ino), stat_signature(opened)
             is_zst, read_bytes, tail, rest, seen_raw = path.endswith(".zst"), 0, b"", b"", set()
-            if not is_zst:
-                opened = os.fstat(descriptor)
-                if not stat.S_ISREG(opened.st_mode) or (opened.st_dev, opened.st_ino) != file_key:
-                    return False
-                if (cached and cached[1] > 0 and cached[2].endswith(b"\n") and opened.st_size > cached[1]
-                        and os.pread(descriptor, len(cached[2]), cached[1] - len(cached[2])) == cached[2]):
-                    read_bytes, tail = cached[1], cached[2]
-                    os.lseek(descriptor, read_bytes, os.SEEK_SET)
+            if (not is_zst and opened_sig == signature and cached and cached[1] > 0 and cached[2].endswith(b"\n")
+                    and opened.st_size > cached[1]
+                    and os.pread(descriptor, len(cached[2]), cached[1] - len(cached[2])) == cached[2]):
+                read_bytes, tail = cached[1], cached[2]
+                os.lseek(descriptor, read_bytes, os.SEEK_SET)
             for chunk in (unpacked_from_descriptor(descriptor, check_lease=check_lease) if is_zst
                           else iter(lambda: os.read(descriptor, CHUNK), b"")):
                 if not is_zst:
@@ -585,10 +588,12 @@ class Holds:
                 return True
             with contextlib.suppress(FileNotFoundError):
                 after_sig = stat_signature(os.lstat(path))
-                if is_zst and after_sig == signature:
-                    self.clean[file_key] = (signature, 0, b"")
-                elif not is_zst and stat_signature(os.fstat(descriptor)) == after_sig and os.fstat(descriptor).st_size == read_bytes:
-                    self.clean[file_key] = (after_sig, read_bytes, tail)
+                end = os.fstat(descriptor)
+                if opened_sig == stat_signature(end) == after_sig:
+                    if is_zst:
+                        self.clean[opened_key] = (after_sig, 0, b"")
+                    elif end.st_size == read_bytes:
+                        self.clean[opened_key] = (after_sig, read_bytes, tail)
             return False
         finally:
             os.close(descriptor)
@@ -611,8 +616,10 @@ class Holds:
                             return True
             except (PermissionError, BlockingIOError) as error:
                 raise Problem("a transcript of its session cannot be read; it is left as it is") from error
-        if self.unreadable_app_files:
-            raise Skip(f"app session record {show_path(sorted(self.unreadable_app_files)[0])} could not be read")
+            if self.unreadable_app_files:
+                shown = ", ".join(show_path(p) for p in sorted(self.unreadable_app_files))
+                noun = "record" if len(self.unreadable_app_files) == 1 else "records"
+                raise Skip(f"app session {noun} {shown} could not be read")
         return False
 
 
@@ -911,11 +918,11 @@ class Manifest:
             os.lseek(descriptor, 0, os.SEEK_END)
             if os.write(descriptor, data) != len(data):
                 raise Stop(f"cannot write {show_path(self.path)}")
+            self.whole += len(data)
+            self.take(entry)
             os.fsync(descriptor)
         finally:
             os.close(descriptor)
-        self.whole += len(data)
-        self.take(entry)
         if new:
             sync_folder(self.folder)
 
@@ -941,23 +948,24 @@ def same_attributes(first, second, first_xattrs, second_xattrs):
             and first_xattrs == second_xattrs)
 
 
-def copy_attributes(source_fd, target_fd, target_path=None, atime_ns=None):
+def copy_attributes(source_fd, target_fd, target_path=None, atime_ns=None, wanted=None):
     """Give target_fd the owner, permissions, extended attributes and times of source_fd."""
-    wanted, given = os.fstat(source_fd), os.fstat(target_fd)
+    given = os.fstat(target_fd)
     try:
-        if (wanted.st_uid, wanted.st_gid) != (given.st_uid, given.st_gid):
-            os.fchown(target_fd, wanted.st_uid, wanted.st_gid)
-        src_xattrs, dst_xattrs = attributes_of(source_fd), attributes_of(target_fd)
+        wanted_stat, src_xattrs = (os.fstat(source_fd), attributes_of(source_fd)) if wanted is None else wanted
+        if (wanted_stat.st_uid, wanted_stat.st_gid) != (given.st_uid, given.st_gid):
+            os.fchown(target_fd, wanted_stat.st_uid, wanted_stat.st_gid)
+        dst_xattrs = attributes_of(target_fd)
         for name in dst_xattrs.keys() - src_xattrs.keys():
             os.removexattr(target_fd, name)
         # Set non-ACL xattrs before fchmod, which may drop owner write permission (e.g. 0400).
         for name, value in sorted(src_xattrs.items(), key=lambda item: item[0] == "system.posix_acl_access"):
             if dst_xattrs.get(name) != value:
                 os.setxattr(target_fd, name, value)
-        if stat.S_IMODE(os.fstat(target_fd).st_mode) != stat.S_IMODE(wanted.st_mode):
-            os.fchmod(target_fd, stat.S_IMODE(wanted.st_mode))
+        if stat.S_IMODE(os.fstat(target_fd).st_mode) != stat.S_IMODE(wanted_stat.st_mode):
+            os.fchmod(target_fd, stat.S_IMODE(wanted_stat.st_mode))
         os.utime(target_fd if os.utime in os.supports_fd else target_path,
-                 ns=(wanted.st_atime_ns if atime_ns is None else atime_ns, wanted.st_mtime_ns))
+                 ns=(wanted_stat.st_atime_ns if atime_ns is None else atime_ns, wanted_stat.st_mtime_ns))
         given, given_xattrs = os.fstat(target_fd), attributes_of(target_fd)
         same = same_attributes(os.fstat(source_fd), given, attributes_of(source_fd), given_xattrs)
     except PermissionError:
@@ -1017,12 +1025,15 @@ def compress(helper, options, manifest, files, holds, citations, max_remaining):
         extra = "; run restore to settle them" if other == helper.packed else ""
         raise Problem(f"both {show_path(helper.plain)} and {show_path(other)} exist; both are kept{extra}")
     with files.lease(helper.plain) as (fd, check_lease):
-        aside_moved = published = unlinked = False
+        aside_attempted = publish_attempted = False
         manifest_before, partial_fd, digest = manifest.whole, None, None
 
         def clash_problem(while_aside=True, orig_size=0):
-            kept = ((helper.plain, helper.packed) if unlinked else
-                    (helper.plain, helper.aside, helper.packed) if published else (helper.plain, helper.aside))
+            kept = [helper.plain]
+            if aside_attempted and present(helper.aside):
+                kept.append(helper.aside)
+            if partial_fd is not None and (matches_descriptor(partial_fd, helper.packed) or (publish_attempted and present(helper.packed))):
+                kept.append(helper.packed)
             return Problem(f"another process made a file with its name{' while the original was set aside' if while_aside else ''}; {keep_names(kept)}",
                            compressed_orig_size=orig_size)
 
@@ -1034,10 +1045,10 @@ def compress(helper, options, manifest, files, holds, citations, max_remaining):
             if copy_path is not None:
                 try:
                     copy_stat = os.lstat(copy_path)
-                except FileNotFoundError as error:
+                    attrs_ok = same_attributes(os.fstat(fd), copy_stat, attributes_of(fd), attributes_of(partial_fd))
+                except (FileNotFoundError, PermissionError) as error:
                     raise Skip(CHANGED) from error
-                if (not os.path.samestat(os.fstat(partial_fd), copy_stat) or copy_stat.st_nlink != 1
-                        or not same_attributes(os.fstat(fd), copy_stat, attributes_of(fd), attributes_of(partial_fd))):
+                if not os.path.samestat(os.fstat(partial_fd), copy_stat) or copy_stat.st_nlink != 1 or not attrs_ok:
                     raise Skip(CHANGED)
             if (check_clash or copy_path is not None) and present(helper.plain):
                 raise clash_problem()
@@ -1077,40 +1088,51 @@ def compress(helper, options, manifest, files, holds, citations, max_remaining):
             if present(helper.packed) or present(helper.aside):
                 other = helper.packed if present(helper.packed) else helper.aside
                 raise Problem(f"another form appeared; {keep_names((helper.plain, other))}")
+            os.fsync(partial_fd)
             if os.fstat(fd).st_nlink != 1 or not matches_descriptor(fd, helper.plain):
                 raise Skip(CHANGED)
             check_lease()
+            aside_attempted = True
             try:
                 set_aside(helper)
             except FileNotFoundError as error:
+                aside_attempted = False
                 raise Skip(CHANGED) from error
             except FileExistsError as error:
+                aside_attempted = False
                 raise Problem(f"{show_path(helper.aside)} already exists; both are kept") from error
-            aside_moved = True
             verify_step()
             wait_after_rename()
             verify_step(check_clash=True)
 
-            wanted, wanted_xattrs = os.fstat(fd), attributes_of(fd)
+            wanted = os.fstat(fd)
             if wanted.st_uid == os.geteuid() and (wanted.st_mode & 0o400) == 0:
                 raise Skip(CHANGED)
             try:
-                copy_attributes(fd, partial_fd, target_path=helper.packed_partial, atime_ns=helper.atime_ns)
+                wanted_xattrs = attributes_of(fd)
+            except PermissionError as error:
+                raise Skip(CHANGED) from error
+            try:
+                copy_attributes(fd, partial_fd, target_path=helper.packed_partial, atime_ns=helper.atime_ns,
+                                wanted=(wanted, wanted_xattrs))
             except Problem:
-                if not same_attributes(wanted, os.fstat(fd), wanted_xattrs, attributes_of(fd)):
+                try:
+                    unchanged = same_attributes(wanted, os.fstat(fd), wanted_xattrs, attributes_of(fd))
+                except PermissionError:
+                    unchanged = False
+                if not unchanged:
                     raise Skip(CHANGED)
                 raise
             os.fsync(partial_fd)
             verify_step(helper.packed_partial)
+            publish_attempted = True
             put_in_place(helper.packed_partial, helper.packed, helper.folder)
-            published = True
 
             packed_stat = verify_step(helper.packed)
             manifest.add("compressed", helper, digest[0], size=digest[1], compressed_size=packed_stat.st_size,
                          mode=stat.S_IMODE(packed_stat.st_mode), mtime_ns=packed_stat.st_mtime_ns, atime_ns=helper.atime_ns)
             packed_stat = verify_step(helper.packed)
             os.unlink(helper.aside)
-            unlinked = True
             sync_folder(helper.folder)
 
             try:
@@ -1126,26 +1148,31 @@ def compress(helper, options, manifest, files, holds, citations, max_remaining):
                 raise clash_problem(while_aside=False, orig_size=digest[1])
             return packed_stat.st_size, digest[1]
         except BaseException as error:
-            if not unlinked:
-                put_back, clash = put_aside_back(helper) if aside_moved else (False, False)
-                if not published:
-                    if partial_fd is not None and matches_descriptor(partial_fd, helper.packed_partial):
-                        os.unlink(helper.packed_partial)
-                        sync_folder(helper.folder)
-                else:
+            clash = False
+            try:
+                if aside_attempted and present(helper.aside):
+                    _, clash = put_aside_back(helper)
+                if partial_fd is not None and matches_descriptor(partial_fd, helper.packed_partial):
+                    os.unlink(helper.packed_partial)
+                    sync_folder(helper.folder)
+            finally:
+                original_kept = matches_descriptor(fd, helper.plain) or matches_descriptor(fd, helper.aside)
+                is_our_packed = partial_fd is not None and matches_descriptor(partial_fd, helper.packed)
+                if is_our_packed and original_kept:
                     with contextlib.suppress(OSError):
                         if hasattr(os, "removexattr"):
                             with contextlib.suppress(OSError):
                                 os.removexattr(partial_fd, "system.posix_acl_access")
                         os.fchmod(partial_fd, 0o600)
                         os.fsync(partial_fd)
-                    if manifest.whole > manifest_before and put_back:
-                        manifest.add("undone", helper, digest[0])
-                if clash and isinstance(error, (Skip, Problem)):
-                    raise clash_problem() from error
-                if published and isinstance(error, Skip):
-                    kept = keep_names((helper.plain, helper.packed)) if put_back else f"{show_path(helper.packed)} is kept"
-                    raise Problem(f"could not finish after publishing ({error}); {kept}") from error
+                if manifest.whole > manifest_before and matches_descriptor(fd, helper.plain):
+                    manifest.add("undone", helper, digest[0])
+            if clash and isinstance(error, (Skip, Problem)):
+                raise clash_problem() from error
+            has_packed = is_our_packed or (publish_attempted and present(helper.packed))
+            if has_packed and original_kept and isinstance(error, Skip):
+                kept = keep_names((helper.plain, helper.packed)) if matches_descriptor(fd, helper.plain) else f"{show_path(helper.packed)} is kept"
+                raise Problem(f"could not finish after publishing ({error}); {kept}") from error
             raise
         finally:
             if partial_fd is not None:
@@ -1192,7 +1219,7 @@ def restore(helper, manifest):
             finally:
                 os.close(plain_fd)
 
-        entry, partial_fd, published = manifest.compressed.get(helper.plain), None, False
+        entry, partial_fd = manifest.compressed.get(helper.plain), None
         try:
             try:
                 partial_fd = create(helper.plain_partial)
@@ -1212,10 +1239,12 @@ def restore(helper, manifest):
             if not matches_descriptor(partial_fd, helper.plain_partial):
                 raise Problem("its partial changed before publishing; the compressed file is kept")
             put_in_place(helper.plain_partial, helper.plain, helper.folder)
-            published = True
             in_place = os.fstat(partial_fd)
-            if (in_place.st_nlink < 1 or not os.path.samestat(expected_stat, in_place) or digest_descriptor(partial_fd) != digest
-                    or not same_attributes(expected_stat, in_place, expected_xattrs, attributes_of(partial_fd))):
+            try:
+                attrs_ok = same_attributes(expected_stat, in_place, expected_xattrs, attributes_of(partial_fd))
+            except PermissionError:
+                attrs_ok = False
+            if in_place.st_nlink < 1 or not os.path.samestat(expected_stat, in_place) or digest_descriptor(partial_fd) != digest or not attrs_ok:
                 raise Problem(f"the restored file changed before {show_path(helper.packed)} was removed; {both_kept}")
             if os.fstat(partial_fd).st_atime_ns != expected_stat.st_atime_ns and os.fstat(partial_fd).st_mtime_ns == expected_stat.st_mtime_ns:
                 with contextlib.suppress(OSError):
@@ -1228,7 +1257,7 @@ def restore(helper, manifest):
             sync_folder(helper.folder)
             return True
         finally:
-            if not published and partial_fd is not None and matches_descriptor(zst_fd, helper.packed) and matches_descriptor(partial_fd, helper.plain_partial):
+            if partial_fd is not None and matches_descriptor(zst_fd, helper.packed) and matches_descriptor(partial_fd, helper.plain_partial):
                 os.unlink(helper.plain_partial)
                 sync_folder(helper.folder)
             if partial_fd is not None:
@@ -1303,7 +1332,7 @@ def select(helper, options, holds, citations, manifest, files, act=True):
         raise Skip("not a plain file")
     if helper.atime_ns is None:
         helper.atime_ns = helper.seen.st_atime_ns
-    if helper.seen.st_nlink > 1 and not same_file(helper.plain, helper.aside):
+    if helper.seen.st_nlink > (2 if not act and same_file(helper.plain, helper.aside) else 1):
         raise Skip("with hard links")
     newest_allowed = time.time() - options.min_age_days * 86400
     if citations.include(helper):
@@ -1326,7 +1355,8 @@ def run_compress(options, data, projects, act):
     citations = Citations(options.places, manifest.path, data=data, projects=projects)
     report, done, total, saved, reached, helpers = Report(options.verbose), 0, 0, 0, False, []
     print(f"Records searched for cited transcripts: {', '.join(options.shown_places)}")
-    if not act and not files.available:
+    noted_leases = not act and not files.available
+    if noted_leases:
         print("Note: open files are not checked without Linux write leases.")
     for helper in sorted(find_helpers(projects).values(), key=lambda helper: (helper.mtime, helper.plain)):
         try:
@@ -1364,6 +1394,8 @@ def run_compress(options, data, projects, act):
             report.problem(helper, error)
         except FileNotFoundError:
             report.skip(helper, CHANGED)
+    if not act and not files.available and not noted_leases:
+        print("Note: open files are not checked without Linux write leases.")
     print(f"Compressed {count_files(done)}, saving {show_size(saved)}." if act
           else f"Would compress {count_files(done)}, {show_size(total)} before compression.")
     if report.skipped:

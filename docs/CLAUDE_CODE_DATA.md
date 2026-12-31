@@ -207,7 +207,7 @@ transcript `projects/<project>/<session>.jsonl`. It never selects a main
 transcript, the `.meta.json` and `.prefix.json` files beside a helper
 transcript, or anything in `tool-results/`, `workflows/`,
 `subagents/workflows/`, or a project's `memory/`. It does not follow symbolic
-links under the projects folder.
+links when finding or scanning transcripts under the projects folder.
 
 A transcript qualifies when its newest entry is at least 14 days old, by the
 entries' top-level `timestamp`. Without any timestamp, the file's modification
@@ -279,9 +279,10 @@ A short name can match more than you mean, which only holds more. The run
 stops when the app's records folder is missing or cannot be read, or no record
 has a `cwd`; the tool therefore does not work on a host without the desktop
 app. If an individual session record cannot be read or parsed (for example,
-while being written), the tool retries briefly; if it is still unreadable, it
-skips every transcript whose hold answer could depend on it and names the
-record, rather than treating it as unheld or stopping the run. Project holds
+while being written), the tool retries briefly; if it is still unreadable and
+any project is on hold, it skips every transcript whose hold answer could
+depend on it and names every unreadable record, rather than treating it as
+unheld or stopping the run. Project holds
 (the held-names file, the desktop app's session records, and the session's
 transcripts) are pre-checked before leasing each qualifying file and
 re-checked under the lease before the file is set aside, using the leased
@@ -341,13 +342,13 @@ and holds it through every step:
    session waits at most about a second);
 4. re-reads citations and project holds under the lease without reopening the
    leased file;
-5. confirms the original name, single hard link, and lease, renames the
-   original to `….jsonl.original` without replacing anything, waits 0.1 s,
-   confirms the set-aside name, single hard link, lease, and absence of a new
-   file under the old name, copies the original's owner, permissions, extended
-   attributes, and times read after the rename onto the partial, flushes the
-   partial, publishes it as `….jsonl.zst` without replacing anything, and
-   flushes the folder; and
+5. flushes the compressed partial, confirms the original name, single hard
+   link, and lease, renames the original to `….jsonl.original` without
+   replacing anything, waits 0.1 s, confirms the set-aside name, single hard
+   link, lease, and absence of a new file under the old name, reads the
+   original's owner, permissions, extended attributes, and times once after
+   the rename, copies them onto the partial, flushes the partial, publishes it
+   as `….jsonl.zst` without replacing anything, and flushes the folder; and
 6. writes and flushes `compressed` to `manifest.jsonl`, confirms the lease,
    single hard link, set-aside name, published `.zst` identity, matching
    attributes, and absence of a new file once more, deletes
@@ -357,16 +358,18 @@ and holds it through every step:
 If anything is wrong or in doubt before `….jsonl.zst` is published, `compress`
 puts `….jsonl.original` back under its old name before releasing the lease
 (never replacing another file), deletes its partial, and skips the file. If it
-happens after `….jsonl.zst` is published (a window of a few milliseconds),
-`compress` puts `….jsonl.original` back before releasing the lease, drops any
-POSIX access list on `….jsonl.zst` and sets it to mode `0600`, records
-`undone` in `manifest.jsonl` only if the original was put back, keeps both
-files, and reports the file as a problem with exit `1`. `compress` never
-deletes a published `.zst`. An interrupt after `….jsonl.original` is deleted
-leaves the `compressed` entry in place. If another process creates a new file
-under the old name while the original is set aside or just deleted, `compress`
-touches neither, names both (or all three) files on standard error, does not
-count that file as compressed, and exits `1`.
+happens after `….jsonl.zst` is published while the original is still on disk
+(a window of a few milliseconds), `compress` puts `….jsonl.original` back
+before releasing the lease, drops any POSIX access list on `….jsonl.zst` and
+sets it to mode `0600`, records `undone` in `manifest.jsonl` only if the
+original was put back, keeps both files, and either reports the file as a
+problem with exit `1` (on a per-file failure) or stops with exit `3` (on an
+interrupt or I/O error). `compress` never deletes a published `.zst`. An
+interrupt after `….jsonl.original` is deleted never changes `….jsonl.zst`'s
+mode or access list and leaves the `compressed` entry in place. If another
+process creates a new file under the old name while the original is set aside
+or just deleted, `compress` touches neither, names both (or all three) files
+on standard error, does not count that file as compressed, and exits `1`.
 
 `restore` holds `….jsonl.zst` open throughout. It writes `….jsonl.partial`,
 compares its hash with the manifest's, copies owner, permissions, extended
@@ -400,8 +403,8 @@ zstd -dc X.jsonl.zst | cat - X.jsonl     # earlier lines followed by later ones
 ```
 
 Only one run at a time uses a `projects/` folder (shared across `dry-run`,
-`compress`, `restore`, and the archiving procedure's commands) or writes a
-manifest.
+`compress`, and `restore` via an exclusive `flock` on `projects/`) or writes
+a manifest.
 
 `compress` runs only on Linux, where kernel exclusive file leases (`fcntl`
 `F_SETLEASE` with `F_WRLCK`) require `/proc/sys/fs/leases-enable` to be
@@ -430,6 +433,9 @@ Accepted limits:
 - An idle `O_PATH` descriptor does not conflict with `F_SETLEASE` (ordinary
   writers do not use one), and a lease holds only while the tool keeps
   checking within the kernel's `lease-break-time` limit.
+- If another process atomically replaces a transcript at the instant it is
+  set aside, the replacement is briefly moved to `.original` and moved right
+  back without losing bytes.
 
 `manifest.jsonl` in the state folder records every change with its path, hash,
 sizes, and times. It also holds the restore dates, so without it a restored
@@ -488,8 +494,8 @@ recovery note here.
 against made-up data in scratch folders, in the `python-checks` CI group on
 Linux and macOS (`compress` tests require Linux write leases; inode-reuse
 tests run on ext4 when a writable ext4 folder is available). It also cuts
-`compress` and `restore` off before and after every step that changes a file,
-and checks that nothing is lost.
+`compress` and `restore` (both single-file and both-forms) off before and after
+each file-changing step in the tool, and checks that nothing is lost.
 
 `tests/claude-data-disk-check.zsh` runs the check against fabricated data in
 a scratch home, in the `shell-bindings` CI group on Linux and macOS.
