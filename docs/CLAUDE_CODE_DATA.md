@@ -191,6 +191,7 @@ a schedule.
 claude-helper-transcripts dry-run                    # list what compress would change
 claude-helper-transcripts compress                   # compress, up to the size limit
 claude-helper-transcripts restore a0123456789abcdef  # put one back, by agent ID or path
+claude-helper-transcripts restore --all              # put every compressed one back
 ```
 
 A session keeps its own history when its helpers are compressed. But Claude
@@ -241,8 +242,8 @@ Each option has an environment variable for its default.
 | `-v`, `--verbose` | | | Also name each skipped file. |
 
 `CLAUDE_CONFIG_DIR` moves the data directory, as for the disk check. `restore`
-takes only `--state-dir`; it applies no hold, citation, age, or size rule,
-because you name what to restore.
+takes only `--state-dir` and either one or more targets or `--all`; it applies
+no hold, citation, age, or size rule, because you ask for what to restore.
 
 ### Projects on hold
 
@@ -304,6 +305,11 @@ they are history rather than records, and any command output that listed
 transcripts would count as a citation. Add the `projects` folder to search
 them.
 
+Citations are refreshed incrementally before each qualifying file is
+compressed and again before its original is deleted (including default places
+created during the run). A later `compress` run does not restore a helper that
+was already compressed before a citation was written; use `restore` for that.
+
 ### How it avoids losing anything
 
 For each file, `compress`:
@@ -311,12 +317,21 @@ For each file, `compress`:
 1. hashes the original and compresses it with `zstd` to `….jsonl.zst.partial`;
 2. decompresses that and compares the hash with the original's;
 3. gives it the original's owner, permissions, extended attributes, and times,
-   and the name `….jsonl.zst`;
-4. writes the manifest entry;
+   confirms the original's metadata and attributes have not changed, and gives
+   it the name `….jsonl.zst` (when finishing an interrupted run that already
+   left both forms with the same content, it updates `….jsonl.zst`'s
+   attributes to match the original);
+4. writes the manifest entry from `….jsonl.zst`'s mode and modification time;
 5. renames the original to `….jsonl.original`, so that nothing can newly open
-   it for writing under its old name; and
-6. deletes it only if no process has it open and its hash is still the same.
-   Otherwise it puts the original back and deletes the compressed file.
+   it for writing under its old name, and re-checks citations and project
+   holds; and
+6. confirms no process has it open, its content hash and attributes still
+   match `….jsonl.zst`, and it still has a single hard link, then deletes it
+   (on Linux, while holding an exclusive file lease on that same open file
+   descriptor). Otherwise it puts the original back and deletes the compressed
+   file. If another process created a new file under the old name while the
+   original was set aside, `compress` keeps both the new file and
+   `….jsonl.zst`, names the file on standard error, and exits `1`.
 
 `restore` writes `….jsonl.partial`, compares its hash with the manifest's,
 records the restore, and only then gives it its name and deletes the
@@ -334,9 +349,17 @@ a hold, and names an identical pair too. Such a pair stays while a rule
 protects the transcript; `restore` settles it at once. Only one run at a time
 changes files in a data directory or writes a manifest.
 
-On Linux, open files are found through `/proc`, which does not show the open
-files of other users' processes, or of a few protected ones of your own; a run
-says how many of yours it could not read.
+On Linux, open files are detected through kernel exclusive file leases
+(`fcntl` `F_SETLEASE` with `F_WRLCK`), which requires
+`/proc/sys/fs/leases-enable` to be non-zero. The kernel checks every process,
+including protected (`PR_SET_DUMPABLE=0`) and other users' processes, as well
+as shared memory mappings. If a lease cannot be acquired for any reason other
+than an open holder, the tool fails closed: it stops with exit `3` when leases
+are disabled or unsupported on the filesystem, or leaves the original
+untouched and reports it with exit `1` when a single file cannot be checked
+(for example, one owned by another user). An idle `O_PATH` descriptor does not
+conflict with `F_SETLEASE`, a Linux kernel limit; ordinary writers do not use
+one. On macOS, open files are checked with `lsof`.
 
 `manifest.jsonl` in the state folder records every change with its path, hash,
 sizes, and times. It also holds the restore dates, so without it a restored
@@ -345,6 +368,46 @@ the run.
 
 Exit status: `0` when done, `1` when done but some files need attention, `2`
 for a usage error, and `3` when any other failure stopped the run.
+
+### Reverting or removing the tool
+
+Before removing `~/.local/bin/claude-helper-transcripts` (for example, before
+reverting the change and adding `.local/bin/claude-helper-transcripts` to
+`home/.chezmoiremove`), restore every compressed helper transcript first:
+
+```shell
+claude-helper-transcripts restore --all
+```
+
+That verifies each file against `manifest.jsonl` and restores its access time
+and Linux extended attributes. You can remove
+`~/.local/state/claude-data/helper-transcripts` afterward if you no longer
+need the manifest.
+
+If the command is already gone while compressed helpers remain on disk, run
+the script from a Git commit that still has it for a full manifest-checked
+restore:
+
+```shell
+git show <commit>:home/private_dot_local/bin/executable_claude-helper-transcripts | \
+  python3 - restore --all
+```
+
+Or decompress them directly with `zstd`:
+
+```shell
+(cd "${CLAUDE_CONFIG_DIR:-$HOME/.claude}/projects" && \
+  find . -mindepth 4 -maxdepth 4 -type f \
+    -path './*/*/subagents/agent-*.jsonl.zst' ! -path './*/memory/*' \
+    -exec zstd -d --rm {} + </dev/null)
+```
+
+That command verifies `zstd`'s frame checksum, refuses to overwrite existing
+`.jsonl` files and leaves damaged `.jsonl.zst` files untouched (because stdin
+is `/dev/null` and `-f` is not passed), and keeps permissions and modification
+times; it does not restore access times or Linux extended attributes or check
+against `manifest.jsonl`. If reverting the tool while compressed helpers may
+still exist, keep a short recovery note here.
 
 ## Tests
 

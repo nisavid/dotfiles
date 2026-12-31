@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import contextlib
 import datetime
+import errno
 import importlib.machinery
 import importlib.util
 import io
@@ -60,14 +61,7 @@ def unpack(path: Path) -> bytes | None:
 
 
 class Case(unittest.TestCase):
-    # Looking through /proc for each file is slow on a busy host, and only some tests need it.
-    looks_for_open_files = False
-
     def setUp(self):
-        if not self.looks_for_open_files:
-            no_scan = mock.patch.object(tool.OpenFiles, "scan", lambda files: set())
-            no_scan.start()
-            self.addCleanup(no_scan.stop)
         scratch = tempfile.TemporaryDirectory(prefix="claude-helper-transcripts.")
         self.addCleanup(scratch.cleanup)
         self.addCleanup(self.unlock, Path(scratch.name))
@@ -452,6 +446,82 @@ class RoundTrip(Case):
         self.helper()
         self.run_tool("compress", "--state-dir", self.projects / PROJECT, code=2)
 
+    def test_restore_all_restores_every_compressed_helper_and_leftover(self):
+        first = self.helper("afirst0", session=SESSION)
+        second = self.helper("asecond0", session=OTHER_SESSION)
+        plain = self.helper("aplain0", days=1)
+        leftover_helper = self.helper("aleft0", days=1)
+        before = {p: (p.read_bytes(), p.stat()) for p in (first, second, plain, leftover_helper)}
+        self.run_tool("compress")
+        self.assertFalse(first.exists() or second.exists())
+        self.assertTrue(plain.exists() and leftover_helper.exists())
+        partial = self.packed(leftover_helper).with_name(leftover_helper.name + ".zst.partial")
+        partial.write_bytes(b"half")
+        self.run_tool("restore", "--all")
+        for path in (first, second):
+            self.assertTrue(path.exists())
+            self.assertFalse(self.packed(path).exists())
+            content, stat_before = before[path]
+            stat_after = path.stat()
+            self.assertEqual(path.read_bytes(), content)
+            self.assertEqual(
+                (stat_after.st_mode, stat_after.st_mtime_ns, stat_after.st_atime_ns),
+                (stat_before.st_mode, stat_before.st_mtime_ns, stat_before.st_atime_ns))
+        self.assertFalse(partial.exists())
+        self.assertEqual(plain.read_bytes(), before[plain][0])
+        self.assertEqual(leftover_helper.read_bytes(), before[leftover_helper][0])
+        self.run_tool("restore", "--all")
+        self.assertIn("No compressed helper transcripts found.", self.out)
+
+    def test_restore_all_reports_problems_while_restoring_other_helpers(self):
+        good = self.helper("agood0", session=SESSION)
+        damaged = self.helper("abad0", session=OTHER_SESSION)
+        good_bytes = good.read_bytes()
+        self.run_tool("compress")
+        self.packed(damaged).write_bytes(b"corrupt")
+        self.run_tool("restore", "--all", code=1)
+        self.assertTrue(good.exists())
+        self.assertEqual(good.read_bytes(), good_bytes)
+        self.assertFalse(damaged.exists())
+        self.assertEqual(self.packed(damaged).read_bytes(), b"corrupt")
+
+    def test_standalone_zstd_fallback_restores_without_the_tool(self):
+        normal = self.helper("anormal0", session=SESSION)
+        normal.chmod(0o604)
+        normal_bytes, normal_stat = normal.read_bytes(), normal.stat()
+        clash = self.helper("aclash0", session=OTHER_SESSION)
+        self.run_tool("compress")
+        clash.write_bytes(b'{"new": true}\n')
+        clash_packed = self.packed(clash).read_bytes()
+        corrupt = normal.parent / "agent-acorrupt0.jsonl.zst"
+        corrupt.write_bytes(b"not zstd")
+        memory_decoy = self.projects / PROJECT / "memory" / "subagents" / "agent-amem0.jsonl.zst"
+        memory_decoy.parent.mkdir(parents=True)
+        memory_decoy.write_bytes(self.packed(normal).read_bytes())
+        nested_decoy = normal.parent / "workflows" / "wf_1" / "agent-anest0.jsonl.zst"
+        nested_decoy.parent.mkdir(parents=True)
+        nested_decoy.write_bytes(self.packed(normal).read_bytes())
+
+        command = (
+            'cd "${CLAUDE_CONFIG_DIR:-$HOME/.claude}/projects" && '
+            "find . -mindepth 4 -maxdepth 4 -type f "
+            "-path './*/*/subagents/agent-*.jsonl.zst' ! -path './*/memory/*' "
+            "-exec zstd -d --rm {} + </dev/null"
+        )
+        result = subprocess.run(["sh", "-c", command], env=self.environment(),
+                                capture_output=True, text=True)
+        self.assertNotEqual(result.returncode, 0)
+        self.assertTrue(normal.exists())
+        self.assertFalse(self.packed(normal).exists())
+        self.assertEqual(normal.read_bytes(), normal_bytes)
+        self.assertEqual((normal.stat().st_mode, normal.stat().st_mtime_ns),
+                         (normal_stat.st_mode, normal_stat.st_mtime_ns))
+        self.assertEqual(clash.read_bytes(), b'{"new": true}\n')
+        self.assertEqual(self.packed(clash).read_bytes(), clash_packed)
+        self.assertEqual(corrupt.read_bytes(), b"not zstd")
+        self.assertTrue(memory_decoy.exists() and not memory_decoy.with_suffix("").exists())
+        self.assertTrue(nested_decoy.exists() and not nested_decoy.with_suffix("").exists())
+
 
 class Interrupted(Case):
     """Loss is ruled out by cutting a run off at every step that changes a file."""
@@ -501,14 +571,14 @@ class Interrupted(Case):
         self.assertIn(content, held, where)
 
     def every_cut(self, prepare, arguments, finish):
-        # Looking through every process at each step would take minutes on a busy host,
-        # and nothing has these files open.
-        fake = mock.patch.object(tool.OpenFiles, "holds", lambda files, name: False)
-        fake.start()
-        self.addCleanup(fake.stop)
-        fake = mock.patch.object(tool.OpenFiles, "held_at_start", lambda files, name: False)
-        fake.start()
-        self.addCleanup(fake.stop)
+        if not sys.platform.startswith("linux"):
+            # Running lsof at each step is slow on a busy host, and nothing has these files open.
+            fake = mock.patch.object(tool.OpenFiles, "holds", lambda files, name: False)
+            fake.start()
+            self.addCleanup(fake.stop)
+            fake = mock.patch.object(tool.OpenFiles, "held_at_start", lambda files, name: False)
+            fake.start()
+            self.addCleanup(fake.stop)
         for after in (False, True):
             step, more = 0, True
             while more:
@@ -676,14 +746,16 @@ class Interrupted(Case):
     def test_an_interrupt_at_the_last_check_puts_the_original_back(self):
         path = self.helper()
         content = path.read_bytes()
-        real = tool.OpenFiles.holds
+        real = tool.OpenFiles.lease
 
-        def interrupt(files, name):
+        @contextlib.contextmanager
+        def interrupt(files, name, **kwargs):
             if name.endswith(".original"):
                 raise KeyboardInterrupt
-            return real(files, name)
+            with real(files, name, **kwargs) as held:
+                yield held
 
-        with mock.patch.object(tool.OpenFiles, "holds", interrupt):
+        with mock.patch.object(tool.OpenFiles, "lease", interrupt):
             self.run_tool("compress", code=3)
         self.assertEqual(path.read_bytes(), content)
         self.assertFalse(Path(f"{path}.original").exists())
@@ -769,23 +841,122 @@ class ChangedMeanwhile(Case):
             self.packed(path).unlink()
 
     def test_entries_written_after_the_original_is_set_aside_are_kept(self):
+        for timing in ("lease", "digest", "sync_folder", "symlink", "both"):
+            with self.subTest(timing=timing):
+                shutil.rmtree(self.projects / PROJECT, ignore_errors=True)
+                shutil.rmtree(self.state, ignore_errors=True)
+                path = self.helper()
+                content = path.read_bytes()
+
+                def create_late():
+                    if timing == "symlink":
+                        path.symlink_to(self.scratch / "late-target.jsonl")
+                    else:
+                        self.append(path)
+
+                if timing == "both":
+                    self.run_tool("compress")
+                    path.write_bytes(content)
+
+                if timing in ("lease", "symlink", "both"):
+                    real = tool.OpenFiles.lease
+
+                    @contextlib.contextmanager
+                    def hook_lease(files, name, **kwargs):
+                        if name.endswith(".original"):
+                            create_late()
+                        with real(files, name, **kwargs) as held:
+                            yield held
+
+                    patch = mock.patch.object(tool.OpenFiles, "lease", hook_lease)
+                elif timing == "digest":
+                    real = tool.digest_descriptor
+                    calls = 0
+
+                    def hook_digest(descriptor):
+                        nonlocal calls
+                        calls += 1
+                        if calls == 2:
+                            create_late()
+                        return real(descriptor)
+
+                    patch = mock.patch.object(tool, "digest_descriptor", hook_digest)
+                else:
+                    real = tool.sync_folder
+                    created = False
+
+                    def hook_sync(folder):
+                        nonlocal created
+                        if not created and folder == str(path.parent) and not path.exists() and not Path(f"{path}.original").exists():
+                            created = True
+                            create_late()
+                        return real(folder)
+
+                    patch = mock.patch.object(tool, "sync_folder", hook_sync)
+
+                with patch:
+                    self.run_tool("compress", code=1)
+                self.assertIn("Compressed 0 files", self.out)
+                self.assertIn(path.name, self.err)
+                self.assertIn("another process made a file with its name", self.err)
+                self.assertEqual({p.name for p in path.parent.iterdir()}, {path.name, self.packed(path).name})
+                self.assertEqual(unpack(self.packed(path)), content)
+                if timing == "symlink":
+                    self.assertTrue(path.is_symlink())
+                    self.run_tool("restore", HELPER, code=1)
+                    self.assertTrue(path.is_symlink())
+                else:
+                    self.assertEqual(path.read_bytes(), b'{"more": 1}\n')
+                    self.run_tool("dry-run", code=1)
+                    self.run_tool("restore", HELPER, code=1)
+                    self.assertEqual(path.read_bytes(), b'{"more": 1}\n')
+                self.assertEqual(unpack(self.packed(path)), content)
+
+    def test_permissions_tightened_during_compression_keep_the_original(self):
+        for method in ("pack", "run_zstd", "copy_attributes", "put_in_place", "set_aside"):
+            with self.subTest(method=method):
+                shutil.rmtree(self.projects / PROJECT, ignore_errors=True)
+                shutil.rmtree(self.state, ignore_errors=True)
+                path = self.helper()
+                path.chmod(0o644)
+                content = path.read_bytes()
+                with self.change_at(method, lambda path=path: path.chmod(0o600)):
+                    self.run_tool("compress", "--verbose")
+                self.assertIn("changed", self.out)
+                self.assertEqual(stat.S_IMODE(path.stat().st_mode), 0o600)
+                self.assertEqual(path.read_bytes(), content)
+                self.assertEqual([p.name for p in path.parent.iterdir()], [path.name])
+        if os.geteuid() != 0:
+            shutil.rmtree(self.projects / PROJECT, ignore_errors=True)
+            shutil.rmtree(self.state, ignore_errors=True)
+            path = self.helper()
+            path.chmod(0o644)
+            content = path.read_bytes()
+            try:
+                with self.change_at("set_aside", lambda path=path: path.chmod(0o000)):
+                    self.run_tool("compress", "--verbose")
+                self.assertIn("changed", self.out)
+                self.assertEqual(stat.S_IMODE(path.stat().st_mode), 0o000)
+                self.assertEqual([p.name for p in path.parent.iterdir()], [path.name])
+            finally:
+                path.chmod(0o600)
+            self.assertEqual(path.read_bytes(), content)
+
+    def test_permissions_tightened_before_finishing_both_forms_update_packed_and_manifest(self):
         path = self.helper()
+        path.chmod(0o644)
         content = path.read_bytes()
-        real = tool.OpenFiles.holds
-
-        def write_late(files, name):
-            if name.endswith(".original"):
-                self.append(path)
-            return real(files, name)
-
-        with mock.patch.object(tool.OpenFiles, "holds", write_late):
-            self.run_tool("compress")
-        self.assertEqual(path.read_bytes(), b'{"more": 1}\n')
-        self.assertEqual(unpack(self.packed(path)), content)
-        self.run_tool("dry-run", code=1)
-        self.run_tool("restore", HELPER, code=1)
-        self.assertEqual(path.read_bytes(), b'{"more": 1}\n')
-        self.assertEqual(unpack(self.packed(path)), content)
+        self.run_tool("compress")
+        self.assertEqual(stat.S_IMODE(self.packed(path).stat().st_mode), 0o644)
+        path.write_bytes(content)
+        path.chmod(0o600)
+        self.run_tool("compress")
+        self.assertFalse(path.exists())
+        self.assertEqual(stat.S_IMODE(self.packed(path).stat().st_mode), 0o600)
+        self.assertEqual(self.manifest()[-1]["mode"], 0o600)
+        self.run_tool("restore", HELPER)
+        self.assertEqual(stat.S_IMODE(path.stat().st_mode), 0o600)
+        self.assertEqual(path.read_bytes(), content)
 
     def test_a_compression_that_does_not_round_trip_stops_the_run(self):
         path = self.helper()
@@ -804,8 +975,6 @@ class ChangedMeanwhile(Case):
 
 
 class OpenFile(Case):
-    looks_for_open_files = True
-
     def test_an_open_file_is_skipped(self):
         path = self.helper()
         for mode in ("r", "a"):
@@ -823,14 +992,212 @@ class OpenFile(Case):
     def test_a_file_opened_during_the_run_is_put_back(self):
         path = self.helper()
         content = path.read_bytes()
-        real = tool.OpenFiles.holds
-        with mock.patch.object(tool.OpenFiles, "holds",
-                               lambda files, name: name.endswith(".original") or real(files, name)):
-            self.run_tool("compress", "--verbose")
+        real = tool.set_aside
+        holder = []
+
+        def open_then_set_aside(helper):
+            proc = subprocess.Popen(
+                [sys.executable, "-c", "import sys; f = open(sys.argv[1], 'a'); print(flush=True); input()",
+                 str(path)], stdin=subprocess.PIPE, stdout=subprocess.PIPE)
+            proc.stdout.readline()
+            holder.append(proc)
+            return real(helper)
+
+        try:
+            with mock.patch.object(tool, "set_aside", open_then_set_aside):
+                self.run_tool("compress", "--verbose")
+        finally:
+            for proc in holder:
+                proc.communicate(b"\n")
         self.assertIn("open", self.out)
         self.assertEqual(path.read_bytes(), content)
         self.assertEqual([p.name for p in path.parent.iterdir()], [path.name])
         self.assertEqual([entry["action"] for entry in self.manifest()], ["compressed", "undone"])
+
+    @unittest.skipUnless(sys.platform.startswith("linux"), "Linux file leases")
+    def test_an_uninspectable_process_holding_a_file_is_skipped(self):
+        child_script = (
+            "import ctypes, mmap, os, sys\n"
+            "ctypes.CDLL('libc.so.6').prctl(4, 0, 0, 0, 0)\n"
+            "path, kind = sys.argv[1], sys.argv[2]\n"
+            "if kind == 'mmap':\n"
+            "    fd = os.open(path, os.O_RDWR)\n"
+            "    mm = mmap.mmap(fd, 0)\n"
+            "    os.close(fd)\n"
+            "    print(os.getpid(), flush=True)\n"
+            "    sys.stdin.readline()\n"
+            "    mm[0:4] = b'LATE'\n"
+            "    mm.flush()\n"
+            "    mm.close()\n"
+            "elif kind == 'fork':\n"
+            "    f = open(path, 'a')\n"
+            "    pid = os.fork()\n"
+            "    if pid == 0:\n"
+            "        print(os.getpid(), flush=True)\n"
+            "        sys.stdin.readline()\n"
+            "        f.write('{\"late\": true}\\n')\n"
+            "        f.flush()\n"
+            "        os._exit(0)\n"
+            "    f.close()\n"
+            "    os.waitpid(pid, 0)\n"
+            "else:\n"
+            "    f = open(path, kind)\n"
+            "    print(os.getpid(), flush=True)\n"
+            "    sys.stdin.readline()\n"
+            "    if kind != 'r':\n"
+            "        f.seek(0, os.SEEK_END)\n"
+            "        f.write('{\"late\": true}\\n')\n"
+            "        f.flush()\n"
+            "    f.close()\n"
+        )
+        for kind in ("a", "r+", "r", "fork", "mmap"):
+            with self.subTest(kind=kind):
+                shutil.rmtree(self.projects / PROJECT, ignore_errors=True)
+                shutil.rmtree(self.state, ignore_errors=True)
+                path = self.helper()
+                holder = subprocess.Popen(
+                    [sys.executable, "-c", child_script, str(path), kind],
+                    stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True)
+                try:
+                    pid = int(holder.stdout.readline().strip())
+                    if os.geteuid() != 0:
+                        with self.assertRaises(PermissionError):
+                            os.listdir(f"/proc/{pid}/fd")
+                    self.run_tool("dry-run", "--verbose")
+                    self.assertIn("open", self.out)
+                    self.assertIn("Would compress 0 files", self.out)
+                    self.assert_untouched(path, "open")
+                    self.assertFalse(self.packed(path).exists())
+                finally:
+                    holder.communicate("\n")
+                self.assertEqual(holder.returncode, 0)
+                if kind == "mmap":
+                    self.assertTrue(path.read_bytes().startswith(b"LATE"))
+                elif kind != "r":
+                    self.assertIn(b'{"late": true}\n', path.read_bytes())
+
+    @unittest.skipUnless(sys.platform.startswith("linux"), "Linux file leases")
+    def test_an_unrelated_uninspectable_process_does_not_block_compression(self):
+        path = self.helper()
+        content = path.read_bytes()
+        bystander = subprocess.Popen(
+            [sys.executable, "-c",
+             "import ctypes, os, sys; ctypes.CDLL('libc.so.6').prctl(4, 0, 0, 0, 0); "
+             "print(os.getpid(), flush=True); sys.stdin.readline()"],
+            stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True)
+        try:
+            pid = int(bystander.stdout.readline().strip())
+            if os.geteuid() != 0:
+                with self.assertRaises(PermissionError):
+                    os.listdir(f"/proc/{pid}/fd")
+            self.run_tool("compress")
+            self.assert_compressed(path, content)
+        finally:
+            bystander.communicate("\n")
+
+    @unittest.skipUnless(sys.platform.startswith("linux"), "Linux file leases")
+    def test_a_concurrent_lease_break_before_unlink_keeps_the_original(self):
+        for flags in (os.O_RDWR | os.O_NONBLOCK, os.O_RDONLY | os.O_NONBLOCK):
+            with self.subTest(flags=flags):
+                shutil.rmtree(self.projects / PROJECT, ignore_errors=True)
+                shutil.rmtree(self.state, ignore_errors=True)
+                path = self.helper()
+                content = path.read_bytes()
+                aside = f"{path}.original"
+                real = tool.digest_descriptor
+                calls = 0
+
+                def break_lease(descriptor):
+                    nonlocal calls
+                    calls += 1
+                    result = real(descriptor)
+                    if calls == 2:
+                        subprocess.run(
+                            [sys.executable, "-c",
+                             "import os, sys\n"
+                             "try:\n"
+                             "    os.close(os.open(sys.argv[1], int(sys.argv[2])))\n"
+                             "except OSError:\n"
+                             "    pass\n",
+                             aside, str(flags)],
+                            check=True)
+                    return result
+
+                with mock.patch.object(tool, "digest_descriptor", break_lease):
+                    self.run_tool("compress", "--verbose")
+                self.assertIn("open", self.out)
+                self.assertEqual(path.read_bytes(), content)
+                self.assertEqual([p.name for p in path.parent.iterdir()], [path.name])
+                self.assertEqual([entry["action"] for entry in self.manifest()], ["compressed", "undone"])
+
+    @unittest.skipUnless(sys.platform.startswith("linux"), "Linux file leases")
+    def test_lease_failures_and_late_hard_links_fail_closed(self):
+        path = self.helper()
+        content = path.read_bytes()
+        real_fcntl = tool.fcntl.fcntl
+
+        def unsupported(fd, cmd, *args):
+            if cmd == tool.F_SETLEASE:
+                raise OSError(errno.EOPNOTSUPP, "not supported")
+            return real_fcntl(fd, cmd, *args)
+
+        with mock.patch.object(tool.fcntl, "fcntl", unsupported):
+            self.run_tool("dry-run", code=3)
+            self.run_tool("compress", code=3)
+        self.assertEqual(path.read_bytes(), content)
+        self.assertFalse(self.packed(path).exists())
+
+        calls = 0
+
+        def unsupported_late(fd, cmd, *args):
+            nonlocal calls
+            if cmd == tool.F_SETLEASE and args == (tool.fcntl.F_WRLCK,):
+                calls += 1
+                if calls == 2:
+                    raise OSError(errno.EOPNOTSUPP, "not supported")
+            return real_fcntl(fd, cmd, *args)
+
+        with mock.patch.object(tool.fcntl, "fcntl", unsupported_late):
+            self.run_tool("compress", code=3)
+        self.assertEqual(path.read_bytes(), content)
+        self.assertFalse(Path(f"{path}.original").exists())
+        self.packed(path).unlink(missing_ok=True)
+        shutil.rmtree(self.state, ignore_errors=True)
+
+        def foreign_owner(fd, cmd, *args):
+            if cmd == tool.F_SETLEASE:
+                raise PermissionError(errno.EACCES, "denied")
+            return real_fcntl(fd, cmd, *args)
+
+        with mock.patch.object(tool.fcntl, "fcntl", foreign_owner):
+            self.run_tool("compress", code=1)
+        self.assertIn("cannot check whether a process has it open", self.err)
+        self.assertEqual(path.read_bytes(), content)
+        self.assertFalse(self.packed(path).exists())
+
+        with mock.patch("builtins.open", return_value=io.StringIO("0\n")):
+            with self.assertRaises(tool.Stop):
+                tool.OpenFiles("linux")
+
+        before = path.stat()
+        self.run_tool("dry-run")
+        after = path.stat()
+        self.assertEqual((after.st_atime_ns, after.st_mtime_ns, after.st_ctime_ns),
+                         (before.st_atime_ns, before.st_mtime_ns, before.st_ctime_ns))
+
+        real_set_aside = tool.set_aside
+        extra_link = self.scratch / "late-link"
+
+        def add_hard_link(helper):
+            os.link(path, extra_link)
+            return real_set_aside(helper)
+
+        with mock.patch.object(tool, "set_aside", add_hard_link):
+            self.run_tool("compress", "--verbose")
+        self.assertIn("changed", self.out)
+        self.assertEqual(path.read_bytes(), content)
+        self.assertFalse(self.packed(path).exists())
+        extra_link.unlink()
 
     @unittest.skipUnless(shutil.which("lsof"), "lsof is not installed")
     def test_lsof_finds_open_files_where_there_is_no_proc(self):
@@ -922,6 +1289,75 @@ class Cited(Case):
                 note.write_text(path.name)
                 self.assert_untouched(path, "cited", "--state-dir", state)
                 note.unlink()
+
+    def test_a_citation_written_mid_run_protects_later_helpers(self):
+        first = self.helper("a1111111", days=40)
+        second = self.helper("a2222222", days=30)
+        first_bytes, second_bytes = first.read_bytes(), second.read_bytes()
+        real_compress = tool.compress
+
+        def cite_second(helper, *args, **kwargs):
+            result = real_compress(helper, *args, **kwargs)
+            if helper.plain == str(first):
+                (self.records / "new-report.md").write_text(f"see {second.name}\n")
+            return result
+
+        with mock.patch.object(tool, "compress", cite_second):
+            self.run_tool("compress", "--verbose")
+        self.assert_compressed(first, first_bytes)
+        self.assertTrue(second.exists())
+        self.assertEqual(second.read_bytes(), second_bytes)
+        self.assertFalse(self.packed(second).exists())
+        self.assertIn("cited", self.out)
+
+        # A later compress run does not auto-restore an already compressed helper.
+        (self.records / "cite-first.md").write_text(f"see {first.name}\n")
+        self.run_tool("compress", "--verbose")
+        self.assertFalse(first.exists())
+        self.assertIn("already compressed", self.out)
+        self.run_tool("restore", "a1111111")
+        self.assertEqual(first.read_bytes(), first_bytes)
+
+    def test_a_citation_written_before_set_aside_keeps_the_original(self):
+        path = self.helper()
+        content = path.read_bytes()
+        real_set_aside = tool.set_aside
+
+        def cite_late(helper):
+            (self.records / "late-report.md").write_text(f"see {path.name}\n")
+            return real_set_aside(helper)
+
+        with mock.patch.object(tool, "set_aside", cite_late):
+            self.run_tool("compress", "--verbose")
+        self.assertIn("cited", self.out)
+        self.assertEqual(path.read_bytes(), content)
+        self.assertFalse(self.packed(path).exists())
+        self.assertEqual([entry["action"] for entry in self.manifest()], ["compressed", "undone"])
+
+    def test_a_default_place_created_mid_run_protects_later_helpers(self):
+        first = self.helper("a1111111", days=40)
+        second = self.helper("a2222222", days=30)
+        first_bytes, second_bytes = first.read_bytes(), second.read_bytes()
+        self.assertFalse((self.data / "plans").exists())
+        real_compress = tool.compress
+
+        def create_plan(helper, *args, **kwargs):
+            result = real_compress(helper, *args, **kwargs)
+            if helper.plain == str(first):
+                plan = self.data / "plans" / "new.md"
+                plan.parent.mkdir(parents=True, exist_ok=True)
+                plan.write_text(f"see {second.name}\n")
+            return result
+
+        with mock.patch.object(self, "argv", lambda command, *options: [
+                command, "--app-sessions", str(self.app), *options]), \
+                mock.patch.object(tool, "compress", create_plan):
+            self.run_tool("compress", "--verbose")
+        self.assert_compressed(first, first_bytes)
+        self.assertTrue(second.exists())
+        self.assertEqual(second.read_bytes(), second_bytes)
+        self.assertFalse(self.packed(second).exists())
+        self.assertIn("cited", self.out)
 
 
 class Held(Case):
@@ -1054,6 +1490,72 @@ class Held(Case):
         self.assertNotIn("widget", self.out + self.err)
         self.assertIn("1 of a project on hold", self.out)
 
+    def test_a_held_cwd_written_mid_run_protects_later_helpers(self):
+        held_line = json.dumps({"cwd": "/made-up/quiet-harbor"}) + "\n"
+        for mode in ("append_main", "new_sibling", "after_settle", "before_set_aside"):
+            with self.subTest(mode=mode):
+                shutil.rmtree(self.projects / PROJECT, ignore_errors=True)
+                shutil.rmtree(self.state, ignore_errors=True)
+                self.held.write_text("quiet harbor\n")
+                main = self.projects / PROJECT / f"{SESSION}.jsonl"
+                if mode in ("append_main", "new_sibling"):
+                    first = self.helper("a1111111", days=40)
+                    second = self.helper("a2222222", days=30)
+                    first_bytes, second_bytes = first.read_bytes(), second.read_bytes()
+                    real_compress = tool.compress
+
+                    def write_held(helper, *args, **kwargs):
+                        result = real_compress(helper, *args, **kwargs)
+                        if helper.plain == str(first):
+                            if mode == "append_main":
+                                with main.open("a") as stream:
+                                    stream.write(held_line)
+                            else:
+                                (first.parent / "agent-asibling0.jsonl").write_text(held_line)
+                        return result
+
+                    with mock.patch.object(tool, "compress", write_held):
+                        self.run_tool("compress", "--verbose")
+                    self.assert_compressed(first, first_bytes)
+                    self.assertTrue(second.exists())
+                    self.assertEqual(second.read_bytes(), second_bytes)
+                    self.assertFalse(self.packed(second).exists())
+                    self.assertIn("hold", self.out)
+                elif mode == "after_settle":
+                    path = self.helper("a1111111", days=40)
+                    content = path.read_bytes()
+                    (path.parent / f"{path.name}.zst.partial").write_bytes(b"half")
+                    real_select = tool.select
+
+                    def write_before_select(*args, **kwargs):
+                        with main.open("a") as stream:
+                            stream.write(held_line)
+                        return real_select(*args, **kwargs)
+
+                    with mock.patch.object(tool, "select", write_before_select):
+                        self.run_tool("compress", "--verbose")
+                    self.assertTrue(path.exists())
+                    self.assertEqual(path.read_bytes(), content)
+                    self.assertFalse(self.packed(path).exists())
+                    self.assertIn("hold", self.out)
+                else:
+                    path = self.helper("a1111111", days=40)
+                    content = path.read_bytes()
+                    real_set_aside = tool.set_aside
+
+                    def write_before_set_aside(helper):
+                        with main.open("a") as stream:
+                            stream.write(held_line)
+                        return real_set_aside(helper)
+
+                    with mock.patch.object(tool, "set_aside", write_before_set_aside):
+                        self.run_tool("compress", "--verbose")
+                    self.assertTrue(path.exists())
+                    self.assertEqual(path.read_bytes(), content)
+                    self.assertFalse(self.packed(path).exists())
+                    self.assertIn("hold", self.out)
+                    self.assertEqual([entry["action"] for entry in self.manifest()], ["compressed", "undone"])
+
 
 class Limit(Case):
     def test_a_run_stays_within_the_limit(self):
@@ -1107,6 +1609,7 @@ class Command(Case):
 
     def test_usage_errors(self):
         self.run_tool("restore", code=2)
+        self.run_tool("restore", "--all", HELPER, code=2)
         self.run_tool("compress", "surplus", code=2)
         with mock.patch.object(self, "argv", lambda command: []):
             self.run_tool("", code=2)
