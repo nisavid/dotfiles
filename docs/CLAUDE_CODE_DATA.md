@@ -277,7 +277,10 @@ So `Example Project` matches `example-project` and `example__project`, but not
 A short name can match more than you mean, which only holds more. The run
 stops when the app's records are missing or cannot be read, or none has a
 `cwd`; the tool therefore does not work on a host without the desktop app.
-Its output counts held files but names them only with `--verbose`.
+Project holds (the held-names file, the desktop app's session records, and
+the session's transcripts) are re-checked before each qualifying file is
+compressed and again inside the lease after hashing, before its original is
+deleted. Its output counts held files but names them only with `--verbose`.
 
 ### Citations
 
@@ -306,9 +309,10 @@ transcripts would count as a citation. Add the `projects` folder to search
 them.
 
 Citations are refreshed incrementally before each qualifying file is
-compressed and again before its original is deleted (including default places
-created during the run). A later `compress` run does not restore a helper that
-was already compressed before a citation was written; use `restore` for that.
+compressed and again inside the lease after hashing, before its original is
+deleted (including default places created during the run). A later `compress`
+run does not restore a helper that was already compressed before a citation
+was written; use `restore` for that.
 
 ### How it avoids losing anything
 
@@ -318,26 +322,39 @@ For each file, `compress`:
 2. decompresses that and compares the hash with the original's;
 3. gives it the original's owner, permissions, extended attributes, and times,
    confirms the original's metadata and attributes have not changed, and gives
-   it the name `….jsonl.zst` (when finishing an interrupted run that already
-   left both forms with the same content, it updates `….jsonl.zst`'s
-   attributes to match the original);
-4. writes the manifest entry from `….jsonl.zst`'s mode and modification time;
-5. renames the original to `….jsonl.original`, so that nothing can newly open
-   it for writing under its old name, and re-checks citations and project
-   holds; and
-6. confirms no process has it open, its content hash and attributes still
-   match `….jsonl.zst`, and it still has a single hard link, then deletes it
-   (on Linux, while holding an exclusive file lease on that same open file
-   descriptor). Otherwise it puts the original back and deletes the compressed
-   file. If another process created a new file under the old name while the
-   original was set aside, `compress` keeps both the new file and
-   `….jsonl.zst`, names the file on standard error, and exits `1`.
+   it the name `….jsonl.zst` (skipped when finishing an interrupted run that
+   already left both forms with the same content);
+4. renames the original to `….jsonl.original`, so that nothing can newly open
+   it for writing under its old name;
+5. opens it (on Linux, under an exclusive file lease on that same open
+   descriptor), confirms no process has it open, confirms its content hash,
+   single hard link, and unchanged metadata, and re-checks citations and
+   project holds (the held-names file, desktop app records, and session
+   transcripts) after hashing; when finishing an interrupted pair, it updates
+   `….jsonl.zst`'s attributes to match the original only if the original has
+   not changed; and
+6. writes the manifest entry from `….jsonl.zst`'s mode and modification time,
+   confirms the lease, single hard link, and unchanged attributes one last
+   time, and deletes `….jsonl.original`.
+
+If any check or step fails before `….jsonl.original` is deleted (whether
+skipped, reported as a problem, interrupted, or stopped), `compress` puts
+`….jsonl.original` back under its old name, deletes `….jsonl.zst` if this run
+created it and the original is still intact on disk (leaving a pre-existing
+`….jsonl.zst` from an interrupted pair in place), and appends an `undone`
+entry if the manifest entry was already written. If another process created a
+new file under the old name while the original was set aside, `compress` keeps
+both the new file and `….jsonl.original` (or `….jsonl.zst` once the original
+was deleted), names the file on standard error, and exits `1`.
 
 `restore` writes `….jsonl.partial`, compares its hash with the manifest's,
+copies owner, permissions, extended attributes, and modification time from
+`….jsonl.zst` (so tightening permissions on `….jsonl.zst` after compression
+stays tightened on restore) and access time from the manifest when present,
 records the restore, and only then gives it its name and deletes the
-compressed file. Content, modification time, access time, and permissions come
-back as they were. Without a manifest entry, `zstd`'s own checksum is the
-check. On macOS, extended attributes and access control lists are not kept.
+compressed file. Without a manifest entry, `zstd`'s own checksum is the check
+and access time comes from `….jsonl.zst`. On macOS, extended attributes and
+access control lists are not kept.
 
 The next run recognizes what an interrupted run left. It puts back a
 transcript that was set aside, removes a partial file only while its source is
@@ -354,12 +371,20 @@ On Linux, open files are detected through kernel exclusive file leases
 `/proc/sys/fs/leases-enable` to be non-zero. The kernel checks every process,
 including protected (`PR_SET_DUMPABLE=0`) and other users' processes, as well
 as shared memory mappings. If a lease cannot be acquired for any reason other
-than an open holder, the tool fails closed: it stops with exit `3` when leases
-are disabled or unsupported on the filesystem, or leaves the original
-untouched and reports it with exit `1` when a single file cannot be checked
-(for example, one owned by another user). An idle `O_PATH` descriptor does not
-conflict with `F_SETLEASE`, a Linux kernel limit; ordinary writers do not use
-one. On macOS, open files are checked with `lsof`.
+than an open holder, or if a single helper file or session transcript cannot
+be read, the tool fails closed: it stops with exit `3` when leases are
+disabled or unsupported on the filesystem, or leaves the original untouched
+and reports it with exit `1` when a single file cannot be read or checked (for
+example, one owned by another user or set to mode `000`), removing any
+`….jsonl.zst` this run created once the original is back. Two Linux kernel
+limits remain: an idle `O_PATH` descriptor does not conflict with `F_SETLEASE`
+(ordinary writers do not use one), and a blocking open targeting the set-aside
+`….jsonl.original` path directly in the microsecond window between the final
+`F_GETLEASE` check and `unlink` blocks in lease break and receives the
+unlinked inode once the lease is released (this cannot happen for pre-existing
+holders and requires knowing the `.original` name). On macOS, open files are
+checked with `lsof` before opening the file, which is not atomic: a process
+that opens the set-aside file after `lsof` runs is not caught.
 
 `manifest.jsonl` in the state folder records every change with its path, hash,
 sizes, and times. It also holds the restore dates, so without it a restored
@@ -405,9 +430,12 @@ Or decompress them directly with `zstd`:
 That command verifies `zstd`'s frame checksum, refuses to overwrite existing
 `.jsonl` files and leaves damaged `.jsonl.zst` files untouched (because stdin
 is `/dev/null` and `-f` is not passed), and keeps permissions and modification
-times; it does not restore access times or Linux extended attributes or check
-against `manifest.jsonl`. If reverting the tool while compressed helpers may
-still exist, keep a short recovery note here.
+times; it does not restore access times or Linux extended attributes, check
+against `manifest.jsonl`, or rename back any lone `agent-….jsonl.original`
+left by an interrupted run (rename those back by hand if no `.jsonl` exists
+beside them, or use the `git show` command above, which recovers them). If
+reverting the tool while compressed helpers may still exist, keep a short
+recovery note here.
 
 ## Tests
 

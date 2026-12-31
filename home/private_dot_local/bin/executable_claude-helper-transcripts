@@ -168,11 +168,62 @@ def digest_of(chunks):
     return digest.hexdigest(), size
 
 
+def stat_signature(status):
+    return (status.st_dev, status.st_ino, status.st_size, status.st_mtime_ns, status.st_ctime_ns)
+
+
+def same_inode(path, expected):
+    try:
+        status = os.lstat(path)
+    except FileNotFoundError:
+        return False
+    return (status.st_dev, status.st_ino) == (expected.st_dev, expected.st_ino)
+
+
+def same_file_state(path, expected):
+    try:
+        return file_state(os.lstat(path)) == file_state(expected)
+    except FileNotFoundError:
+        return False
+
+
+def read_stable(path):
+    """Read path and return (bytes, stable_signature_or_None)."""
+    before = os.stat(path)
+    sig = stat_signature(before)
+    for _ in range(3):
+        with open(path, "rb") as stream:
+            opened = os.fstat(stream.fileno())
+            data = stream.read()
+        after = os.stat(path)
+        after_sig = stat_signature(after)
+        if stat_signature(opened) == sig and len(data) == before.st_size and after_sig == sig:
+            return data, sig
+        before, sig = after, after_sig
+    return data, None
+
+
+def read_descriptor_chunks(descriptor):
+    os.lseek(descriptor, 0, os.SEEK_SET)
+    try:
+        while chunk := os.read(descriptor, CHUNK):
+            yield chunk
+    finally:
+        os.lseek(descriptor, 0, os.SEEK_SET)
+
+
+def lines_of_descriptor(descriptor):
+    rest = b""
+    for chunk in read_descriptor_chunks(descriptor):
+        parts = (rest + chunk).splitlines(keepends=True)
+        rest = b"" if parts[-1].endswith(b"\n") else parts.pop()
+        yield from parts
+    if rest:
+        yield rest
+
+
 def digest_descriptor(descriptor):
-    os.lseek(descriptor, 0, os.SEEK_SET)
-    result = digest_of(iter(lambda: os.read(descriptor, CHUNK), b""))
-    os.lseek(descriptor, 0, os.SEEK_SET)
-    return result
+    return digest_of(read_descriptor_chunks(descriptor))
 
 
 def digest_file(path):
@@ -293,50 +344,89 @@ def plain_words(text):
 def read_held_names(path):
     shown = show_path(path)
     try:
-        with open(path, encoding="utf-8-sig") as stream:
-            lines = [line.strip() for line in stream]
+        raw, stable_sig = read_stable(path)
+        lines = [line.strip() for line in raw.decode("utf-8-sig").splitlines()]
     except (OSError, UnicodeError) as error:
         raise Stop(f"cannot read the held project names in {shown}: {error.__class__.__name__}") from error
     lines = [line for line in lines if line and not line.startswith("#")]
     if [line.casefold() for line in lines] == ["none"]:
-        return []
+        return [], stable_sig
     names = [plain_words(line) for line in lines]
     if not names or not all(names):
         raise Stop(f"{shown} has {'a line without a name' if names else 'no names'};"
                    " list one project name per line, or the single line none")
-    return names
+    return names, stable_sig
 
 
 class Holds:
     """Which sessions belong to a project on hold."""
 
-    def __init__(self, names, app_sessions):
-        self.names = names
-        # Claude Code writes a folder name with - for all but ASCII letters and digits.
-        self.folder_names = names + [
-            name for name in (re.sub(r"[^a-z0-9]+", " ", name).strip() for name in names) if name]
+    def __init__(self, names_path, app_sessions):
+        self.names_path = names_path
+        self.app_sessions = app_sessions
+        self.names_sig = None
+        self.names = []
+        self.folder_names = []
+        self.app_files = {}
         self.sessions, self.cwds, self.held = set(), set(), set()
         self.clean = {}
-        self.read_app_sessions(app_sessions)
+        self.refresh()
 
     def match(self, text):
         words = plain_words(text)
         return any(name in words for name in self.names)
 
-    def read_app_sessions(self, root):
-        shown = show_path(root)
-        found = False
+    def refresh(self):
+        names_changed = False
+        try:
+            current_sig = stat_signature(os.stat(self.names_path))
+        except OSError:
+            current_sig = None
+        if current_sig is None or current_sig != self.names_sig:
+            new_names, self.names_sig = read_held_names(self.names_path)
+            if new_names != self.names:
+                names_changed = True
+                self.names = new_names
+                # Claude Code writes a folder name with - for all but ASCII letters and digits.
+                self.folder_names = new_names + [
+                    name for name in (re.sub(r"[^a-z0-9]+", " ", name).strip() for name in new_names) if name]
+        app_changed = self.refresh_app_sessions()
+        if names_changed or app_changed:
+            sessions, cwds = set(), set()
+            for _, record_cwds, session_ids in self.app_files.values():
+                if any(self.match(cwd) for cwd in record_cwds):
+                    cwds.update(record_cwds[:1])
+                    sessions.update(session_ids)
+            if names_changed or cwds - self.cwds:
+                self.clean.clear()
+            self.sessions, self.cwds = sessions, cwds
+
+    def refresh_app_sessions(self):
+        shown = show_path(self.app_sessions)
+        seen = set()
+        changed = False
 
         def fail(error):
             raise Stop(f"cannot read the desktop app's session records in {shown}: {error.__class__.__name__}")
 
-        for folder, _, files in os.walk(root, onerror=fail):
+        for folder, _, files in os.walk(self.app_sessions, onerror=fail):
             for name in files:
                 if not (name.startswith("local_") and name.endswith(".json")):
                     continue
+                path = os.path.join(folder, name)
                 try:
-                    with open(os.path.join(folder, name), "rb") as stream:
-                        record = json.loads(stream.read())
+                    sig = stat_signature(os.stat(path))
+                except FileNotFoundError:
+                    continue
+                except OSError as error:
+                    fail(error)
+                cached = self.app_files.get(path)
+                if cached is not None and cached[0] == sig:
+                    seen.add(path)
+                    continue
+                try:
+                    raw, stable_sig = read_stable(path)
+                    record = json.loads(raw)
                 except FileNotFoundError:
                     continue
                 except (OSError, ValueError, RecursionError) as error:
@@ -344,30 +434,39 @@ class Holds:
                 if not isinstance(record, dict):
                     fail(ValueError())
                 cwds = [record[key] for key in ("cwd", "originCwd") if isinstance(record.get(key), str)]
-                found = found or bool(cwds)
-                if any(self.match(cwd) for cwd in cwds):
-                    self.cwds.update(cwds[:1])
-                    for key, value in record.items():
-                        if "sessionid" in key.casefold():
-                            self.sessions.update(UUID.findall(json.dumps(value)))
-        if not found:
+                session_ids = set()
+                for key, value in record.items():
+                    if "sessionid" in key.casefold():
+                        session_ids.update(UUID.findall(json.dumps(value)))
+                self.app_files[path] = (stable_sig, cwds, session_ids)
+                seen.add(path)
+                changed = True
+        removed = self.app_files.keys() - seen
+        if removed:
+            for path in removed:
+                del self.app_files[path]
+            changed = True
+        if not any(cwds for _, cwds, _ in self.app_files.values()):
             raise Stop(f"no session record of the desktop app in {shown} has a cwd")
+        return changed
 
-    def covers(self, helper):
+    def covers(self, helper, leased=None):
+        self.refresh()
         key = helper.session_folder
         if key in self.held:
             return True
-        if self.examine(helper):
+        if self.examine(helper, leased=leased):
             self.held.add(key)
             return True
         return False
 
-    def examine(self, helper):
+    def examine(self, helper, leased=None):
         if not self.names:
             return False
         folder = plain_words(helper.project)
         if any(name in folder for name in self.folder_names) or helper.session in self.sessions:
             return True
+        leased_key, leased_fd = leased if leased is not None else (None, None)
         for path in session_transcripts(helper):
             try:
                 before = os.lstat(path)
@@ -376,18 +475,21 @@ class Holds:
             if not stat.S_ISREG(before.st_mode):
                 continue
             file_key = (before.st_dev, before.st_ino)
-            signature = (before.st_size, before.st_mtime_ns, before.st_ctime_ns)
+            signature = stat_signature(before)
             if self.clean.get(file_key) == signature:
                 continue
-            for cwd in cwds_in(path):
-                if cwd in self.cwds or self.match(cwd):
-                    return True
+            descriptor = leased_fd if file_key == leased_key else None
+            try:
+                for cwd in cwds_in(path, descriptor=descriptor):
+                    if cwd in self.cwds or self.match(cwd):
+                        return True
+            except PermissionError as error:
+                raise Problem("a transcript of its session cannot be read; it is left as it is") from error
             try:
                 after = os.lstat(path)
             except FileNotFoundError:
                 continue
-            if ((after.st_dev, after.st_ino) == file_key
-                    and (after.st_size, after.st_mtime_ns, after.st_ctime_ns) == signature):
+            if stat_signature(after) == signature:
                 self.clean[file_key] = signature
         return False
 
@@ -410,15 +512,19 @@ def session_transcripts(helper):
                 yield path
 
 
-def cwds_in(path):
+def cwds_in(path, descriptor=None):
     seen = set()
     try:
-        if path.endswith(".zst"):
-            lines = unpacked_lines_or_chunks(path, lines=True)
+        if descriptor is not None:
+            for line in lines_of_descriptor(descriptor):
+                seen.update(CWD.findall(line))
+        elif path.endswith(".zst"):
+            for line in unpacked_lines_or_chunks(path, lines=True):
+                seen.update(CWD.findall(line))
         else:
-            lines = os.fdopen(open_for_reading(path), "rb")
-        for line in lines:
-            seen.update(CWD.findall(line))
+            with os.fdopen(open_for_reading(path), "rb") as stream:
+                for line in stream:
+                    seen.update(CWD.findall(line))
     except FileNotFoundError:
         return
     for value in seen:
@@ -448,7 +554,7 @@ class Citations:
         others = [os.path.join(self.data, "plans"), os.path.join(os.path.expanduser("~"), "Documents")]
         return [place for place in memories + others if present(place)]
 
-    def refresh(self):
+    def refresh(self, leased=None):
         try:
             self.manifest = os.stat(self.manifest_path) if present(self.manifest_path) else None
         except FileNotFoundError:
@@ -457,7 +563,7 @@ class Citations:
         changed = False
         for place in self.current_places():
             try:
-                changed |= self.search(place, seen)
+                changed |= self.search(place, seen, leased)
             except FileNotFoundError as error:
                 if self.explicit is not None or present(place):
                     raise Stop(f"cannot search {show_path(error.filename or place)} for cited transcripts:"
@@ -476,9 +582,9 @@ class Citations:
                 found.update(mentions)
             self.mentions = sorted(found)
 
-    def search(self, place, seen):
+    def search(self, place, seen, leased):
         if not stat.S_ISDIR(os.stat(place).st_mode):
-            return self.search_file(place, seen)
+            return self.search_file(place, seen, leased)
 
         def fail(error):
             if not isinstance(error, FileNotFoundError):
@@ -487,33 +593,52 @@ class Citations:
         changed = False
         for folder, _, files in os.walk(place, onerror=fail):
             for name in files:
-                changed |= self.search_file(os.path.join(folder, name), seen)
+                changed |= self.search_file(os.path.join(folder, name), seen, leased)
         return changed
 
-    def search_file(self, path, seen):
+    @staticmethod
+    def _scan_chunks(chunks, found):
+        total = 0
+        rest = b""
+        for chunk in chunks:
+            total += len(chunk)
+            text = rest + chunk
+            found.update(MENTION.findall(text))
+            # A name can go on in the next chunk.
+            end = text[-1024:]
+            rest = end[len(end.rstrip(NAME_BYTES)):]
+        return total
+
+    def search_file(self, path, seen, leased=None):
         try:
-            status = os.stat(path)
-            if not stat.S_ISREG(status.st_mode) or (self.manifest and os.path.samestat(status, self.manifest)):
+            before = os.stat(path)
+            if not stat.S_ISREG(before.st_mode) or (self.manifest and os.path.samestat(before, self.manifest)):
                 return False
-            signature = (status.st_dev, status.st_ino, status.st_size, status.st_mtime_ns, status.st_ctime_ns)
+            signature = stat_signature(before)
             cached = self.cache.get(path)
             if cached is not None and cached[0] == signature:
                 seen.add(path)
                 return False
             found = set()
-            with open(path, "rb") as stream:
-                rest = b""
-                while True:
-                    chunk = stream.read(CHUNK)
-                    text = rest + chunk
-                    found.update(MENTION.findall(text))
-                    if not chunk:
-                        break
-                    # A name can go on in the next chunk.
-                    end = text[-1024:]
-                    rest = end[len(end.rstrip(NAME_BYTES)):]
+            stable_sig = None
+            for _ in range(3):
+                if leased is not None and (before.st_dev, before.st_ino) == leased[0]:
+                    total = self._scan_chunks(read_descriptor_chunks(leased[1]), found)
+                    opened_sig = stat_signature(os.fstat(leased[1]))
+                else:
+                    with open(path, "rb") as stream:
+                        opened_sig = stat_signature(os.fstat(stream.fileno()))
+                        total = self._scan_chunks(iter(lambda: stream.read(CHUNK), b""), found)
+                after = os.stat(path)
+                if not stat.S_ISREG(after.st_mode):
+                    return False
+                after_sig = stat_signature(after)
+                if opened_sig == signature and total == before.st_size and after_sig == signature:
+                    stable_sig = signature
+                    break
+                before, signature = after, after_sig
             seen.add(path)
-            self.cache[path] = (signature, found)
+            self.cache[path] = (stable_sig, found)
             return True
         except FileNotFoundError:
             return False
@@ -567,26 +692,12 @@ class OpenFiles:
         Yield (descriptor, check_lease), where check_lease raises Skip(OPEN) if
         the exclusive lease is no longer held.
         """
-        if self.lsof:
-            if self.holds(path):
-                raise Skip(OPEN)
-            try:
-                descriptor = open_for_reading(path)
-            except OSError as error:
-                if error.errno == errno.ELOOP:
-                    raise Skip(CHANGED) from error
-                raise
-            try:
-                status = os.fstat(descriptor)
-                if not stat.S_ISREG(status.st_mode) or (single_link and status.st_nlink != 1):
-                    raise Skip(CHANGED)
-                yield descriptor, lambda: None
-            finally:
-                os.close(descriptor)
-            return
-
+        if self.lsof and self.holds(path):
+            raise Skip(OPEN)
         try:
             descriptor = open_for_reading(path)
+        except PermissionError as error:
+            raise Problem("cannot be read; it is left as it is") from error
         except OSError as error:
             if error.errno == errno.ELOOP:
                 raise Skip(CHANGED) from error
@@ -597,6 +708,9 @@ class OpenFiles:
             status = os.fstat(descriptor)
             if not stat.S_ISREG(status.st_mode) or (single_link and status.st_nlink != 1):
                 raise Skip(CHANGED)
+            if self.lsof:
+                yield descriptor, lambda: None
+                return
             previous = signal.signal(signal.SIGIO, signal.SIG_IGN)
             try:
                 fcntl.fcntl(descriptor, F_SETLEASE, fcntl.F_WRLCK)
@@ -649,7 +763,15 @@ def last_entry_time(path):
     a timestamp cannot be read, so that a transcript is never taken for older than it is.
     """
     newest, unsure = None, False
-    with os.fdopen(open_for_reading(path), "rb") as stream:
+    try:
+        descriptor = open_for_reading(path)
+    except PermissionError as error:
+        raise Problem("cannot be read; it is left as it is") from error
+    except OSError as error:
+        if error.errno == errno.ELOOP:
+            raise Skip(CHANGED) from error
+        raise
+    with os.fdopen(descriptor, "rb") as stream:
         modified = os.fstat(stream.fileno()).st_mtime
         for line in stream:
             if not line.strip():
@@ -756,22 +878,27 @@ def same_attributes(first, second, first_xattrs, second_xattrs):
             and first_xattrs == second_xattrs)
 
 
-def copy_attributes(source, target, mode, mtime_ns, atime_ns):
-    """Give target the owner, permissions, extended attributes and times of the original."""
-    wanted, given = os.stat(source), os.stat(target)
+def copy_attributes(source, target, atime_ns=None):
+    """Give target the owner, permissions, extended attributes and times of source."""
+    wanted, given = os.lstat(source), os.lstat(target)
     try:
         if (wanted.st_uid, wanted.st_gid) != (given.st_uid, given.st_gid):
             os.chown(target, wanted.st_uid, wanted.st_gid)
+        source_xattrs = attributes_of(source)
         # A new file can inherit an access list that the original does not have.
-        for name in attributes_of(target).keys() - attributes_of(source).keys():
+        for name in attributes_of(target).keys() - source_xattrs.keys():
             os.removexattr(target, name)
         shutil.copystat(source, target)
-        os.chmod(target, mode)
-        os.utime(target, ns=(atime_ns, mtime_ns))
-        given = os.stat(target)
-        same = ((wanted.st_uid, wanted.st_gid, mode, mtime_ns)
-                == (given.st_uid, given.st_gid, stat.S_IMODE(given.st_mode), given.st_mtime_ns)
-                and attributes_of(source) == attributes_of(target))
+        wanted = os.lstat(source)
+        os.utime(target, ns=(wanted.st_atime_ns if atime_ns is None else atime_ns,
+                             wanted.st_mtime_ns))
+        os.chmod(target, stat.S_IMODE(wanted.st_mode))
+        after = os.lstat(source)
+        if stat.S_IMODE(after.st_mode) != stat.S_IMODE(wanted.st_mode):
+            os.chmod(target, stat.S_IMODE(after.st_mode))
+            wanted = after
+        given = os.lstat(target)
+        same = same_attributes(wanted, given, attributes_of(source), attributes_of(target))
     except PermissionError:
         same = False
     if not same:
@@ -799,10 +926,22 @@ def discard(path):
 
 def pack(helper):
     """Write and check the compressed form. Return the original's digest and size."""
-    source = open_for_reading(helper.plain)
+    before = helper.seen
+    try:
+        source = open_for_reading(helper.plain)
+    except FileNotFoundError as error:
+        raise Skip(CHANGED) from error
+    except PermissionError as error:
+        if not same_file_state(helper.plain, before):
+            raise Skip(CHANGED) from error
+        raise Problem("cannot be read; it is left as it is") from error
+    except OSError as error:
+        if error.errno == errno.ELOOP:
+            raise Skip(CHANGED) from error
+        raise
     try:
         digest, size = digest_descriptor(source)
-        now, before = os.fstat(source), helper.seen
+        now = os.fstat(source)
         if file_state(now) != file_state(before) or size != before.st_size:
             raise Skip(CHANGED)
         target = create(helper.packed_partial)
@@ -822,13 +961,22 @@ def pack(helper):
             if digest_descriptor(source) != (digest, size):
                 raise Skip(CHANGED)
             raise Stop(f"zstd did not reproduce {show_path(helper.plain)}, which is kept")
-        if file_state(os.lstat(helper.plain)) != file_state(before):
+        if not same_file_state(helper.plain, before):
             raise Skip(CHANGED)
-        copy_attributes(helper.plain, helper.packed_partial,
-                        stat.S_IMODE(before.st_mode), before.st_mtime_ns, helper.atime_ns)
-        if (file_state(os.lstat(helper.plain)) != file_state(before)
-                or attributes_of(helper.plain) != attributes_of(helper.packed_partial)):
-            raise Skip(CHANGED)
+        try:
+            copy_attributes(helper.plain, helper.packed_partial, helper.atime_ns)
+        except Problem:
+            if not same_file_state(helper.plain, before):
+                raise Skip(CHANGED)
+            raise
+        try:
+            if (not same_file_state(helper.plain, before)
+                    or attributes_of(helper.plain) != attributes_of(helper.packed_partial)):
+                raise Skip(CHANGED)
+        except PermissionError as error:
+            if not same_file_state(helper.plain, before):
+                raise Skip(CHANGED) from error
+            raise Problem("its owner, permissions or times cannot be kept, so it is left as it is") from error
         put_in_place(helper.packed_partial, helper.packed, helper.folder)
         return digest, size
     except FileNotFoundError as error:
@@ -843,7 +991,23 @@ def set_aside(helper):
     os.rename(helper.plain, helper.aside)
 
 
-def remove_original(helper, digest, files, holds, citations):
+def put_aside_back(helper):
+    """Put helper.aside back at helper.plain; return True if a new file took its name."""
+    if not present(helper.aside):
+        return False
+    if not present(helper.plain):
+        os.link(helper.aside, helper.plain)
+        os.unlink(helper.aside)
+        sync_folder(helper.folder)
+        return False
+    if same_file(helper.aside, helper.plain):
+        os.unlink(helper.aside)
+        sync_folder(helper.folder)
+        return False
+    return True
+
+
+def remove_original(helper, digest, manifest, files, holds, citations, both=False):
     """Delete the original once it is certain that nothing can still be written to it.
 
     With the original under a name that nothing else knows and an exclusive lease on it
@@ -851,41 +1015,84 @@ def remove_original(helper, digest, files, holds, citations):
     attributes matching the compressed form are final. A process that opens the old name
     meanwhile makes a new file, which stays and is reported.
     """
+    unlinked = False
+    wrote_manifest = False
     try:
-        set_aside(helper)
         try:
-            aside = os.lstat(helper.aside)
-            packed = os.lstat(helper.packed)
-            aside_xattrs = attributes_of(helper.aside)
-            packed_xattrs = attributes_of(helper.packed)
+            set_aside(helper)
+            aside_before = os.lstat(helper.aside)
         except FileNotFoundError as error:
             raise Skip(CHANGED) from error
-        if (not stat.S_ISREG(aside.st_mode) or aside.st_nlink != 1
-                or not same_attributes(aside, packed, aside_xattrs, packed_xattrs)):
+        if file_state(aside_before) != file_state(helper.seen) or aside_before.st_nlink != 1:
             raise Skip(CHANGED)
-        citations.refresh()
-        if citations.include(helper):
-            raise Skip("cited in a record")
-        if holds.covers(helper):
-            raise Skip(HELD)
-        with files.lease(helper.aside) as (descriptor, check_lease):
-            if digest_descriptor(descriptor) != digest:
+        try:
+            with files.lease(helper.aside) as (descriptor, check_lease):
+                def read_packed_state():
+                    try:
+                        current = os.fstat(descriptor)
+                        packed_stat = os.lstat(helper.packed)
+                        return current, packed_stat, attributes_of(descriptor), attributes_of(helper.packed)
+                    except (FileNotFoundError, PermissionError) as error:
+                        raise Skip(CHANGED) from error
+
+                def verify_matches():
+                    current, packed_stat, aside_xattrs, packed_xattrs = read_packed_state()
+                    try:
+                        same_entry = present(helper.aside) and os.path.samestat(current, os.lstat(helper.aside))
+                    except FileNotFoundError as error:
+                        raise Skip(CHANGED) from error
+                    if (file_state(current) != file_state(helper.seen)
+                            or current.st_nlink != 1
+                            or not same_attributes(current, packed_stat, aside_xattrs, packed_xattrs)
+                            or not same_entry):
+                        raise Skip(CHANGED)
+                    return packed_stat
+
+                status = os.fstat(descriptor)
+                if file_state(status) != file_state(helper.seen):
+                    raise Skip(CHANGED)
+                if digest_descriptor(descriptor) != digest:
+                    raise Skip(CHANGED)
+                leased = ((status.st_dev, status.st_ino), descriptor)
+                citations.refresh(leased=leased)
+                if citations.include(helper):
+                    raise Skip("cited in a record")
+                if holds.covers(helper, leased=leased):
+                    raise Skip(HELD)
+                status, packed, aside_xattrs, packed_xattrs = read_packed_state()
+                if both and not same_attributes(status, packed, aside_xattrs, packed_xattrs):
+                    if file_state(status) != file_state(helper.seen):
+                        raise Skip(CHANGED)
+                    copy_attributes(helper.aside, helper.packed, helper.atime_ns)
+                packed = verify_matches()
+                check_lease()
+                manifest.add("compressed", helper, digest[0], size=digest[1],
+                             compressed_size=packed.st_size, mode=stat.S_IMODE(packed.st_mode),
+                             mtime_ns=packed.st_mtime_ns, atime_ns=helper.atime_ns)
+                wrote_manifest = True
+                verify_matches()
+                check_lease()
+                os.unlink(helper.aside)
+                unlinked = True
+        except Problem:
+            if not same_file_state(helper.aside, helper.seen):
                 raise Skip(CHANGED)
-            try:
-                packed = os.lstat(helper.packed)
-                packed_xattrs = attributes_of(helper.packed)
-            except FileNotFoundError as error:
-                raise Skip(CHANGED) from error
-            status = os.fstat(descriptor)
-            if not same_attributes(status, packed, attributes_of(descriptor), packed_xattrs):
-                raise Skip(CHANGED)
-            if not (present(helper.aside) and os.path.samestat(status, os.lstat(helper.aside))):
-                raise Skip(CHANGED)
-            check_lease()
-            os.unlink(helper.aside)
-    except BaseException:
-        if present(helper.aside):
-            recover(helper)
+            raise
+    except BaseException as error:
+        if not unlinked:
+            clash = put_aside_back(helper)
+            # Only discard helper.packed if this run created it and the original inode is intact.
+            if (not both and present(helper.packed)
+                    and (same_inode(helper.plain, helper.seen) or same_inode(helper.aside, helper.seen))):
+                os.unlink(helper.packed)
+                sync_folder(helper.folder)
+            if wrote_manifest:
+                manifest.add("undone", helper, digest[0])
+            if clash and isinstance(error, (Skip, Problem)):
+                kept = "every form is kept" if both else "both are kept"
+                raise Problem(
+                    f"another process made a file with its name while the original was set aside; {kept}"
+                ) from error
         raise
     sync_folder(helper.folder)
     if present(helper.plain):
@@ -894,36 +1101,18 @@ def remove_original(helper, digest, files, holds, citations):
 
 def compress(helper, manifest, files, holds, citations):
     both = present(helper.packed)
-    if both:
-        digest = check_same(helper)
-        try:
-            now = os.lstat(helper.plain)
-        except FileNotFoundError as error:
-            raise Skip(CHANGED) from error
-        if file_state(now) != file_state(helper.seen):
-            raise Skip(CHANGED)
-        copy_attributes(helper.plain, helper.packed,
-                        stat.S_IMODE(helper.seen.st_mode), helper.seen.st_mtime_ns, helper.atime_ns)
-    else:
-        digest = pack(helper)
-    packed = os.lstat(helper.packed)
-    manifest.add("compressed", helper, digest[0], size=digest[1],
-                 compressed_size=packed.st_size, mode=stat.S_IMODE(packed.st_mode),
-                 mtime_ns=packed.st_mtime_ns, atime_ns=helper.atime_ns)
-    try:
-        remove_original(helper, digest, files, holds, citations)
-    except Skip:
-        # The original is back in place. The compressed form is this run's own, so it can go.
-        if not both and present(helper.plain) and present(helper.packed):
-            os.unlink(helper.packed)
-        manifest.add("undone", helper, digest[0])
-        raise
+    digest = check_same(helper) if both else pack(helper)
+    remove_original(helper, digest, manifest, files, holds, citations, both=both)
 
 
 def check_same(helper):
     """Return the digest and size of a transcript whose compressed form holds the same content."""
-    digest = digest_file(helper.source)
-    if digest != digest_unpacked(helper.packed):
+    try:
+        digest = digest_file(helper.source)
+        unpacked = digest_unpacked(helper.packed)
+    except PermissionError as error:
+        raise Problem("cannot be read; it is left as it is") from error
+    if digest != unpacked:
         raise Problem("the transcript and its compressed form differ; both are kept")
     return digest
 
@@ -937,9 +1126,17 @@ def restore(helper, manifest):
         manifest.add("restored", helper, check_same(helper)[0])
     else:
         entry = manifest.compressed.get(helper.plain)
-        status = os.stat(helper.packed)
+        status = os.lstat(helper.packed)
         try:
-            source, target = open_for_reading(helper.packed), create(helper.plain_partial)
+            try:
+                source = open_for_reading(helper.packed)
+            except PermissionError as error:
+                raise Problem("cannot be read; it is left as it is") from error
+            try:
+                target = create(helper.plain_partial)
+            except BaseException:
+                os.close(source)
+                raise
             try:
                 try:
                     run_zstd(["-dc"], source, target)
@@ -953,8 +1150,6 @@ def restore(helper, manifest):
             if entry and digest != (entry["sha256"], entry["size"]):
                 raise Problem("its content differs from what the manifest records; the compressed file is kept")
             copy_attributes(helper.packed, helper.plain_partial,
-                            entry["mode"] if entry else stat.S_IMODE(status.st_mode),
-                            entry["mtime_ns"] if entry else status.st_mtime_ns,
                             entry["atime_ns"] if entry else status.st_atime_ns)
             # Recorded first, so that the file never exists without its restore date.
             manifest.add("restored", helper, digest[0])
@@ -1055,8 +1250,7 @@ def select(helper, options, holds, citations, manifest, files):
 def run_compress(options, data, projects, act):
     zstd_command()
     files = OpenFiles()
-    names = read_held_names(options.held_names)
-    holds = Holds(names, options.app_sessions)
+    holds = Holds(options.held_names, options.app_sessions)
     manifest = Manifest(options.state_dir)
     citations = Citations(options.places, manifest.path, data=data, projects=projects)
     report = Report(options.verbose)

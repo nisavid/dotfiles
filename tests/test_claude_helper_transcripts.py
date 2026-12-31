@@ -15,6 +15,7 @@ import importlib.util
 import io
 import json
 import os
+import re
 import shutil
 import stat
 import subprocess
@@ -486,41 +487,100 @@ class RoundTrip(Case):
         self.assertEqual(self.packed(damaged).read_bytes(), b"corrupt")
 
     def test_standalone_zstd_fallback_restores_without_the_tool(self):
+        doc = (ROOT / "docs/CLAUDE_CODE_DATA.md").read_text()
+        blocks = re.findall(r"```shell\n(.*?)```", doc, flags=re.DOTALL)
+        matches = [block.strip() for block in blocks if "zstd -d --rm" in block]
+        self.assertEqual(len(matches), 1)
+        command = matches[0]
+
         normal = self.helper("anormal0", session=SESSION)
         normal.chmod(0o604)
-        normal_bytes, normal_stat = normal.read_bytes(), normal.stat()
+        readonly = self.helper("areadonly0", session=SESSION)
+        readonly.chmod(0o400)
+        later = self.helper("azlater0", session=SESSION)
+        later.chmod(0o604)
+        saved = {p: (p.read_bytes(), p.stat()) for p in (normal, readonly, later)}
         clash = self.helper("aclash0", session=OTHER_SESSION)
         self.run_tool("compress")
+        good_frame = self.packed(normal).read_bytes()
         clash.write_bytes(b'{"new": true}\n')
         clash_packed = self.packed(clash).read_bytes()
         corrupt = normal.parent / "agent-acorrupt0.jsonl.zst"
         corrupt.write_bytes(b"not zstd")
+        truncated = normal.parent / "agent-atrunc0.jsonl.zst"
+        truncated.write_bytes(good_frame[:-20])
+        bad_checksum_bytes = bytearray(good_frame)
+        bad_checksum_bytes[-1] ^= 0xFF
+        bad_checksum = normal.parent / "agent-abadsum0.jsonl.zst"
+        bad_checksum.write_bytes(bytes(bad_checksum_bytes))
         memory_decoy = self.projects / PROJECT / "memory" / "subagents" / "agent-amem0.jsonl.zst"
         memory_decoy.parent.mkdir(parents=True)
-        memory_decoy.write_bytes(self.packed(normal).read_bytes())
+        memory_decoy.write_bytes(good_frame)
         nested_decoy = normal.parent / "workflows" / "wf_1" / "agent-anest0.jsonl.zst"
         nested_decoy.parent.mkdir(parents=True)
-        nested_decoy.write_bytes(self.packed(normal).read_bytes())
+        nested_decoy.write_bytes(good_frame)
 
-        command = (
-            'cd "${CLAUDE_CONFIG_DIR:-$HOME/.claude}/projects" && '
-            "find . -mindepth 4 -maxdepth 4 -type f "
-            "-path './*/*/subagents/agent-*.jsonl.zst' ! -path './*/memory/*' "
-            "-exec zstd -d --rm {} + </dev/null"
-        )
-        result = subprocess.run(["sh", "-c", command], env=self.environment(),
-                                capture_output=True, text=True)
+        result = subprocess.run(["sh", "-c", f"umask 077\n{command}"],
+                                env=self.environment(), capture_output=True, text=True)
         self.assertNotEqual(result.returncode, 0)
-        self.assertTrue(normal.exists())
-        self.assertFalse(self.packed(normal).exists())
-        self.assertEqual(normal.read_bytes(), normal_bytes)
-        self.assertEqual((normal.stat().st_mode, normal.stat().st_mtime_ns),
-                         (normal_stat.st_mode, normal_stat.st_mtime_ns))
+        for path, (expected_bytes, expected_stat) in saved.items():
+            self.assertTrue(path.exists(), path.name)
+            self.assertFalse(self.packed(path).exists(), path.name)
+            self.assertEqual(path.read_bytes(), expected_bytes)
+            self.assertEqual((path.stat().st_mode, path.stat().st_mtime_ns),
+                             (expected_stat.st_mode, expected_stat.st_mtime_ns))
         self.assertEqual(clash.read_bytes(), b'{"new": true}\n')
         self.assertEqual(self.packed(clash).read_bytes(), clash_packed)
-        self.assertEqual(corrupt.read_bytes(), b"not zstd")
+        for bad, raw in ((corrupt, b"not zstd"),
+                         (truncated, good_frame[:-20]),
+                         (bad_checksum, bytes(bad_checksum_bytes))):
+            self.assertEqual(bad.read_bytes(), raw)
+            self.assertFalse(bad.with_suffix("").exists())
         self.assertTrue(memory_decoy.exists() and not memory_decoy.with_suffix("").exists())
         self.assertTrue(nested_decoy.exists() and not nested_decoy.with_suffix("").exists())
+
+    def test_piped_script_fallback_restores_all_and_leftovers(self):
+        doc = (ROOT / "docs/CLAUDE_CODE_DATA.md").read_text()
+        self.assertIn("python3 - restore --all", doc)
+        compressed = self.helper("apiped0", session=SESSION)
+        compressed.chmod(0o604)
+        compressed_bytes, compressed_stat = compressed.read_bytes(), compressed.stat()
+        self.run_tool("compress")
+        aside_only = self.helper("aasideonly0", session=OTHER_SESSION, days=1)
+        aside_bytes, aside_stat = aside_only.read_bytes(), aside_only.stat()
+        os.rename(aside_only, f"{aside_only}.original")
+
+        result = subprocess.run(
+            [sys.executable, "-B", "-", "restore", "--all"],
+            input=SCRIPT.read_bytes(), env=self.environment(), capture_output=True)
+        self.assertEqual(result.returncode, 0, result.stderr.decode(errors="replace"))
+        self.assertTrue(compressed.exists() and not self.packed(compressed).exists())
+        self.assertEqual(compressed.read_bytes(), compressed_bytes)
+        after = compressed.stat()
+        self.assertEqual(
+            (after.st_mode, after.st_mtime_ns, after.st_atime_ns),
+            (compressed_stat.st_mode, compressed_stat.st_mtime_ns, compressed_stat.st_atime_ns))
+        self.assertTrue(aside_only.exists() and not Path(f"{aside_only}.original").exists())
+        self.assertEqual(aside_only.read_bytes(), aside_bytes)
+        self.assertEqual((aside_only.stat().st_mode, aside_only.stat().st_mtime_ns),
+                         (aside_stat.st_mode, aside_stat.st_mtime_ns))
+
+    def test_restore_preserves_tightened_permissions_on_compressed_file(self):
+        for options in (["--all"], [HELPER]):
+            with self.subTest(options=options):
+                shutil.rmtree(self.projects / PROJECT, ignore_errors=True)
+                shutil.rmtree(self.state, ignore_errors=True)
+                path = self.helper()
+                path.chmod(0o644)
+                content, before = path.read_bytes(), path.stat()
+                self.run_tool("compress")
+                self.packed(path).chmod(0o600)
+                self.run_tool("restore", *options)
+                after = path.stat()
+                self.assertEqual(stat.S_IMODE(after.st_mode), 0o600)
+                self.assertEqual((after.st_mtime_ns, after.st_atime_ns),
+                                 (before.st_mtime_ns, before.st_atime_ns))
+                self.assertEqual(path.read_bytes(), content)
 
 
 class Interrupted(Case):
@@ -739,8 +799,7 @@ class Interrupted(Case):
         for name in ("link", "rename"):
             with mock.patch.object(tool.os, name, side_effect=OSError(5, "made-up failure")):
                 self.run_tool("compress", code=3)
-            for leftover in (self.packed(path),):
-                leftover.unlink(missing_ok=True)
+            self.assertFalse(self.packed(path).exists())
             self.assertEqual(self.tree(), before)
 
     def test_an_interrupt_at_the_last_check_puts_the_original_back(self):
@@ -759,6 +818,8 @@ class Interrupted(Case):
             self.run_tool("compress", code=3)
         self.assertEqual(path.read_bytes(), content)
         self.assertFalse(Path(f"{path}.original").exists())
+        self.assertFalse(self.packed(path).exists())
+        self.assertEqual(self.manifest(), [])
 
     def test_only_one_run_changes_files_at_a_time(self):
         path = self.helper()
@@ -942,6 +1003,168 @@ class ChangedMeanwhile(Case):
                 path.chmod(0o600)
             self.assertEqual(path.read_bytes(), content)
 
+    def test_permissions_tightened_on_both_forms_mid_run_keep_original_and_manifest_consistent(self):
+        for timing in ("set_aside", "digest", "after_manifest"):
+            with self.subTest(timing=timing):
+                shutil.rmtree(self.projects / PROJECT, ignore_errors=True)
+                shutil.rmtree(self.state, ignore_errors=True)
+                path = self.helper()
+                path.chmod(0o644)
+                content = path.read_bytes()
+
+                def tighten_both():
+                    for candidate in (path, Path(f"{path}.original"), self.packed(path)):
+                        if candidate.exists():
+                            candidate.chmod(0o600)
+
+                if timing == "set_aside":
+                    patch = self.change_at("set_aside", tighten_both)
+                elif timing == "digest":
+                    real = tool.digest_descriptor
+                    calls = 0
+
+                    def hook_digest(descriptor):
+                        nonlocal calls
+                        calls += 1
+                        result = real(descriptor)
+                        if calls == 2:
+                            tighten_both()
+                        return result
+
+                    patch = mock.patch.object(tool, "digest_descriptor", hook_digest)
+                else:
+                    real_add = tool.Manifest.add
+
+                    def hook_add(manifest, action, *args, **kwargs):
+                        result = real_add(manifest, action, *args, **kwargs)
+                        if action == "compressed":
+                            tighten_both()
+                        return result
+
+                    patch = mock.patch.object(tool.Manifest, "add", hook_add)
+
+                with patch:
+                    self.run_tool("compress", "--verbose")
+                self.assertIn("changed", self.out)
+                self.assertEqual(stat.S_IMODE(path.stat().st_mode), 0o600)
+                self.assertEqual([p.name for p in path.parent.iterdir()], [path.name])
+                expected_actions = ["compressed", "undone"] if timing == "after_manifest" else []
+                self.assertEqual([e["action"] for e in self.manifest()], expected_actions)
+                self.run_tool("compress")
+                self.assertEqual(stat.S_IMODE(self.packed(path).stat().st_mode), 0o600)
+                self.assertEqual(self.manifest()[-1]["mode"], 0o600)
+                self.run_tool("restore", HELPER)
+                self.assertEqual(stat.S_IMODE(path.stat().st_mode), 0o600)
+                self.assertEqual(path.read_bytes(), content)
+
+    @unittest.skipIf(os.geteuid() == 0, "root ignores mode 000")
+    def test_late_chmod_000_cleans_up_and_does_not_brick_runs(self):
+        first = self.helper("a1111111", days=40)
+        second = self.helper("a2222222", days=30)
+        first.chmod(0o644)
+        first_bytes, second_bytes = first.read_bytes(), second.read_bytes()
+        real_lease = tool.OpenFiles.lease
+
+        @contextlib.contextmanager
+        def chmod_before_lease(files, name, **kwargs):
+            if name == f"{first}.original":
+                Path(name).chmod(0o000)
+            with real_lease(files, name, **kwargs) as held:
+                yield held
+
+        try:
+            with mock.patch.object(tool.OpenFiles, "lease", chmod_before_lease):
+                self.run_tool("compress", "--verbose")
+            self.assertIn("changed", self.out)
+            self.assertEqual(stat.S_IMODE(first.stat().st_mode), 0o000)
+            self.assertFalse(self.packed(first).exists())
+            self.assertFalse(Path(f"{first}.original").exists())
+            self.assert_compressed(second, second_bytes)
+            self.assertEqual([e["path"] for e in self.manifest()], [str(second)])
+
+            # A subsequent run reports the unreadable 000 file with exit 1 and still compresses others.
+            third = self.helper("a3333333", days=25)
+            third_bytes = third.read_bytes()
+            self.run_tool("compress", code=1)
+            self.assertIn(first.name, self.err)
+            self.assertEqual(stat.S_IMODE(first.stat().st_mode), 0o000)
+            self.assert_compressed(third, third_bytes)
+
+            # Even a pre-existing unreadable pair in settle() reports exit 1 without bricking others.
+            self.packed(first).write_bytes(self.packed(second).read_bytes())
+            fourth = self.helper("a4444444", days=20)
+            fourth_bytes = fourth.read_bytes()
+            self.run_tool("compress", code=1)
+            self.assertIn(first.name, self.err)
+            self.assert_compressed(fourth, fourth_bytes)
+        finally:
+            first.chmod(0o600)
+        self.assertEqual(first.read_bytes(), first_bytes)
+
+    def test_both_forms_mid_run_tightening_never_loosens_packed(self):
+        for timing in ("remove_original", "set_aside", "copy_attributes"):
+            with self.subTest(timing=timing):
+                shutil.rmtree(self.projects / PROJECT, ignore_errors=True)
+                shutil.rmtree(self.state, ignore_errors=True)
+                path = self.helper()
+                path.chmod(0o600)
+                content = path.read_bytes()
+                self.run_tool("compress")
+                self.assertEqual(stat.S_IMODE(self.packed(path).stat().st_mode), 0o600)
+                path.write_bytes(content)
+                path.chmod(0o644)
+
+                def tighten():
+                    target = Path(f"{path}.original") if Path(f"{path}.original").exists() else path
+                    target.chmod(0o600)
+
+                with self.change_at(timing, tighten):
+                    self.run_tool("compress", "--verbose")
+                self.assertIn("changed", self.out)
+                self.assertEqual(stat.S_IMODE(path.stat().st_mode), 0o600)
+                self.assertEqual(stat.S_IMODE(self.packed(path).stat().st_mode), 0o600)
+                self.assertEqual(path.read_bytes(), content)
+
+    def test_late_recreate_with_check_failure_cleans_up_packed_and_reports_clash(self):
+        path = self.helper()
+        path.chmod(0o644)
+        content = path.read_bytes()
+        real_set_aside = tool.set_aside
+
+        def tighten_and_recreate(helper):
+            real_set_aside(helper)
+            Path(helper.aside).chmod(0o600)
+            path.write_bytes(b'{"new": true}\n')
+
+        with mock.patch.object(tool, "set_aside", tighten_and_recreate):
+            self.run_tool("compress", code=1)
+        self.assertIn("while the original was set aside", self.err)
+        self.assertNotIn("interrupted run", self.err)
+        self.assertEqual({p.name for p in path.parent.iterdir()}, {path.name, f"{path.name}.original"})
+        self.assertFalse(self.packed(path).exists())
+        self.assertEqual(path.read_bytes(), b'{"new": true}\n')
+        aside = Path(f"{path}.original")
+        self.assertEqual(aside.read_bytes(), content)
+        self.assertEqual(stat.S_IMODE(aside.stat().st_mode), 0o600)
+        self.assertEqual(self.manifest(), [])
+
+    def test_skip_does_not_delete_packed_when_original_inode_vanished(self):
+        path = self.helper()
+        content = path.read_bytes()
+        real_set_aside = tool.set_aside
+
+        def vanish_aside_and_replace(helper):
+            real_set_aside(helper)
+            Path(helper.aside).unlink()
+            path.write_bytes(b'{"unrelated": true}\n')
+
+        with mock.patch.object(tool, "set_aside", vanish_aside_and_replace):
+            self.run_tool("compress", "--verbose")
+        self.assertIn("changed", self.out)
+        self.assertTrue(self.packed(path).exists())
+        self.assertEqual(unpack(self.packed(path)), content)
+        self.assertEqual(path.read_bytes(), b'{"unrelated": true}\n')
+
     def test_permissions_tightened_before_finishing_both_forms_update_packed_and_manifest(self):
         path = self.helper()
         path.chmod(0o644)
@@ -1012,7 +1235,7 @@ class OpenFile(Case):
         self.assertIn("open", self.out)
         self.assertEqual(path.read_bytes(), content)
         self.assertEqual([p.name for p in path.parent.iterdir()], [path.name])
-        self.assertEqual([entry["action"] for entry in self.manifest()], ["compressed", "undone"])
+        self.assertEqual(self.manifest(), [])
 
     @unittest.skipUnless(sys.platform.startswith("linux"), "Linux file leases")
     def test_an_uninspectable_process_holding_a_file_is_skipped(self):
@@ -1097,21 +1320,16 @@ class OpenFile(Case):
 
     @unittest.skipUnless(sys.platform.startswith("linux"), "Linux file leases")
     def test_a_concurrent_lease_break_before_unlink_keeps_the_original(self):
-        for flags in (os.O_RDWR | os.O_NONBLOCK, os.O_RDONLY | os.O_NONBLOCK):
-            with self.subTest(flags=flags):
-                shutil.rmtree(self.projects / PROJECT, ignore_errors=True)
-                shutil.rmtree(self.state, ignore_errors=True)
-                path = self.helper()
-                content = path.read_bytes()
-                aside = f"{path}.original"
-                real = tool.digest_descriptor
-                calls = 0
+        for timing in ("digest", "after_manifest"):
+            for flags in (os.O_RDWR | os.O_NONBLOCK, os.O_RDONLY | os.O_NONBLOCK):
+                with self.subTest(timing=timing, flags=flags):
+                    shutil.rmtree(self.projects / PROJECT, ignore_errors=True)
+                    shutil.rmtree(self.state, ignore_errors=True)
+                    path = self.helper()
+                    content = path.read_bytes()
+                    aside = f"{path}.original"
 
-                def break_lease(descriptor):
-                    nonlocal calls
-                    calls += 1
-                    result = real(descriptor)
-                    if calls == 2:
+                    def trigger_break():
                         subprocess.run(
                             [sys.executable, "-c",
                              "import os, sys\n"
@@ -1121,14 +1339,38 @@ class OpenFile(Case):
                              "    pass\n",
                              aside, str(flags)],
                             check=True)
-                    return result
 
-                with mock.patch.object(tool, "digest_descriptor", break_lease):
-                    self.run_tool("compress", "--verbose")
-                self.assertIn("open", self.out)
-                self.assertEqual(path.read_bytes(), content)
-                self.assertEqual([p.name for p in path.parent.iterdir()], [path.name])
-                self.assertEqual([entry["action"] for entry in self.manifest()], ["compressed", "undone"])
+                    if timing == "digest":
+                        real = tool.digest_descriptor
+                        calls = 0
+
+                        def break_lease(descriptor):
+                            nonlocal calls
+                            calls += 1
+                            result = real(descriptor)
+                            if calls == 2:
+                                trigger_break()
+                            return result
+
+                        patch = mock.patch.object(tool, "digest_descriptor", break_lease)
+                    else:
+                        real_add = tool.Manifest.add
+
+                        def break_after_manifest(manifest, action, *args, **kwargs):
+                            result = real_add(manifest, action, *args, **kwargs)
+                            if action == "compressed":
+                                trigger_break()
+                            return result
+
+                        patch = mock.patch.object(tool.Manifest, "add", break_after_manifest)
+
+                    with patch:
+                        self.run_tool("compress", "--verbose")
+                    self.assertIn("open", self.out)
+                    self.assertEqual(path.read_bytes(), content)
+                    self.assertEqual([p.name for p in path.parent.iterdir()], [path.name])
+                    expected = ["compressed", "undone"] if timing == "after_manifest" else []
+                    self.assertEqual([entry["action"] for entry in self.manifest()], expected)
 
     @unittest.skipUnless(sys.platform.startswith("linux"), "Linux file leases")
     def test_lease_failures_and_late_hard_links_fail_closed(self):
@@ -1161,8 +1403,8 @@ class OpenFile(Case):
             self.run_tool("compress", code=3)
         self.assertEqual(path.read_bytes(), content)
         self.assertFalse(Path(f"{path}.original").exists())
-        self.packed(path).unlink(missing_ok=True)
-        shutil.rmtree(self.state, ignore_errors=True)
+        self.assertFalse(self.packed(path).exists())
+        self.assertEqual(self.manifest(), [])
 
         def foreign_owner(fd, cmd, *args):
             if cmd == tool.F_SETLEASE:
@@ -1175,6 +1417,24 @@ class OpenFile(Case):
         self.assertEqual(path.read_bytes(), content)
         self.assertFalse(self.packed(path).exists())
 
+        late_calls = 0
+
+        def foreign_owner_late(fd, cmd, *args):
+            nonlocal late_calls
+            if cmd == tool.F_SETLEASE and args == (tool.fcntl.F_WRLCK,):
+                late_calls += 1
+                if late_calls == 2:
+                    raise PermissionError(errno.EACCES, "denied")
+            return real_fcntl(fd, cmd, *args)
+
+        with mock.patch.object(tool.fcntl, "fcntl", foreign_owner_late):
+            self.run_tool("compress", code=1)
+        self.assertIn("cannot check whether a process has it open", self.err)
+        self.assertEqual(path.read_bytes(), content)
+        self.assertFalse(Path(f"{path}.original").exists())
+        self.assertFalse(self.packed(path).exists())
+        self.assertEqual(self.manifest(), [])
+
         with mock.patch("builtins.open", return_value=io.StringIO("0\n")):
             with self.assertRaises(tool.Stop):
                 tool.OpenFiles("linux")
@@ -1185,19 +1445,38 @@ class OpenFile(Case):
         self.assertEqual((after.st_atime_ns, after.st_mtime_ns, after.st_ctime_ns),
                          (before.st_atime_ns, before.st_mtime_ns, before.st_ctime_ns))
 
-        real_set_aside = tool.set_aside
         extra_link = self.scratch / "late-link"
+        for stage in ("set_aside", "under_lease"):
+            with self.subTest(stage=stage):
+                if stage == "set_aside":
+                    real_set_aside = tool.set_aside
 
-        def add_hard_link(helper):
-            os.link(path, extra_link)
-            return real_set_aside(helper)
+                    def add_hard_link(helper):
+                        os.link(path, extra_link)
+                        return real_set_aside(helper)
 
-        with mock.patch.object(tool, "set_aside", add_hard_link):
-            self.run_tool("compress", "--verbose")
-        self.assertIn("changed", self.out)
-        self.assertEqual(path.read_bytes(), content)
-        self.assertFalse(self.packed(path).exists())
-        extra_link.unlink()
+                    patch = mock.patch.object(tool, "set_aside", add_hard_link)
+                else:
+                    real_digest = tool.digest_descriptor
+                    digest_calls = 0
+
+                    def add_hard_link_under_lease(descriptor):
+                        nonlocal digest_calls
+                        digest_calls += 1
+                        result = real_digest(descriptor)
+                        if digest_calls == 2:
+                            os.link(f"{path}.original", extra_link)
+                        return result
+
+                    patch = mock.patch.object(tool, "digest_descriptor", add_hard_link_under_lease)
+
+                with patch:
+                    self.run_tool("compress", "--verbose")
+                self.assertIn("changed", self.out)
+                self.assertEqual(path.read_bytes(), content)
+                self.assertFalse(self.packed(path).exists())
+                self.assertEqual(self.manifest(), [])
+                extra_link.unlink()
 
     @unittest.skipUnless(shutil.which("lsof"), "lsof is not installed")
     def test_lsof_finds_open_files_where_there_is_no_proc(self):
@@ -1332,7 +1611,58 @@ class Cited(Case):
         self.assertIn("cited", self.out)
         self.assertEqual(path.read_bytes(), content)
         self.assertFalse(self.packed(path).exists())
-        self.assertEqual([entry["action"] for entry in self.manifest()], ["compressed", "undone"])
+        self.assertEqual(self.manifest(), [])
+
+    def test_a_citation_written_during_final_hash_keeps_the_original(self):
+        path = self.helper()
+        content = path.read_bytes()
+        real_digest = tool.digest_descriptor
+        calls = 0
+
+        def cite_during_hash(descriptor):
+            nonlocal calls
+            calls += 1
+            result = real_digest(descriptor)
+            if calls == 2:
+                (self.records / "during-hash.md").write_text(f"see {path.name}\n")
+            return result
+
+        with mock.patch.object(tool, "digest_descriptor", cite_during_hash):
+            self.run_tool("compress", "--verbose")
+        self.assertIn("cited", self.out)
+        self.assertEqual(path.read_bytes(), content)
+        self.assertFalse(self.packed(path).exists())
+        self.assertEqual(self.manifest(), [])
+
+    def test_records_containing_projects_does_not_break_own_lease(self):
+        path = self.helper()
+        content = path.read_bytes()
+        self.run_tool("compress", "--records", self.projects)
+        self.assert_compressed(path, content)
+
+    def test_concurrent_record_rewrite_does_not_poison_citation_cache(self):
+        path = self.helper()
+        note = self.records / "report.md"
+        citation = f"see {path.name}\n".encode()
+        note.write_bytes(citation)
+        real_open = open
+        calls = 0
+
+        def truncated_first_open(file, mode="r", *args, **kwargs):
+            nonlocal calls
+            if str(file) == str(note) and "b" in mode and calls == 0:
+                calls += 1
+                # Simulate a truncated read with the same coarse stat signature before and after.
+                empty = self.scratch / "empty-note"
+                empty.write_bytes(b"")
+                return real_open(empty, mode, *args, **kwargs)
+            return real_open(file, mode, *args, **kwargs)
+
+        with mock.patch("builtins.open", side_effect=truncated_first_open):
+            citations = tool.Citations([str(self.records)], str(self.state / "manifest.jsonl"))
+        helper = next(iter(tool.find_helpers(str(self.projects)).values()))
+        self.assertTrue(citations.include(helper))
+        self.assertEqual(calls, 1)
 
     def test_a_default_place_created_mid_run_protects_later_helpers(self):
         first = self.helper("a1111111", days=40)
@@ -1554,7 +1884,86 @@ class Held(Case):
                     self.assertEqual(path.read_bytes(), content)
                     self.assertFalse(self.packed(path).exists())
                     self.assertIn("hold", self.out)
-                    self.assertEqual([entry["action"] for entry in self.manifest()], ["compressed", "undone"])
+                    self.assertEqual(self.manifest(), [])
+
+    def test_held_names_and_app_records_added_mid_run_protect_later_helpers(self):
+        for mode in ("held_names_from_none", "held_names_appended",
+                     "new_app_record_session", "new_app_record_cwd", "modified_app_record"):
+            with self.subTest(mode=mode):
+                shutil.rmtree(self.projects / PROJECT, ignore_errors=True)
+                shutil.rmtree(self.state, ignore_errors=True)
+                shutil.rmtree(self.app, ignore_errors=True)
+                app1 = self.app_record("local_1", cwd="/made-up/src/unrelated", cliSessionId=OTHER_SESSION)
+                self.held.write_text("none\n" if mode == "held_names_from_none" else "quiet harbor\n")
+                first = self.helper("a1111111", days=40)
+                second = self.helper("a2222222", days=30)
+                first_bytes, second_bytes = first.read_bytes(), second.read_bytes()
+                real_compress = tool.compress
+
+                def add_hold(helper, *args, **kwargs):
+                    result = real_compress(helper, *args, **kwargs)
+                    if helper.plain == str(first):
+                        if mode == "held_names_from_none":
+                            self.held.write_text("plain widget\n")
+                        elif mode == "held_names_appended":
+                            self.held.write_text("quiet harbor\nplain widget\n")
+                        elif mode == "new_app_record_session":
+                            self.app_record("local_2", cwd="/x", originCwd="/made-up/quiet-harbor",
+                                            cliSessionId=SESSION)
+                        elif mode == "new_app_record_cwd":
+                            self.app_record("local_2", cwd="/made-up/src/plain-widget",
+                                            originCwd="/made-up/quiet-harbor", cliSessionId=OTHER_SESSION)
+                        else:
+                            app1.write_text(json.dumps({
+                                "sessionId": "local_1", "cwd": "/x",
+                                "originCwd": "/made-up/quiet-harbor", "cliSessionId": SESSION,
+                            }))
+                    return result
+
+                with mock.patch.object(tool, "compress", add_hold):
+                    self.run_tool("compress", "--verbose")
+                self.assert_compressed(first, first_bytes)
+                self.assertTrue(second.exists())
+                self.assertEqual(second.read_bytes(), second_bytes)
+                self.assertFalse(self.packed(second).exists())
+                self.assertIn("hold", self.out)
+
+    def test_a_hold_recorded_during_final_hash_keeps_the_original(self):
+        held_line = json.dumps({"cwd": "/made-up/quiet-harbor"}) + "\n"
+        for source in ("main_transcript", "held_names", "app_record"):
+            with self.subTest(source=source):
+                shutil.rmtree(self.projects / PROJECT, ignore_errors=True)
+                shutil.rmtree(self.state, ignore_errors=True)
+                shutil.rmtree(self.app, ignore_errors=True)
+                self.app_record("local_1", cwd="/made-up/src/unrelated", cliSessionId=OTHER_SESSION)
+                self.held.write_text("none\n" if source == "held_names" else "quiet harbor\n")
+                path = self.helper("a1111111", days=40)
+                content = path.read_bytes()
+                main = self.projects / PROJECT / f"{SESSION}.jsonl"
+                real_digest = tool.digest_descriptor
+                calls = 0
+
+                def hold_during_hash(descriptor):
+                    nonlocal calls
+                    calls += 1
+                    result = real_digest(descriptor)
+                    if calls == 2:
+                        if source == "main_transcript":
+                            with main.open("a") as stream:
+                                stream.write(held_line)
+                        elif source == "held_names":
+                            self.held.write_text("plain widget\n")
+                        else:
+                            self.app_record("local_2", cwd="/x", originCwd="/made-up/quiet-harbor",
+                                            cliSessionId=SESSION)
+                    return result
+
+                with mock.patch.object(tool, "digest_descriptor", hold_during_hash):
+                    self.run_tool("compress", "--verbose")
+                self.assertIn("hold", self.out)
+                self.assertEqual(path.read_bytes(), content)
+                self.assertFalse(self.packed(path).exists())
+                self.assertEqual(self.manifest(), [])
 
 
 class Limit(Case):
