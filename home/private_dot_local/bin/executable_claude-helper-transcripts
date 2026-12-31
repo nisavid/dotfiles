@@ -127,14 +127,16 @@ if sys.platform.startswith("linux"):
             _RENAMEAT2.restype = ctypes.c_int
 
 
-def rename_no_replace(source, target):
+def rename_no_replace(source, target, *, fallback=True):
     """Rename source to target without ever replacing an existing target."""
     if _RENAMEAT2 is not None:
         if _RENAMEAT2(AT_FDCWD, os.fsencode(source), AT_FDCWD, os.fsencode(target), RENAME_NOREPLACE) == 0:
             return
         code = ctypes.get_errno()
-        if code not in (errno.ENOSYS, errno.EINVAL):
+        if code not in (errno.ENOSYS, errno.EINVAL, errno.EOPNOTSUPP):
             raise OSError(code, os.strerror(code), source, None, target)
+    if not fallback:
+        raise Stop("compress requires Linux atomic no-replace rename (renameat2), which is not available")
     os.link(source, target)
     os.unlink(source)
 
@@ -559,7 +561,7 @@ class Holds:
         try:
             opened = os.fstat(descriptor)
             if not stat.S_ISREG(opened.st_mode):
-                return False
+                raise Problem("a transcript of its session cannot be read; it is left as it is")
             opened_key, opened_sig = (opened.st_dev, opened.st_ino), stat_signature(opened)
             is_zst, read_bytes, tail, rest, seen_raw = path.endswith(".zst"), 0, b"", b"", set()
             if (not is_zst and opened_sig == signature and cached and cached[1] > 0 and cached[2].endswith(b"\n")
@@ -834,11 +836,18 @@ def _scan_line(line, newest, unsure, raw_cwds=None):
 def last_entry_time(path):
     """The newest top-level timestamp in a transcript."""
     newest, unsure = None, False
-    with os.fdopen(open_for_reading(path, skip_on_block=True, keep="it is left as it is"), "rb") as stream:
-        modified = os.fstat(stream.fileno()).st_mtime
+    fd = open_for_reading(path, skip_on_block=True, keep="it is left as it is")
+    try:
+        status = os.fstat(fd)
+        if not stat.S_ISREG(status.st_mode):
+            raise Skip("not a plain file")
+    except BaseException:
+        os.close(fd)
+        raise
+    with os.fdopen(fd, "rb") as stream:
         for line in stream:
             newest, unsure = _scan_line(line, newest, unsure)
-    return modified if newest is None else (max(newest, modified) if unsure else newest)
+    return status.st_mtime if newest is None else (max(newest, status.st_mtime) if unsure else newest)
 
 
 def scan_leased(descriptor, check_lease):
@@ -876,7 +885,7 @@ class Manifest:
         self.compressed, self.restored, self.whole = {}, {}, 0
         try:
             with open(self.path, "rb") as stream:
-                lines = stream.read().splitlines(keepends=True)
+                lines = stream.readlines()
         except FileNotFoundError:
             return
         except OSError as error:
@@ -900,6 +909,7 @@ class Manifest:
             self.compressed[entry["path"]] = entry
         elif entry["action"] == "restored":
             self.restored[entry["path"]] = moment
+            self.compressed.pop(entry["path"], None)
         elif entry["action"] == "undone":
             self.compressed.pop(entry["path"], None)
 
@@ -990,7 +1000,7 @@ def create(path):
 
 
 def set_aside(helper):
-    rename_no_replace(helper.plain, helper.aside)
+    rename_no_replace(helper.plain, helper.aside, fallback=False)
 
 
 def wait_after_rename():
@@ -1097,6 +1107,9 @@ def compress(helper, options, manifest, files, holds, citations, max_remaining):
             except FileExistsError as error:
                 aside_attempted = False
                 raise Problem(f"{show_path(helper.aside)} already exists; both are kept") from error
+            except Stop:
+                aside_attempted = False
+                raise
             verify_step()
             wait_after_rename()
             verify_step(check_clash=True)
@@ -1341,18 +1354,21 @@ def select(helper, options, holds, citations, manifest, files, act=True):
         raise Skip("cited in a record")
     if manifest.restored.get(helper.plain, 0) > newest_allowed or last_entry_time(helper.source) > newest_allowed:
         raise Skip(RECENT)
-    if not act and files.held_at_start(helper.source):
-        raise Skip(OPEN)
     if holds.covers(helper):
         raise Skip(HELD)
     citations.refresh()
     if citations.include(helper):
         raise Skip("cited in a record")
+    if not act and files.held_at_start(helper.source):
+        raise Skip(OPEN)
 
 
 def run_compress(options, data, projects, act):
     zstd_command()
-    files, holds = OpenFiles(required=act), Holds(options.held_names, options.app_sessions)
+    files = OpenFiles(required=act)
+    if act and _RENAMEAT2 is None:
+        raise Stop("compress requires Linux atomic no-replace rename (renameat2), which is not available")
+    holds = Holds(options.held_names, options.app_sessions)
     manifest = Manifest(options.state_dir)
     citations = Citations(options.places, manifest.path, data=data, projects=projects)
     report, done, total, saved, reached, helpers = Report(options.verbose), 0, 0, 0, False, []

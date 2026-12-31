@@ -185,8 +185,9 @@ apart from the plugin and skill paths in the `other` row.
 (subagents) where they are, and puts them back on request. chezmoi installs it
 as `~/.local/bin/claude-helper-transcripts` on Linux and macOS. It needs
 Python 3 (CI tests 3.12) and `zstd`. `compress` runs only on Linux, where
-kernel write leases guard the file; `dry-run` (without open-file checks) and
-`restore` also work on macOS. Nothing runs it on a schedule.
+kernel write leases and atomic no-replace renames guard the file; `dry-run`
+(without open-file checks) and `restore` also work on macOS. Nothing runs it on
+a schedule.
 
 ```shell
 claude-helper-transcripts dry-run                    # list what compress would change
@@ -287,7 +288,7 @@ unheld or stopping the run. Project holds
 transcripts) are pre-checked before leasing each qualifying file and
 re-checked under the lease before the file is set aside, using the leased
 file's `cwd`s read once from its descriptor and reading only the added tail of
-a growing transcript when the bytes before its old end are unchanged. Its
+a growing transcript when the bytes just before its old end are unchanged. Its
 output counts held files but names them only with `--verbose`.
 
 ### Citations
@@ -331,10 +332,10 @@ and holds it through every step:
 1. skips and reports the file if a `….jsonl.zst` or `….jsonl.original` already
    exists beside it (`compress` never runs on a file that already has both
    forms);
-2. opens the original, takes an exclusive write lease (`F_SETLEASE` with
-   `F_WRLCK`) on that descriptor, confirms it is a plain file with one hard
-   link at its own name, and reads it once through the descriptor to check its
-   age, hash it, and read its `cwd`s (and mentions if searched);
+2. opens the original, confirms it is a plain file with one hard link at its
+   own name, takes an exclusive write lease (`F_SETLEASE` with `F_WRLCK`) on
+   that descriptor, and reads it once through the descriptor to check its age,
+   hash it, and read its `cwd`s (and mentions if searched);
 3. compresses through the leased descriptor into `….jsonl.zst.partial` (mode
    `0600`), then unpacks that partial and compares it byte-for-byte with the
    original through the same descriptor, polling the lease in short steps and
@@ -357,14 +358,16 @@ and holds it through every step:
 
 If anything is wrong or in doubt before `….jsonl.zst` is published, `compress`
 puts `….jsonl.original` back under its old name before releasing the lease
-(never replacing another file), deletes its partial, and skips the file. If it
-happens after `….jsonl.zst` is published while the original is still on disk
-(a window of a few milliseconds), `compress` puts `….jsonl.original` back
-before releasing the lease, drops any POSIX access list on `….jsonl.zst` and
-sets it to mode `0600`, records `undone` in `manifest.jsonl` only if the
-original was put back, keeps both files, and either reports the file as a
-problem with exit `1` (on a per-file failure) or stops with exit `3` (on an
-interrupt or I/O error). `compress` never deletes a published `.zst`. An
+(never replacing another file), deletes its partial, and skips the file (or
+reports a problem with exit `1` or stops with exit `3`, depending on the
+failure). If it happens after `….jsonl.zst` is published while the original is
+still on disk (a window of a few milliseconds), `compress` puts
+`….jsonl.original` back before releasing the lease, drops any POSIX access list
+on `….jsonl.zst` and sets it to mode `0600`, records `undone` in
+`manifest.jsonl` only if `compressed` was already written and the original was
+put back, keeps both files, and either reports the file as a problem with exit
+`1` (on a per-file failure) or stops with exit `3` (on an interrupt or I/O
+error). `compress` never deletes a published `.zst`. An
 interrupt after `….jsonl.original` is deleted never changes `….jsonl.zst`'s
 mode or access list and leaves the `compressed` entry in place. If another
 process creates a new file under the old name while the original is set aside
@@ -408,15 +411,18 @@ a manifest.
 
 `compress` runs only on Linux, where kernel exclusive file leases (`fcntl`
 `F_SETLEASE` with `F_WRLCK`) require `/proc/sys/fs/leases-enable` to be
-non-zero. The kernel checks every process, including protected
+non-zero and setting a transcript aside requires an atomic no-replace rename
+(`renameat2` with `RENAME_NOREPLACE`, never falling back to linking then
+unlinking the transcript). The kernel checks every process, including protected
 (`PR_SET_DUMPABLE=0`) and other users' processes, as well as shared and
 private memory mappings. Each lease check confirms `F_GETLEASE` is still
 `F_WRLCK` and that a second `F_SETLEASE(F_WRLCK)` on the same descriptor
-succeeds. Outside Linux, or when leases are disabled or unsupported on the
-filesystem, `compress` refuses to run with exit `3`, while `dry-run` (without
-open-file checks) and `restore` still work. When a single file cannot be read
-or leased (for example, one owned by another user or set to mode `000`), it
-leaves the original untouched and reports it with exit `1`.
+succeeds. Outside Linux, or when leases or `renameat2` with `RENAME_NOREPLACE`
+are disabled or unavailable on the system or filesystem, `compress` stops with
+exit `3` without compressing any transcript, while `dry-run` (without open-file
+checks when leases are unavailable) and `restore` still work. When a single file
+cannot be read or leased (for example, one owned by another user or set to
+mode `000`), it leaves the original untouched and reports it with exit `1`.
 
 Accepted limits:
 
@@ -435,12 +441,14 @@ Accepted limits:
   checking within the kernel's `lease-break-time` limit.
 - If another process atomically replaces a transcript at the instant it is
   set aside, the replacement is briefly moved to `.original` and moved right
-  back without losing bytes.
+  back without losing bytes (or, if another file took the old name meanwhile,
+  both are kept and reported).
 
 `manifest.jsonl` in the state folder records every change with its path, hash,
 sizes, and times. It also holds the restore dates, so without it a restored
 transcript counts its days from its entries again. A damaged manifest stops
-the run.
+the run (an unfinished last line without a newline, from a cut-off write, is
+ignored and overwritten on the next update).
 
 Exit status: `0` when done, `1` when done but some files need attention, `2`
 for a usage error, and `3` when any other failure stopped the run.
