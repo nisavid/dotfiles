@@ -894,12 +894,25 @@ class RoundTrip(Case):
 
         # Real kernel os.fsync on an O_RDONLY 0400 fd succeeds in both-forms restore.
         path.chmod(0o640)
-        self.run_tool("compress")
+        with mock.patch.object(tool.time, "time", return_value=time.time() + 15 * DAY):
+            self.run_tool("compress")
+        self.assertTrue(packed.exists())
+        self.assert_compressed(path, content)
         path.write_bytes(content)
         path.chmod(0o400)
+        plain_fsyncs = 0
+
+        def real_fsync_spy(fd):
+            nonlocal plain_fsyncs
+            REAL_FSYNC(fd)
+            if os.path.samestat(os.fstat(fd), path.lstat()):
+                plain_fsyncs += 1
+
         try:
-            with mock.patch.object(os, "fsync", REAL_FSYNC):
+            with mock.patch.object(os, "fsync", real_fsync_spy):
                 self.run_tool("restore", HELPER)
+            self.assertEqual(plain_fsyncs, 1)
+            self.assertIn(f"Restored ~/{path.relative_to(self.home)}", self.out)
             self.assertTrue(path.exists() and not packed.exists())
             self.assertEqual(stat.S_IMODE(path.stat().st_mode), 0o400)
             self.assertEqual(path.read_bytes(), content)
