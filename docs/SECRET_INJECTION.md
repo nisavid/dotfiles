@@ -945,8 +945,9 @@ next.
 
 The `~/.codex/config.toml` modifier manages two `mcp_servers` entries:
 `context7`, which uses Codex's streamable HTTP transport, and `github`, which
-uses stdio. It also deletes retired `firecrawl` and `serena` entries. It removes the same key-carrying fields from each,
-every field that can carry a key or choose the credential Codex sends:
+uses stdio. It also deletes retired `firecrawl` and `serena` entries. It
+removes the same key-carrying fields from each managed entry, every field that
+can carry a key or choose the credential Codex sends:
 
 - `env`, `env_vars`, `headers`, `http_headers`, `env_http_headers`, and
   `bearer_token_env_var`, which hold a key or name the variable that holds one.

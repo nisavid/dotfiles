@@ -34,6 +34,7 @@ from agent_equipment.resolver import (
     _active_route_groups,
     _active_state_target,
     _component_control_diagnostics,
+    _derive_logical_plan,
     _matching_capability,
     _observation_binding_diagnostics,
     _operation_matrix,
@@ -41,7 +42,7 @@ from agent_equipment.resolver import (
     _surface_scope,
     resolve,
 )
-from agent_equipment.validator import load_catalog_lock
+from agent_equipment.validator import load_catalog_lock, validate_catalog_lock
 
 ROOT = Path(__file__).resolve().parents[2]
 CATALOG_PATH = ROOT / "home/dot_config/agent-equipment/catalog-v1.json"
@@ -2338,6 +2339,131 @@ class ResolverMatrixTest(unittest.TestCase):
             self.assertEqual(actions[0].dependencies, ())
             self.assertEqual(actions[1].dependencies, (actions[0].identity,))
             self.assertIn(actions[1].identity, final.dependencies)
+
+    def test_retirement_with_no_provider_coverage_fails_provider_switch_incomplete(
+        self,
+    ) -> None:
+        equipment_identity = "mcp:chrome-devtools/server"
+        harness = "claude"
+        route_identity = "route:claude/retire-direct-chrome-devtools"
+        for outcome in ("intentional_omission", "unsupported"):
+            no_provider_record = {
+                "outcome": outcome,
+                "provider_selection": "no_provider",
+            }
+            catalog_document = thaw_json(self.validated.catalog.document)
+            lock_document = thaw_json(self.validated.lock.document)
+            assert isinstance(catalog_document, dict)
+            assert isinstance(lock_document, dict)
+            for item in catalog_document["equipment"]:
+                if item["identity"] == equipment_identity:
+                    item["coverage"][harness] = {"record": no_provider_record}
+                    break
+            for item in lock_document["coverage"]:
+                if (
+                    item["equipment_identity"] == equipment_identity
+                    and item["harness"] == harness
+                ):
+                    item["record"] = no_provider_record
+                    break
+            lock_document["catalog_digest"] = canonical_json_sha256(catalog_document)
+            validation = validate_catalog_lock(catalog_document, lock_document)
+            self.assertEqual(validation.diagnostics, ())
+            assert validation.model is not None
+            inventory, capabilities = runtime_inventory(validation.model)
+
+            for command in ("status", "apply"):
+                with self.subTest(outcome=outcome, command=command):
+                    resolution = resolve(
+                        command,
+                        validation.model.catalog,
+                        validation.model.lock,
+                        inventory,
+                        capabilities,
+                    )
+                    self.assertIsNone(resolution.candidate_plan)
+                    self.assertIsNone(resolution.mutation_plan)
+                    self.assertEqual(
+                        tuple(
+                            (
+                                diagnostic.code,
+                                diagnostic.equipment_identity,
+                                diagnostic.harness,
+                                diagnostic.route_identity,
+                                diagnostic.evidence_source,
+                            )
+                            for diagnostic in resolution.diagnostics
+                        ),
+                        (
+                            (
+                                "PLAN_PROVIDER_SWITCH_INCOMPLETE",
+                                equipment_identity,
+                                harness,
+                                route_identity,
+                                "resolved-coverage",
+                            ),
+                        ),
+                    )
+
+    def test_retirement_whose_preferred_route_is_not_active_fails_switch_incomplete(
+        self,
+    ) -> None:
+        inventory, capabilities = runtime_inventory(self.validated)
+        all_active_groups = _active_route_groups(self.validated)
+        retirement_groups = _retirement_route_groups(self.validated)
+        selected_capabilities: dict[tuple[str, str], CapabilityRecord] = {}
+        matrices: dict[tuple[str, str], FrozenJsonObject] = {}
+        for group in (*all_active_groups, *retirement_groups):
+            route_key = (group.harness, group.route_identity)
+            selected = _matching_capability(group, capabilities.records)
+            assert selected is not None
+            matrix, matrix_diagnostics = _operation_matrix(group, selected)
+            self.assertEqual(matrix_diagnostics, ())
+            selected_capabilities[route_key] = selected
+            matrices[route_key] = matrix
+        observations = {
+            (observation.harness, observation.route_identity): observation
+            for observation in inventory.observations
+        }
+        active_groups = tuple(
+            group
+            for group in all_active_groups
+            if group.route_identity != "route:claude/chrome-devtools-plugin"
+        )
+
+        nodes, edges, diagnostics = _derive_logical_plan(
+            self.validated,
+            inventory,
+            active_groups,
+            retirement_groups,
+            selected_capabilities,
+            matrices,
+            observations,
+        )
+
+        self.assertEqual(nodes, ())
+        self.assertEqual(edges, ())
+        self.assertEqual(
+            tuple(
+                (
+                    diagnostic.code,
+                    diagnostic.equipment_identity,
+                    diagnostic.harness,
+                    diagnostic.route_identity,
+                    diagnostic.evidence_source,
+                )
+                for diagnostic in diagnostics
+            ),
+            (
+                (
+                    "PLAN_PROVIDER_SWITCH_INCOMPLETE",
+                    "mcp:chrome-devtools/server",
+                    "claude",
+                    "route:claude/retire-direct-chrome-devtools",
+                    "resolved-coverage",
+                ),
+            ),
+        )
 
     def test_projector_readiness_is_one_exact_desired_catalog_policy(self) -> None:
         inventory, capabilities = runtime_inventory(self.validated)

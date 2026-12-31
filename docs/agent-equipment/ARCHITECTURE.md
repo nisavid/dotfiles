@@ -482,8 +482,10 @@ retires Claude standalone projections includes explicit edges from verified
 projector readiness through any required winner mutations to winner activation.
 Every provider switch includes edges from the winner's complete verified active
 activation group to each losing-route retirement, and every route change leads
-to final coverage verification. Existing desired winner state may
-discharge an activation prerequisite only through a plan-bound fresh
+to final coverage verification. Equipment retired with no remaining coverage has
+no winner to wait for, so its retirement has no winner-activation predecessor
+while still feeding final coverage verification. Existing desired winner state
+may discharge an activation prerequisite only through a plan-bound fresh
 observation; absence of a mutation does not erase the dependency.
 
 The graph keeps active `equipment_identities` distinct from
@@ -1434,11 +1436,11 @@ cannot mint, overwrite, skip, or treat absence of that receipt as success. No
 release document grants apply or migration authority.
 
 The checked-in `initial-catalog.proposed.json` and
-`initial-lock.proposed.json` exercise this serialized contract with 44 accepted
-identities, 132 complete coverage records, nine resolved distributions, and 23
-owned losing surfaces. Their `.proposed.json` suffix is normative: neither
-artifact is installed under the production source path or consumed by chezmoi
-apply.
+`initial-lock.proposed.json` exercise this serialized contract with 43 accepted
+identities, 129 complete coverage records, eight resolved distributions, one
+historical Source Manifest, and 26 owned losing surfaces. Their
+`.proposed.json` suffix is normative: neither artifact is installed under the
+production source path or consumed by chezmoi apply.
 
 ## Schema evolution
 

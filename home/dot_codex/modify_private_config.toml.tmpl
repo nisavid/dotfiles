@@ -6,8 +6,9 @@
 # manage the whole file, this script overlays only a minimal, curated set of settings
 # onto Codex's live file and passes everything else through untouched, except
 # that an mcp_servers table split around other tables, or written inline, is
-# rewritten as one plain table: its settings stay the same, but its comments
-# and formatting are lost. The overlaid settings and edits:
+# rewritten as one plain table (its settings stay the same, but its comments
+# and formatting are lost), and a comment directly following a deleted retired
+# table can be removed with it. The overlaid settings and edits:
 #   - top-level project_doc_max_bytes             (instruction-size budget)
 #   - [tui] theme, [desktop] git-branch-prefix   (portable prefs)
 #   - [desktop.open-in-target-preferences] global (parametrized editor target)

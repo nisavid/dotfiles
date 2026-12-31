@@ -1430,10 +1430,7 @@ def _derive_logical_plan(
     for retirement in retirement_groups:
         equipment_identity = retirement.equipment_identities[0]
         coverage = coverage_by_key.get((equipment_identity, retirement.harness))
-        if (
-            coverage is None
-            or coverage.record.get("provider_selection") == "no_provider"
-        ):
+        if coverage is None:
             continue
         winner_identity = preferred.get((equipment_identity, retirement.harness))
         winner_key = (
