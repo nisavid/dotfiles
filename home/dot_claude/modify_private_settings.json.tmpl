@@ -11,6 +11,11 @@ set -euo pipefail
 {{-     fail (printf "claudePlugins: invalid local-wins plugin name %q" .) }}
 {{-   end }}
 {{- end }}
+{{- range $plugins.localServersOff }}
+{{-   if not (regexMatch "^plugin:[A-Za-z0-9][A-Za-z0-9._-]*:[A-Za-z0-9][A-Za-z0-9._-]*$" .) }}
+{{-     fail (printf "claudePlugins: invalid local-servers-off name %q" .) }}
+{{-   end }}
+{{- end }}
 
 # Claude Code enables any plugin that has no enabledPlugins entry. This modifier
 # sets only the entries below, keeps every other entry as it is, and writes no
@@ -33,8 +38,13 @@ set -euo pipefail
 # .claude-plugin/plugin.json declares, not its directory name; the
 # explicitlyOff names are those declared names.
 #
-# Outside enabledPlugins, the modifier sets cleanupPeriodDays to 3650, replacing
-# any value already there, and keeps every other key as it is. Claude Code
+# In deniedMcpServers, the modifier owns every entry whose serverName starts with
+# "plugin:": it replaces them all with one {"serverName": <name>} entry for each
+# localServersOff name, so that plugin stays on without its local server, and
+# keeps every other entry as it is. If no entry is left, it removes the key.
+#
+# The modifier also sets cleanupPeriodDays to 3650, replacing any value already
+# there, and keeps every other key, hooks included, as it is. Claude Code
 # deletes session transcripts and other application data older than that many
 # days (30 when unset), and records cite those transcripts, so they are kept for
 # ten years (dotfiles#650).
@@ -43,6 +53,7 @@ explicitly_off={{ $plugins.explicitlyOff | toJson | squote }}
 local_wins={{ $plugins.oneCopyPerSkill.localWins | toJson | squote }}
 one_copy_off={{ $plugins.oneCopyPerSkill.off | toJson | squote }}
 one_copy_on={{ $plugins.oneCopyPerSkill.on | toJson | squote }}
+local_servers_off={{ $plugins.localServersOff | toJson | squote }}
 
 # The registry is used only to find the <name>@<marketplace> keys of the
 # explicitlyOff names. It is read with -n as a list of documents, so an empty
@@ -66,6 +77,7 @@ jq \
   --argjson local_wins "$local_wins" \
   --argjson one_copy_off "$one_copy_off" \
   --argjson one_copy_on "$one_copy_on" \
+  --argjson local_servers_off "$local_servers_off" \
   --argjson installed "$installed" '
   def plugin_name: sub("@[^@]*$"; "");
   ($explicitly_off | map({key: ., value: true}) | from_entries) as $is_off |
@@ -83,5 +95,8 @@ jq \
     if .enabledPlugins | has($entry) then .enabledPlugins[$entry] = true else . end) |
   .enabledPlugins["github@claude-plugins-official"] = false |
   .enabledPlugins["greptile@claude-plugins-official"] = false |
-  .cleanupPeriodDays = 3650
+  .cleanupPeriodDays = 3650 |
+  del(.deniedMcpServers[]? | select(.serverName? | strings | startswith("plugin:"))) |
+  .deniedMcpServers += ($local_servers_off | map({serverName: .})) |
+  if .deniedMcpServers == [] then del(.deniedMcpServers) else . end
 ' < /dev/stdin

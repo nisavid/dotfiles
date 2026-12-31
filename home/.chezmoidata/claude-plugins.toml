@@ -1,10 +1,11 @@
 # Claude Code plugin enablement (dotfiles#479), settled 2026-11-19;
 # real-skills-leashed moved to explicitlyOff the same day.
-# explicitlyOff and oneCopyPerSkill are read by
+# explicitlyOff, oneCopyPerSkill and localServersOff are read by
 # home/dot_claude/modify_private_settings.json.tmpl, which states what it writes
 # to ~/.claude/settings.json; accepted is a record that it does not read. The
-# modifier writes no key for a plugin on neither list: one with no entry loads
-# normally, and an existing entry, such as one turned off by hand, is kept.
+# modifier writes no enabledPlugins key for a plugin on neither explicitlyOff
+# nor oneCopyPerSkill: one with no entry loads normally, and an existing entry,
+# such as one turned off by hand, is kept.
 # The modifier also forces github and greptile off at the official marketplace
 # and removes the stale serena@claude-plugins-official entry, as before. Claude
 # Code's Context7 server is the official context7 plugin's remote server
@@ -107,6 +108,18 @@ explicitlyOff = [
   "real-skills-leashed",
   "investment-banking",
   "pitch-agent",
+]
+
+# Plugins that stay on, skills included, while the local MCP server they bundle
+# does not start in Claude Code. Each name is plugin:<plugin>:<server>; a bare
+# server name does not match a plugin's server. The modifier makes these the
+# only deniedMcpServers entries whose serverName starts with "plugin:", so
+# deleting a name here, and applying, lets that server start again.
+localServersOff = [
+  "plugin:firebase:firebase",
+  "plugin:supericons:supericons",
+  "plugin:desktop-commander:desktop-commander",
+  "plugin:pdf-viewer:pdf",
 ]
 
 # One copy per skill. Account copies, <name>@inline and <name>@synced, belong to
