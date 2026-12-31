@@ -65,6 +65,24 @@ STATIC_CLAUDE_RULES: tuple[tuple[str, str], ...] = (
     ("auto-fix.md", "Auto-fix on Pull Requests"),
 )
 
+# Standalone shared rules kept outside global-rules.toml until every managed harness is verified.
+CORE_PRINCIPLE_PARTIAL = SOURCE / ".chezmoitemplates/core-principle.md.tmpl"
+CORE_PRINCIPLE_PARTIAL_SHA256 = "8d73a676e3d47de043dbd69f90541f5f75d3c3684cced5c725e83cdb5a5a1083"
+PROVINGKIT_CORE_PRINCIPLE_COMMIT = "10817ad4d4b572b7a39ae02a30788fcd4770c48a"
+PROVINGKIT_CORE_PRINCIPLE_BYTES = 1670
+PROVINGKIT_CORE_PRINCIPLE_SHA256 = "9508bee4ec2beb944f514f2f527766f5459055316f321f352f809409c0e3d870"
+CORE_PRINCIPLE_HEADING = "Core Principle"
+CORE_PRINCIPLE_DESCRIPTION = (
+    "Provingkit core principle, hyperadaptivity definition, and Invulnerable Operator Escape Hatch"
+)
+CORE_PRINCIPLE_WRAPPER_LINES = (
+    "These are the operator's words, declared and defined on 2026-11-22.",
+    "See https://github.com/nisavid/provingkit/blob/main/docs/first-principles.md for the articulation.",
+)
+STANDALONE_SHARED_RULES: tuple[tuple[str, str, tuple[str, ...]], ...] = (
+    ("core-principle", CORE_PRINCIPLE_HEADING, ("claude", "antigravity")),
+)
+
 PRIVATE_RULE_ENVELOPES = (
     ".private-cold-archive.md.age",
     ".private-artifact-store.md.age",
@@ -216,6 +234,7 @@ def copy_global_rules_slice(dest_source: Path, include_envelopes: bool = False) 
         if src.exists():
             shutil.copytree(src, dest_source / rel_dir, dirs_exist_ok=True)
     for rel_file in (
+        ".chezmoitemplates/core-principle.md.tmpl",
         "dot_codex/private_AGENTS.md.tmpl",
         ".chezmoiremove",
         ".chezmoiignore",
@@ -342,6 +361,10 @@ def all_rule_source_paths(source: Path, rules: list[dict], *, public_only: bool 
             paths.append(str(source / modular_source_relpath(harness, rule)))
     for filename, _ in STATIC_CLAUDE_RULES:
         paths.append(str(source / static_claude_rule_source_relpath(filename)))
+    for slug, _, harnesses in STANDALONE_SHARED_RULES:
+        for harness in harnesses:
+            src_dir_rel, _, ext = MODULAR_HARNESSES[harness]
+            paths.append(str(source / f"{src_dir_rel}/{slug}{ext}.tmpl"))
     if not public_only:
         for src_rel, _ in FLAT_HARNESSES.values():
             paths.append(str(source / src_rel))
@@ -398,6 +421,9 @@ class TestManifestAndSourceInventory(unittest.TestCase):
             }
             if harness == "claude":
                 expected_files |= {filename for filename, _ in STATIC_CLAUDE_RULES}
+            for slug, _, harnesses in STANDALONE_SHARED_RULES:
+                if harness in harnesses:
+                    expected_files.add(f"{slug}{MODULAR_HARNESSES[harness][2]}.tmpl")
             actual_files = {p.name for p in src_dir.iterdir() if p.is_file()}
             self.assertEqual(
                 actual_files,
@@ -438,6 +464,10 @@ class TestManifestAndSourceInventory(unittest.TestCase):
                 active_targets.add(modular_target_relpath(harness, rule))
         for filename, _ in STATIC_CLAUDE_RULES:
             active_targets.add(static_claude_rule_target_relpath(filename))
+        for slug, _, harnesses in STANDALONE_SHARED_RULES:
+            for harness in harnesses:
+                _, dst_dir_rel, ext = MODULAR_HARNESSES[harness]
+                active_targets.add(f"{dst_dir_rel}/{slug}{ext}")
         for _, dst_rel in FLAT_HARNESSES.values():
             active_targets.add(dst_rel)
         self.assertEqual(remove_entries & active_targets, set(), "chezmoiremove overlaps active rule targets")
@@ -459,6 +489,11 @@ class TestManifestAndSourceInventory(unittest.TestCase):
             (
                 ROOT / "docs/agents/dependabot-and-outside-pull-requests.md",
                 "b8341a46875b1203ad38d34d29562182dac47298509a6cb6633cf23e71a70799",
+            ),
+            # #683 locked Provingkit core principle partial (from provingkit@10817ad4) verbatim.
+            (
+                CORE_PRINCIPLE_PARTIAL,
+                CORE_PRINCIPLE_PARTIAL_SHA256,
             ),
         )
         for path, expected_sha256 in pinned_sources:
@@ -1122,7 +1157,95 @@ class TestRuntimeBudgets(unittest.TestCase):
                 size = path.stat().st_size
                 assert_fits_budget(size, ANTIGRAVITY_FILE_CAP_BYTES, f"Antigravity {rule['slug']}")
                 antigravity_total += size
+            for slug, _, harnesses in STANDALONE_SHARED_RULES:
+                if "antigravity" in harnesses:
+                    _, dst_dir_rel, ext = MODULAR_HARNESSES["antigravity"]
+                    size = (box.home / f"{dst_dir_rel}/{slug}{ext}").stat().st_size
+                    assert_fits_budget(size, ANTIGRAVITY_FILE_CAP_BYTES, f"Antigravity {slug}")
+                    antigravity_total += size
             assert_fits_budget(antigravity_total, ANTIGRAVITY_COMBINED_CAP_BYTES, "Antigravity combined rules")
+
+
+class TestProvingkitCorePrinciple(unittest.TestCase):
+    def test_provingkit_core_principle_hash_exact_wrapper_and_isolation(self) -> None:
+        self.assertEqual(len(PROVINGKIT_CORE_PRINCIPLE_COMMIT), 40)
+        rules = load_manifest()["rules"]
+        override = default_override_data(listed_inference_host(), public_fixture=PUBLIC_ONLY)
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            scratch_source = root / "source"
+            copy_global_rules_slice(scratch_source, include_envelopes=not PUBLIC_ONLY)
+            box = ChezmoiSandbox(root / "run", scratch_source, age_identity=default_age_identity())
+            sources = all_rule_source_paths(scratch_source, rules)
+            box.run(["--source-path", "apply", "--parent-dirs", *sources], override_data=override)
+
+            claude_path = box.home / ".claude/rules/core-principle.md"
+            agy_path = box.home / ".gemini/config/rules/core-principle.md"
+            self.assertEqual(stat.S_IMODE(claude_path.stat().st_mode), 0o644)
+            self.assertEqual(stat.S_IMODE(agy_path.stat().st_mode), 0o644)
+
+            claude_text = claude_path.read_text(encoding="utf-8")
+            prefix = f"# {CORE_PRINCIPLE_HEADING}\n\n"
+            self.assertTrue(claude_text.startswith(prefix), "Claude core-principle missing heading")
+            claude_body = claude_text[len(prefix):]
+
+            agy_meta, agy_after_fm = parse_antigravity_frontmatter(agy_path.read_text(encoding="utf-8"))
+            self.assertEqual(agy_meta.get("trigger"), "always_on")
+            self.assertEqual(agy_meta.get("description"), CORE_PRINCIPLE_DESCRIPTION)
+            self.assertTrue(agy_after_fm.startswith("\n" + prefix), "Antigravity core-principle missing heading")
+            agy_body = agy_after_fm[1 + len(prefix):]
+
+            self.assertEqual(claude_body, agy_body, "Claude and Antigravity core-principle bodies must match")
+
+            for label, body in (("claude", claude_body), ("antigravity", agy_body)):
+                seen_li = False
+                extracted_lines: list[str] = []
+                remaining_nonempty: list[str] = []
+                in_remaining = False
+                for line in body.splitlines():
+                    if not line.strip():
+                        continue
+                    if not in_remaining:
+                        is_li = line.startswith("- ")
+                        if seen_li and not is_li:
+                            in_remaining = True
+                            remaining_nonempty.append(line)
+                            continue
+                        if is_li:
+                            seen_li = True
+                        extracted_lines.append(line)
+                    else:
+                        remaining_nonempty.append(line)
+
+                self.assertEqual(len(extracted_lines), 7, f"{label}: expected 7 core-principle lines")
+                payload = ("\n".join(extracted_lines) + "\n").encode("utf-8")
+                self.assertEqual(len(payload), PROVINGKIT_CORE_PRINCIPLE_BYTES, f"{label}: unexpected byte count")
+                self.assertEqual(
+                    hashlib.sha256(payload).hexdigest(),
+                    PROVINGKIT_CORE_PRINCIPLE_SHA256,
+                    f"{label}: core-principle SHA-256 mismatch vs provingkit@{PROVINGKIT_CORE_PRINCIPLE_COMMIT}",
+                )
+                self.assertEqual(
+                    tuple(remaining_nonempty),
+                    CORE_PRINCIPLE_WRAPPER_LINES,
+                    f"{label}: unexpected wrapper lines after core principle",
+                )
+
+            # Isolation check: Codex (#684) and unverified harnesses must not receive core-principle yet.
+            for rel in (
+                ".codex/AGENTS.md",
+                ".pi/agent/AGENTS.md",
+                ".config/opencode/AGENTS.md",
+            ):
+                p = box.home / rel
+                if p.exists():
+                    self.assertNotIn("Invulnerable Operator Escape Hatch", p.read_text(encoding="utf-8"), rel)
+            copilot_dir = box.home / ".copilot/instructions"
+            if copilot_dir.is_dir():
+                for p in copilot_dir.iterdir():
+                    if p.is_file():
+                        self.assertNotIn("core-principle", p.name)
+                        self.assertNotIn("Invulnerable Operator Escape Hatch", p.read_text(encoding="utf-8"), str(p))
 
 
 class TestGeminiMdMigration(unittest.TestCase):
