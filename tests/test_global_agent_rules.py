@@ -719,8 +719,18 @@ class TestSingleSourceParity(unittest.TestCase):
                         elif slug == "tool-routing":
                             idx_c7 = canonical_body.find("Context7 MCP")
                             idx_fc = canonical_body.find("Firecrawl")
-                            self.assertTrue(0 <= idx_c7 < idx_fc, "tool-routing must order Context7 MCP before Firecrawl")
+                            idx_generic = canonical_body.find("generic fetch, `curl`, or browser access only after both")
+                            self.assertTrue(
+                                0 <= idx_c7 < idx_fc < idx_generic,
+                                "tool-routing must order Context7 MCP before Firecrawl before generic fetch/curl/browser",
+                            )
                             for clause in (
+                                "in both top-level and delegated sessions, even when a task brief names no web tools",
+                                "run the installed `firecrawl-axi` command first",
+                                "(never through `npx`)",
+                                "use the official `firecrawl` CLI only for what `firecrawl-axi` lacks "
+                                "(browser interaction, site download, the government index, the provider library, and batch scrape)",
+                                "with `firecrawl interact` always pass the scrape ID that the scrape printed",
                                 "when Ivan requests",
                                 "`coderabbit auth status`",
                                 "`coderabbit review --agent`",
