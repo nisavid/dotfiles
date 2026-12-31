@@ -1021,18 +1021,26 @@ class RoundTrip(Case):
             *,
             setup: str = "",
             trailing: str | None = None,
+            via_stdin: bool = False,
+            extra_env: dict[str, str] | None = None,
         ):
-            env = self.environment()
+            env = self.environment(**(extra_env or {}))
             if extra_path is not None:
                 env["PATH"] = f"{extra_path}{os.pathsep}{env['PATH']}"
             if trailing is None:
-                script = f'umask 022\n{setup}X={base}\n{cmd}\nrc=$?; umask; exit $rc'
+                script = f'umask 022\n{setup}X={base}\n{cmd}\nrc=$?; umask; exit $rc\n'
             else:
-                script = f'umask 022\n{setup}X={base}\n{cmd}\n{trailing}'
-            res = subprocess.run(
-                [shell, "-c", script],
-                cwd=folder, env=env, capture_output=True, text=True,
-            )
+                script = f'umask 022\n{setup}X={base}\n{cmd}\n{trailing}\n'
+            if via_stdin:
+                res = subprocess.run(
+                    [shell],
+                    input=script, cwd=folder, env=env, capture_output=True, text=True,
+                )
+            else:
+                res = subprocess.run(
+                    [shell, "-c", script],
+                    cwd=folder, env=env, capture_output=True, text=True,
+                )
             if trailing is None:
                 self.assertRegex(res.stdout.strip(), r"^0*22$", f"caller umask changed: {res.stdout!r} {res.stderr!r}")
             return res
@@ -1366,6 +1374,161 @@ class RoundTrip(Case):
                         res = run_doc(shell, cmd, path.parent, base, setup="set -e\n", trailing="echo AFTER")
                         self.assertNotEqual(res.returncode, 0)
                         self.assertNotIn("AFTER", res.stdout)
+
+                # 11. Both blocks pass -f to mv so a prompting mv (e.g. macOS declining overwrite of
+                #     a non-writable target or mv aliased to mv -i) does not exit 0 without moving.
+                real_mv = shutil.which("mv")
+                assert real_mv is not None
+                prompt_mv_dir = self.scratch / f"stub-{shell}-mv-prompt"
+                prompt_mv_dir.mkdir(exist_ok=True)
+                prompt_mv = prompt_mv_dir / "mv"
+                prompt_mv.write_text(
+                    "#!/bin/sh\n"
+                    'if [ -n "${MV_ARGS_LOG:-}" ]; then\n'
+                    '  printf "%s\\n" "$@" > "$MV_ARGS_LOG"\n'
+                    "fi\n"
+                    "force=0\n"
+                    'for arg in "$@"; do\n'
+                    '  case "$arg" in\n'
+                    "    --) break ;;\n"
+                    "    -f) force=1 ;;\n"
+                    "    -i) force=0 ;;\n"
+                    "    -*) ;;\n"
+                    "    *) break ;;\n"
+                    "  esac\n"
+                    "done\n"
+                    'if [ "$force" -eq 1 ]; then\n'
+                    f'  exec "{real_mv}" "$@"\n'
+                    "fi\n"
+                    'printf "overwrite? " >&2\n'
+                    "exit 0\n"
+                )
+                prompt_mv.chmod(0o755)
+                for kind, cmd in (("zst", zst_cmd), ("orig", orig_cmd)):
+                    for mode_label, target_mode, extra_setup, use_stdin, expect_prefix in (
+                        ("readonly", 0o400, "", False, ["-f"]),
+                        ("aliased_mvi", 0o600, "shopt -s expand_aliases 2>/dev/null || true\nalias mv='mv -i'\n", True, ["-i", "-f"]),
+                    ):
+                        with self.subTest(case=f"mv_force_{mode_label}_{kind}"):
+                            shutil.rmtree(self.projects / PROJECT, ignore_errors=True)
+                            path = self.helper("amvforce0")
+                            base = path.name[:-len(".jsonl")]
+                            path.write_bytes(late)
+                            path.chmod(target_mode)
+                            if kind == "zst":
+                                self.packed(path).write_bytes(pack_bytes(early))
+                            else:
+                                Path(f"{path}.original").write_bytes(early)
+                            args_log = self.scratch / f"mv-args-{shell}-{mode_label}-{kind}"
+                            args_log.unlink(missing_ok=True)
+                            res = run_doc(
+                                shell, cmd, path.parent, base,
+                                extra_path=prompt_mv_dir, setup=extra_setup,
+                                via_stdin=use_stdin, extra_env={"MV_ARGS_LOG": str(args_log)},
+                            )
+                            self.assertEqual(res.returncode, 0, res.stderr)
+                            self.assertEqual(path.read_bytes(), early + late)
+                            self.assertEqual(res.stderr, "")
+                            self.assertEqual(args_log.read_text().splitlines()[:len(expect_prefix)], expect_prefix)
+                            assert_mode_600(path)
+                            self.assertEqual([p.name for p in path.parent.iterdir()], [path.name])
+
+                # 12. Rerunning after a failure clears or replaces leftover temp files and preserves sources.
+                rm_partial_dir = self.scratch / f"stub-{shell}-rm-partial"
+                rm_partial_dir.mkdir(exist_ok=True)
+                rm_partial = rm_partial_dir / "rm"
+                rm_partial.write_text(
+                    "#!/bin/sh\n"
+                    'case "$1" in\n'
+                    f'  -f) exec "{real_rm}" "$@" ;;\n'
+                    "esac\n"
+                    "rc=0\n"
+                    'for arg in "$@"; do\n'
+                    '  case "$arg" in\n'
+                    "    *.earlier.jsonl) rc=1 ;;\n"
+                    f'    *) "{real_rm}" "$arg" || rc=1 ;;\n'
+                    "  esac\n"
+                    "done\n"
+                    'exit "$rc"\n'
+                )
+                rm_partial.chmod(0o755)
+
+                for kind, cmd in (("zst", zst_cmd), ("orig", orig_cmd)):
+                    with self.subTest(case=f"rerun_after_rm_fail_split_{kind}"):
+                        shutil.rmtree(self.projects / PROJECT, ignore_errors=True)
+                        path = self.helper("arerunrm0")
+                        base = path.name[:-len(".jsonl")]
+                        path.write_bytes(late)
+                        if kind == "zst":
+                            packed_bytes = pack_bytes(early)
+                            self.packed(path).write_bytes(packed_bytes)
+                        else:
+                            Path(f"{path}.original").write_bytes(early)
+                        res = run_doc(shell, cmd, path.parent, base, extra_path=rm_stub_dir)
+                        self.assertNotEqual(res.returncode, 0)
+                        self.assertEqual(path.read_bytes(), early + late)
+                        assert_mode_600(path)
+                        self.assertFalse((path.parent / f"{base}.merged.jsonl").exists())
+                        if kind == "zst":
+                            self.assertEqual(self.packed(path).read_bytes(), packed_bytes)
+                            assert_mode_600(path.parent / f"{base}.earlier.jsonl")
+                        else:
+                            self.assertEqual(Path(f"{path}.original").read_bytes(), early)
+                        res = run_doc(shell, cmd, path.parent, base, setup="set -C\n")
+                        self.assertEqual(res.returncode, 0, res.stderr)
+                        self.assertEqual(path.read_bytes(), early + late)
+                        self.assertEqual([p.name for p in path.parent.iterdir()], [path.name])
+
+                    with self.subTest(case=f"rerun_complete_clears_stale_merged_{kind}"):
+                        shutil.rmtree(self.projects / PROJECT, ignore_errors=True)
+                        path = self.helper("areruncomplete0")
+                        base = path.name[:-len(".jsonl")]
+                        full_bytes = early + late
+                        path.write_bytes(full_bytes)
+                        if kind == "zst":
+                            packed_bytes = pack_bytes(early)
+                            self.packed(path).write_bytes(packed_bytes)
+                        else:
+                            Path(f"{path}.original").write_bytes(early)
+                        if os.geteuid() != 0:
+                            path.chmod(0o000)
+                            res = run_doc(shell, cmd, path.parent, base)
+                            path.chmod(0o600)
+                            self.assertNotEqual(res.returncode, 0)
+                            self.assertEqual(path.read_bytes(), full_bytes)
+                            assert_mode_600(path.parent / f"{base}.merged.jsonl")
+                            if kind == "zst":
+                                self.assertEqual(self.packed(path).read_bytes(), packed_bytes)
+                                assert_mode_600(path.parent / f"{base}.earlier.jsonl")
+                            else:
+                                self.assertEqual(Path(f"{path}.original").read_bytes(), early)
+                        else:
+                            (path.parent / f"{base}.merged.jsonl").write_bytes(b"stale\n")
+                            if kind == "zst":
+                                (path.parent / f"{base}.earlier.jsonl").write_bytes(b"stale\n")
+                        res = run_doc(shell, cmd, path.parent, base, setup="set -C\n")
+                        self.assertEqual(res.returncode, 0, res.stderr)
+                        self.assertEqual(path.read_bytes(), full_bytes)
+                        self.assertEqual([p.name for p in path.parent.iterdir()], [path.name])
+
+                for branch, initial_bytes in (("complete", early + late), ("split", late)):
+                    with self.subTest(case=f"rerun_after_partial_rm_fail_zst_{branch}"):
+                        shutil.rmtree(self.projects / PROJECT, ignore_errors=True)
+                        path = self.helper("arerunpartial0")
+                        base = path.name[:-len(".jsonl")]
+                        packed_bytes = pack_bytes(early)
+                        path.write_bytes(initial_bytes)
+                        self.packed(path).write_bytes(packed_bytes)
+                        res = run_doc(shell, zst_cmd, path.parent, base, extra_path=rm_partial_dir)
+                        self.assertNotEqual(res.returncode, 0)
+                        self.assertEqual(path.read_bytes(), early + late)
+                        self.assertTrue(self.packed(path).exists())
+                        self.assertEqual(self.packed(path).read_bytes(), packed_bytes)
+                        assert_mode_600(path.parent / f"{base}.earlier.jsonl")
+                        res = run_doc(shell, zst_cmd, path.parent, base, setup="set -C\n")
+                        self.assertEqual(res.returncode, 0, res.stderr)
+                        self.assertEqual(path.read_bytes(), early + late)
+                        self.assertEqual([p.name for p in path.parent.iterdir()], [path.name])
 
     @unittest.skipUnless(sys.platform.startswith("linux"), "compress requires Linux file leases")
     def test_manifest_removed_or_shortened_mid_run_stops_cleanly(self):
