@@ -394,13 +394,8 @@ def recover(helper, act=True, in_restore=False):
             source = helper.aside
         elif not same_file(helper.aside, helper.plain):
             raise Problem(clash)
-    for partial, origin, made in ((helper.packed_partial, source, helper.packed), (helper.plain_partial, helper.packed, helper.plain)):
+    for partial, origin in ((helper.packed_partial, source), (helper.plain_partial, helper.packed)):
         if not present(partial):
-            continue
-        if same_file(partial, made):
-            if act:
-                os.unlink(partial)
-                changed = True
             continue
         if not present(origin):
             raise Problem(f"only {os.path.basename(partial)} is left; it is kept")
@@ -614,8 +609,10 @@ class Holds:
                         file_key = (before.st_dev, before.st_ino)
                         if stat.S_ISREG(before.st_mode) and file_key != leased_key and self._scan_transcript(path, file_key, before, check_lease):
                             return True
-            except (PermissionError, BlockingIOError) as error:
-                raise Problem("a transcript of its session cannot be read; it is left as it is") from error
+            except OSError as error:
+                if isinstance(error, (PermissionError, BlockingIOError)) or error.errno == errno.ELOOP:
+                    raise Problem("a transcript of its session cannot be read; it is left as it is") from error
+                raise
             if self.unreadable_app_files:
                 shown = ", ".join(show_path(p) for p in sorted(self.unreadable_app_files))
                 noun = "record" if len(self.unreadable_app_files) == 1 else "records"
@@ -1000,22 +997,21 @@ def wait_after_rename():
     time.sleep(RENAME_WAIT)
 
 
-def put_aside_back(helper):
+def put_aside_back(helper, *, sync=True):
     """Put helper.aside back at helper.plain without replacing anything. Return (put_back, clash)."""
     if not present(helper.aside):
         return False, False
     try:
         rename_no_replace(helper.aside, helper.plain)
-        sync_folder(helper.folder)
-        return True, False
     except FileNotFoundError:
         return False, False
     except FileExistsError:
-        if same_file(helper.aside, helper.plain):
-            os.unlink(helper.aside)
-            sync_folder(helper.folder)
-            return True, False
-        return False, True
+        if not same_file(helper.aside, helper.plain):
+            return False, True
+        os.unlink(helper.aside)
+    if sync:
+        sync_folder(helper.folder)
+    return True, False
 
 
 def compress(helper, options, manifest, files, holds, citations, max_remaining):
@@ -1148,15 +1144,18 @@ def compress(helper, options, manifest, files, holds, citations, max_remaining):
                 raise clash_problem(while_aside=False, orig_size=digest[1])
             return packed_stat.st_size, digest[1]
         except BaseException as error:
-            clash = False
+            put_back = clash = False
             try:
                 if aside_attempted and present(helper.aside):
-                    _, clash = put_aside_back(helper)
+                    put_back, clash = put_aside_back(helper, sync=False)
+                    if put_back:
+                        sync_folder(helper.folder)
                 if partial_fd is not None and matches_descriptor(partial_fd, helper.packed_partial):
                     os.unlink(helper.packed_partial)
                     sync_folder(helper.folder)
             finally:
-                original_kept = matches_descriptor(fd, helper.plain) or matches_descriptor(fd, helper.aside)
+                original_back = put_back or matches_descriptor(fd, helper.plain)
+                original_kept = original_back or matches_descriptor(fd, helper.aside)
                 is_our_packed = partial_fd is not None and matches_descriptor(partial_fd, helper.packed)
                 if is_our_packed and original_kept:
                     with contextlib.suppress(OSError):
@@ -1165,13 +1164,13 @@ def compress(helper, options, manifest, files, holds, citations, max_remaining):
                                 os.removexattr(partial_fd, "system.posix_acl_access")
                         os.fchmod(partial_fd, 0o600)
                         os.fsync(partial_fd)
-                if manifest.whole > manifest_before and matches_descriptor(fd, helper.plain):
+                if manifest.whole > manifest_before and original_back:
                     manifest.add("undone", helper, digest[0])
             if clash and isinstance(error, (Skip, Problem)):
                 raise clash_problem() from error
             has_packed = is_our_packed or (publish_attempted and present(helper.packed))
             if has_packed and original_kept and isinstance(error, Skip):
-                kept = keep_names((helper.plain, helper.packed)) if matches_descriptor(fd, helper.plain) else f"{show_path(helper.packed)} is kept"
+                kept = keep_names((helper.plain, helper.packed)) if present(helper.plain) else f"{show_path(helper.packed)} is kept"
                 raise Problem(f"could not finish after publishing ({error}); {kept}") from error
             raise
         finally:
@@ -1194,7 +1193,10 @@ def restore(helper, manifest):
         if not stat.S_ISREG(zst_stat.st_mode):
             raise Problem("not a plain file; it is left as it is")
         if present(helper.plain):
-            plain_fd = open_for_reading(helper.plain, keep=both_kept)
+            try:
+                plain_fd = open_for_reading(helper.plain, keep=both_kept)
+            except FileNotFoundError as error:
+                raise Problem(f"changed during restore; {show_path(helper.packed)} is kept") from error
             try:
                 plain_stat = os.fstat(plain_fd)
                 if not stat.S_ISREG(plain_stat.st_mode):
