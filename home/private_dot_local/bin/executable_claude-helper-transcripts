@@ -104,8 +104,38 @@ def present(path):
     return True
 
 
+def open_for_identity(path):
+    """Open path without following a link, pinning its inode."""
+    try:
+        if hasattr(os, "O_PATH"):
+            return os.open(path, os.O_PATH | os.O_NOFOLLOW)
+        return open_for_reading(path)
+    except (FileNotFoundError, PermissionError):
+        return None
+    except OSError as error:
+        if error.errno in (errno.ELOOP, errno.ENXIO, errno.EOPNOTSUPP):
+            return None
+        raise
+
+
 def same_file(first, second):
-    return present(first) and present(second) and os.path.samestat(os.lstat(first), os.lstat(second))
+    """Whether two paths refer to the same live plain file at the same time."""
+    first_fd = open_for_identity(first)
+    if first_fd is None:
+        return False
+    try:
+        second_fd = open_for_identity(second)
+        if second_fd is None:
+            return False
+        try:
+            first_stat, second_stat = os.fstat(first_fd), os.fstat(second_fd)
+            return (stat.S_ISREG(first_stat.st_mode)
+                    and os.path.samestat(first_stat, second_stat)
+                    and (first == second or min(first_stat.st_nlink, second_stat.st_nlink) >= 2))
+        finally:
+            os.close(second_fd)
+    finally:
+        os.close(first_fd)
 
 
 def open_for_reading(path):
@@ -170,14 +200,6 @@ def digest_of(chunks):
 
 def stat_signature(status):
     return (status.st_dev, status.st_ino, status.st_size, status.st_mtime_ns, status.st_ctime_ns)
-
-
-def same_inode(path, expected):
-    try:
-        status = os.lstat(path)
-    except FileNotFoundError:
-        return False
-    return (status.st_dev, status.st_ino) == (expected.st_dev, expected.st_ino)
 
 
 def same_file_state(path, expected):
@@ -654,6 +676,7 @@ class OpenFiles:
 
     def __init__(self, platform=sys.platform):
         self.lsof = None
+        self._own_fd = None
         if platform.startswith("linux"):
             try:
                 with open("/proc/sys/fs/leases-enable", encoding="ascii") as stream:
@@ -672,10 +695,23 @@ class OpenFiles:
 
     def holds(self, path):
         if self.lsof:
-            result = subprocess.run([self.lsof, "-w", "-t", "--", path], capture_output=True, check=False)
+            result = subprocess.run([self.lsof, "-w", "-F", "pf", "--", path], capture_output=True, check=False)
             if result.returncode not in (0, 1) or (result.stderr and not result.stdout):
                 raise Stop("lsof failed, so open files cannot be recognized")
-            return bool(result.stdout.strip())
+            own = (str(os.getpid()), str(self._own_fd)) if self._own_fd is not None else None
+            pid, saw_fd = None, False
+            for line in result.stdout.decode(errors="replace").splitlines():
+                if line.startswith("p"):
+                    if pid is not None and not saw_fd:
+                        return True
+                    pid, saw_fd = line[1:], False
+                elif line.startswith("f") and pid is not None:
+                    saw_fd = True
+                    if (pid, line[1:]) != own:
+                        return True
+                elif line:
+                    return True
+            return pid is not None and not saw_fd
         try:
             with self.lease(path, single_link=False):
                 return False
@@ -685,29 +721,45 @@ class OpenFiles:
             raise
 
     @contextlib.contextmanager
-    def lease(self, path, *, single_link=True):
-        """Open path and hold a Linux exclusive file lease while active.
+    def lease(self, path, *, single_link=True, descriptor=None):
+        """Open path (or reuse an open descriptor for it) and hold a Linux exclusive file lease.
 
-        On platforms using lsof, confirm no process holds path before opening it.
+        On platforms using lsof, confirm no other open handle holds path.
         Yield (descriptor, check_lease), where check_lease raises Skip(OPEN) if
         the exclusive lease is no longer held.
         """
-        if self.lsof and self.holds(path):
-            raise Skip(OPEN)
-        try:
-            descriptor = open_for_reading(path)
-        except PermissionError as error:
-            raise Problem("cannot be read; it is left as it is") from error
-        except OSError as error:
-            if error.errno == errno.ELOOP:
-                raise Skip(CHANGED) from error
-            raise
+        owned = descriptor is None
+        if owned:
+            if self.lsof and self.holds(path):
+                raise Skip(OPEN)
+            try:
+                descriptor = open_for_reading(path)
+            except PermissionError as error:
+                raise Problem("cannot be read; it is left as it is") from error
+            except OSError as error:
+                if error.errno == errno.ELOOP:
+                    raise Skip(CHANGED) from error
+                raise
         previous = None
         leased = False
         try:
             status = os.fstat(descriptor)
             if not stat.S_ISREG(status.st_mode) or (single_link and status.st_nlink != 1):
                 raise Skip(CHANGED)
+            if not owned:
+                try:
+                    path_status = os.lstat(path)
+                except FileNotFoundError as error:
+                    raise Skip(CHANGED) from error
+                if not os.path.samestat(status, path_status):
+                    raise Skip(CHANGED)
+                if self.lsof:
+                    self._own_fd = descriptor
+                    try:
+                        if self.holds(path):
+                            raise Skip(OPEN)
+                    finally:
+                        self._own_fd = None
             if self.lsof:
                 yield descriptor, lambda: None
                 return
@@ -738,7 +790,8 @@ class OpenFiles:
             if leased:
                 with contextlib.suppress(OSError):
                     fcntl.fcntl(descriptor, F_SETLEASE, fcntl.F_UNLCK)
-            os.close(descriptor)
+            if owned:
+                os.close(descriptor)
             if previous is not None:
                 signal.signal(signal.SIGIO, previous)
 
@@ -925,7 +978,7 @@ def discard(path):
 
 
 def pack(helper):
-    """Write and check the compressed form. Return the original's digest and size."""
+    """Write and check the compressed form. Return ((digest, size), open source descriptor)."""
     before = helper.seen
     try:
         source = open_for_reading(helper.plain)
@@ -940,51 +993,107 @@ def pack(helper):
             raise Skip(CHANGED) from error
         raise
     try:
-        digest, size = digest_descriptor(source)
-        now = os.fstat(source)
-        if file_state(now) != file_state(before) or size != before.st_size:
-            raise Skip(CHANGED)
-        target = create(helper.packed_partial)
         try:
-            run_zstd(["-c", "-12", "-T0", "--check"], source, target)
-            smaller = os.fstat(target).st_size < size
-            os.fsync(target)
-        finally:
-            os.close(target)
-        if not smaller:
-            raise Skip("would not get smaller")
-        try:
-            unpacked = digest_unpacked(helper.packed_partial)
-        except Problem:
-            unpacked = None
-        if unpacked != (digest, size):
-            if digest_descriptor(source) != (digest, size):
+            digest, size = digest_descriptor(source)
+            now = os.fstat(source)
+            if file_state(now) != file_state(before) or size != before.st_size:
                 raise Skip(CHANGED)
-            raise Stop(f"zstd did not reproduce {show_path(helper.plain)}, which is kept")
-        if not same_file_state(helper.plain, before):
-            raise Skip(CHANGED)
-        try:
-            copy_attributes(helper.plain, helper.packed_partial, helper.atime_ns)
-        except Problem:
+            target = create(helper.packed_partial)
+            try:
+                run_zstd(["-c", "-12", "-T0", "--check"], source, target)
+                smaller = os.fstat(target).st_size < size
+                os.fsync(target)
+            finally:
+                os.close(target)
+            if not smaller:
+                raise Skip("would not get smaller")
+            try:
+                unpacked = digest_unpacked(helper.packed_partial)
+            except Problem:
+                unpacked = None
+            if unpacked != (digest, size):
+                if digest_descriptor(source) != (digest, size):
+                    raise Skip(CHANGED)
+                raise Stop(f"zstd did not reproduce {show_path(helper.plain)}, which is kept")
             if not same_file_state(helper.plain, before):
                 raise Skip(CHANGED)
-            raise
-        try:
-            if (not same_file_state(helper.plain, before)
-                    or attributes_of(helper.plain) != attributes_of(helper.packed_partial)):
-                raise Skip(CHANGED)
-        except PermissionError as error:
-            if not same_file_state(helper.plain, before):
-                raise Skip(CHANGED) from error
-            raise Problem("its owner, permissions or times cannot be kept, so it is left as it is") from error
-        put_in_place(helper.packed_partial, helper.packed, helper.folder)
-        return digest, size
-    except FileNotFoundError as error:
-        raise Skip(CHANGED) from error
-    finally:
+            try:
+                copy_attributes(helper.plain, helper.packed_partial, helper.atime_ns)
+            except Problem:
+                if not same_file_state(helper.plain, before):
+                    raise Skip(CHANGED)
+                raise
+            try:
+                if (not same_file_state(helper.plain, before)
+                        or attributes_of(helper.plain) != attributes_of(helper.packed_partial)):
+                    raise Skip(CHANGED)
+            except PermissionError as error:
+                if not same_file_state(helper.plain, before):
+                    raise Skip(CHANGED) from error
+                raise Problem("its owner, permissions or times cannot be kept, so it is left as it is") from error
+            put_in_place(helper.packed_partial, helper.packed, helper.folder)
+            return (digest, size), source
+        except FileNotFoundError as error:
+            raise Skip(CHANGED) from error
+    except BaseException:
         os.close(source)
         # Nothing else has this name while the lock is held, and the original is still in place.
         discard(helper.packed_partial)
+        raise
+
+
+def prefix_matches(descriptor, digest):
+    """Whether the first size bytes of descriptor have the given sha256 digest."""
+    expected, size = digest
+    hasher = hashlib.sha256()
+    remaining = size
+    os.lseek(descriptor, 0, os.SEEK_SET)
+    try:
+        while remaining > 0:
+            chunk = os.read(descriptor, min(CHUNK, remaining))
+            if not chunk:
+                return False
+            hasher.update(chunk)
+            remaining -= len(chunk)
+    finally:
+        os.lseek(descriptor, 0, os.SEEK_SET)
+    return hasher.hexdigest() == expected
+
+
+def descriptor_holds_original(descriptor, path, digest):
+    try:
+        before = os.fstat(descriptor)
+        if (not stat.S_ISREG(before.st_mode)
+                or before.st_nlink < 1
+                or not os.path.samestat(before, os.lstat(path))):
+            return False
+        if not prefix_matches(descriptor, digest):
+            return False
+        after = os.fstat(descriptor)
+        return (after.st_nlink >= 1
+                and after.st_size >= digest[1]
+                and os.path.samestat(after, os.lstat(path)))
+    except OSError:
+        return False
+
+
+def original_on_disk(helper, digest, source=None):
+    """Whether the original's content is certainly still on disk under plain or aside."""
+    for path in (helper.plain, helper.aside):
+        if source is not None:
+            if descriptor_holds_original(source, path, digest):
+                return True
+            continue
+        try:
+            descriptor = open_for_reading(path)
+        except OSError:
+            continue
+        try:
+            if descriptor_holds_original(descriptor, path, digest):
+                return True
+        finally:
+            os.close(descriptor)
+    return False
 
 
 def set_aside(helper):
@@ -1007,7 +1116,7 @@ def put_aside_back(helper):
     return True
 
 
-def remove_original(helper, digest, manifest, files, holds, citations, both=False):
+def remove_original(helper, digest, manifest, files, holds, citations, both=False, source=None):
     """Delete the original once it is certain that nothing can still be written to it.
 
     With the original under a name that nothing else knows and an exclusive lease on it
@@ -1026,7 +1135,7 @@ def remove_original(helper, digest, manifest, files, holds, citations, both=Fals
         if file_state(aside_before) != file_state(helper.seen) or aside_before.st_nlink != 1:
             raise Skip(CHANGED)
         try:
-            with files.lease(helper.aside) as (descriptor, check_lease):
+            with files.lease(helper.aside, descriptor=source) as (descriptor, check_lease):
                 def read_packed_state():
                     try:
                         current = os.fstat(descriptor)
@@ -1081,15 +1190,14 @@ def remove_original(helper, digest, manifest, files, holds, citations, both=Fals
     except BaseException as error:
         if not unlinked:
             clash = put_aside_back(helper)
-            # Only discard helper.packed if this run created it and the original inode is intact.
-            if (not both and present(helper.packed)
-                    and (same_inode(helper.plain, helper.seen) or same_inode(helper.aside, helper.seen))):
+            # Only discard helper.packed if this run created it and the original's content is still on disk.
+            if not both and present(helper.packed) and original_on_disk(helper, digest, source):
                 os.unlink(helper.packed)
                 sync_folder(helper.folder)
             if wrote_manifest:
                 manifest.add("undone", helper, digest[0])
             if clash and isinstance(error, (Skip, Problem)):
-                kept = "every form is kept" if both else "both are kept"
+                kept = "every form is kept" if (both or present(helper.packed)) else "both are kept"
                 raise Problem(
                     f"another process made a file with its name while the original was set aside; {kept}"
                 ) from error
@@ -1101,8 +1209,15 @@ def remove_original(helper, digest, manifest, files, holds, citations, both=Fals
 
 def compress(helper, manifest, files, holds, citations):
     both = present(helper.packed)
-    digest = check_same(helper) if both else pack(helper)
-    remove_original(helper, digest, manifest, files, holds, citations, both=both)
+    if both:
+        digest, source = check_same(helper), None
+    else:
+        digest, source = pack(helper)
+    try:
+        remove_original(helper, digest, manifest, files, holds, citations, both=both, source=source)
+    finally:
+        if source is not None:
+            os.close(source)
 
 
 def check_same(helper):

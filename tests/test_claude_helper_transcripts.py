@@ -1149,20 +1149,81 @@ class ChangedMeanwhile(Case):
         self.assertEqual(self.manifest(), [])
 
     def test_skip_does_not_delete_packed_when_original_inode_vanished(self):
+        def with_inode(status, st_dev, st_ino):
+            return os.stat_result(
+                (status.st_mode, st_ino, st_dev, status.st_nlink, status.st_uid, status.st_gid,
+                 status.st_size, status.st_atime, status.st_mtime, status.st_ctime),
+                {"st_atime_ns": status.st_atime_ns, "st_mtime_ns": status.st_mtime_ns,
+                 "st_ctime_ns": status.st_ctime_ns},
+            )
+
+        for mode in ("vanished_aside_reused_inode", "replaced_plain_reused_inode", "overwritten_in_place"):
+            with self.subTest(mode=mode):
+                shutil.rmtree(self.projects / PROJECT, ignore_errors=True)
+                shutil.rmtree(self.state, ignore_errors=True)
+                path = self.helper()
+                content = path.read_bytes()
+                original = path.lstat()
+                real_set_aside = tool.set_aside
+                real_lstat = os.lstat
+                replaced = False
+
+                def mutate(helper):
+                    nonlocal replaced
+                    if mode == "vanished_aside_reused_inode":
+                        real_set_aside(helper)
+                        Path(helper.aside).unlink()
+                        path.write_bytes(b'{"unrelated": true}\n')
+                        replaced = True
+                    elif mode == "replaced_plain_reused_inode":
+                        path.unlink()
+                        path.write_bytes(b'{"unrelated": true}\n')
+                        replaced = True
+                        real_set_aside(helper)
+                    else:
+                        path.write_bytes(b'{"unrelated": true}\n')
+                        real_set_aside(helper)
+
+                def reused_inode_lstat(target, *args, **kwargs):
+                    status = real_lstat(target, *args, **kwargs)
+                    if replaced and os.fspath(target) in (str(path), f"{path}.original"):
+                        return with_inode(status, original.st_dev, original.st_ino)
+                    return status
+
+                with mock.patch.object(tool, "set_aside", mutate), \
+                        mock.patch.object(tool.os, "lstat", reused_inode_lstat):
+                    self.run_tool("compress", "--verbose")
+                self.assertIn("changed", self.out)
+                self.assertTrue(self.packed(path).exists())
+                self.assertEqual(unpack(self.packed(path)), content)
+                self.assertEqual(path.read_bytes(), b'{"unrelated": true}\n')
+
+    def test_recover_does_not_trust_stale_inode_numbers_before_unlinking(self):
         path = self.helper()
         content = path.read_bytes()
-        real_set_aside = tool.set_aside
+        aside = Path(f"{path}.original")
+        os.rename(path, aside)
+        path.write_bytes(b'{"unrelated": true}\n')
+        aside_stat = aside.lstat()
+        real_lstat = os.lstat
 
-        def vanish_aside_and_replace(helper):
-            real_set_aside(helper)
-            Path(helper.aside).unlink()
-            path.write_bytes(b'{"unrelated": true}\n')
+        def reused_inode_lstat(target, *args, **kwargs):
+            status = real_lstat(target, *args, **kwargs)
+            if os.fspath(target) == str(path):
+                return os.stat_result(
+                    (status.st_mode, aside_stat.st_ino, aside_stat.st_dev, status.st_nlink,
+                     status.st_uid, status.st_gid, status.st_size, status.st_atime,
+                     status.st_mtime, status.st_ctime),
+                    {"st_atime_ns": status.st_atime_ns, "st_mtime_ns": status.st_mtime_ns,
+                     "st_ctime_ns": status.st_ctime_ns},
+                )
+            return status
 
-        with mock.patch.object(tool, "set_aside", vanish_aside_and_replace):
-            self.run_tool("compress", "--verbose")
-        self.assertIn("changed", self.out)
-        self.assertTrue(self.packed(path).exists())
-        self.assertEqual(unpack(self.packed(path)), content)
+        with mock.patch.object(tool.os, "lstat", reused_inode_lstat):
+            self.run_tool("compress", code=1)
+        self.assertIn("a new transcript has its name", self.err)
+        self.assertTrue(aside.exists())
+        self.assertEqual(aside.read_bytes(), content)
         self.assertEqual(path.read_bytes(), b'{"unrelated": true}\n')
 
     def test_permissions_tightened_before_finishing_both_forms_update_packed_and_manifest(self):
@@ -1485,6 +1546,18 @@ class OpenFile(Case):
         self.assertFalse(files.holds(str(path)))
         with path.open():
             self.assertTrue(files.holds(str(path)))
+        fd = tool.open_for_reading(str(path))
+        try:
+            with files.lease(str(path), descriptor=fd) as (leased_fd, _):
+                self.assertEqual(leased_fd, fd)
+            with path.open(), self.assertRaises(tool.Skip) as raised:
+                with files.lease(str(path), descriptor=fd):
+                    pass
+            self.assertEqual(str(raised.exception), tool.OPEN)
+            # Caller still owns fd after lease exits.
+            self.assertEqual(os.fstat(fd).st_ino, path.stat().st_ino)
+        finally:
+            os.close(fd)
         with self.assertRaises(tool.Stop):
             files.holds(str(path) + "-missing")
 
