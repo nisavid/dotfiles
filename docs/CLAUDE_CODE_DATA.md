@@ -404,12 +404,18 @@ descriptors: if both hold the same content, it keeps the plain file with its
 own attributes (attributes need not match), flushes, records `restored`, and
 deletes `….jsonl.zst`. If they differ for any reason, such as a name clash, or
 if a set-aside `….jsonl.original` exists beside a new `….jsonl`, the tool keeps
-both (and `….jsonl.zst` or any partial too if present), names the pair
-(`….jsonl` and `….jsonl.zst`, or `….jsonl` and `….jsonl.original`), and for a
-differing `.zst` pair `restore` says which is newer. On a later run after an
-interruption, it does not name a `….jsonl.zst` (or partial) that also stayed
-beside `….jsonl.original`, so inspect the folder before finishing; a later run
-reports or handles any remaining file once `….jsonl.original` is gone.
+both (and, beside `….jsonl.original`, any `….jsonl.zst` too, plus any partial
+on a later run; without `….jsonl.original`, a differing `.zst` pair still has
+its partials removed as above), names the pair (`….jsonl` and `….jsonl.zst`, or
+`….jsonl` and `….jsonl.original`), and for a differing `.zst` pair `restore`
+says which is newer. A clash found while publishing `….jsonl` or `….jsonl.zst`
+(unless `….jsonl.original` also clashed) names only `….jsonl` during that run,
+and is named in full on the next run (unless skipped for a hold or unknown
+hold; `restore` does not check holds and settles the pair if both copies
+match). On a later run after an interruption, it also does not name a
+`….jsonl.zst` (or partial) that stayed beside `….jsonl.original`, so inspect
+the folder before finishing; a later run reports or handles any remaining file
+once `….jsonl.original` is gone.
 
 Do not simply pick one and delete the other, and **never** redirect a join onto
 `"$X.jsonl"` (`> "$X.jsonl"` empties the file before reading it and loses its
@@ -434,7 +440,7 @@ zstd -dc "$X.jsonl.zst" > "$X.earlier.jsonl" && [ -f "$X.jsonl" ] &&
 if [ ! -s "$X.earlier.jsonl" ] || head -c "$(($(wc -c < "$X.earlier.jsonl")))" "$X.jsonl" | cmp -s "$X.earlier.jsonl" -; then
   rm "$X.earlier.jsonl" "$X.jsonl.zst"
 else
-  { cat "$X.earlier.jsonl" && (c=$(tail -c 1 "$X.earlier.jsonl") && { [ -z "$c" ] || echo; }) && cat "$X.jsonl"; } > "$X.merged.jsonl" &&
+  { cat "$X.earlier.jsonl" && { [ ! -s "$X.earlier.jsonl" ] || [ "$(($(tail -c 1 "$X.earlier.jsonl" | wc -l)))" -eq 1 ] || echo; } && cat "$X.jsonl"; } > "$X.merged.jsonl" &&
     [ "$(($(wc -c < "$X.merged.jsonl")))" -ge "$(($(wc -c < "$X.earlier.jsonl") + $(wc -c < "$X.jsonl")))" ] &&
     head -c "$(($(wc -c < "$X.earlier.jsonl")))" "$X.merged.jsonl" | cmp -s "$X.earlier.jsonl" - &&
     { { [ -f "$X.jsonl" ] && [ ! -s "$X.jsonl" ]; } || tail -c "$(($(wc -c < "$X.jsonl")))" "$X.merged.jsonl" | cmp -s "$X.jsonl" -; } &&
@@ -451,7 +457,7 @@ also stayed behind from the same clash, run the `.jsonl.zst` block afterward):
 if [ ! -s "$X.jsonl.original" ] || head -c "$(($(wc -c < "$X.jsonl.original")))" "$X.jsonl" | cmp -s "$X.jsonl.original" -; then
   rm "$X.jsonl.original"
 else
-  { cat "$X.jsonl.original" && (c=$(tail -c 1 "$X.jsonl.original") && { [ -z "$c" ] || echo; }) && cat "$X.jsonl"; } > "$X.merged.jsonl" &&
+  { cat "$X.jsonl.original" && { [ ! -s "$X.jsonl.original" ] || [ "$(($(tail -c 1 "$X.jsonl.original" | wc -l)))" -eq 1 ] || echo; } && cat "$X.jsonl"; } > "$X.merged.jsonl" &&
     [ "$(($(wc -c < "$X.merged.jsonl")))" -ge "$(($(wc -c < "$X.jsonl.original") + $(wc -c < "$X.jsonl")))" ] &&
     head -c "$(($(wc -c < "$X.jsonl.original")))" "$X.merged.jsonl" | cmp -s "$X.jsonl.original" - &&
     { { [ -f "$X.jsonl" ] && [ ! -s "$X.jsonl" ]; } || tail -c "$(($(wc -c < "$X.jsonl")))" "$X.merged.jsonl" | cmp -s "$X.jsonl" -; } &&

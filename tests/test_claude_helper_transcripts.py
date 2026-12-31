@@ -752,11 +752,11 @@ class RoundTrip(Case):
             input=SCRIPT.read_bytes(), env=self.environment(), capture_output=True)
         self.assertEqual(result.returncode, 0, result.stderr.decode(errors="replace"))
         self.assertTrue(compressed.exists() and not self.packed(compressed).exists())
-        self.assertEqual(compressed.read_bytes(), compressed_bytes)
         after = compressed.stat()
         self.assertEqual(
             (after.st_mode, after.st_mtime_ns, after.st_atime_ns),
             (compressed_stat.st_mode, compressed_stat.st_mtime_ns, compressed_stat.st_atime_ns))
+        self.assertEqual(compressed.read_bytes(), compressed_bytes)
         self.assertTrue(aside_only.exists() and not Path(f"{aside_only}.original").exists())
         self.assertEqual(aside_only.read_bytes(), aside_bytes)
         self.assertEqual((aside_only.stat().st_mode, aside_only.stat().st_mtime_ns),
@@ -987,7 +987,7 @@ class RoundTrip(Case):
         self.assertEqual(len(orig_blocks), 1)
         zst_cmd, orig_cmd = zst_blocks[0], orig_blocks[0]
 
-        shells = [shell for shell in ("sh", "zsh") if shutil.which(shell)]
+        shells = [shell for shell in ("sh", "bash", "zsh") if shutil.which(shell)]
         self.assertIn("sh", shells)
 
         def pack_bytes(data: bytes) -> bytes:
@@ -1005,6 +1005,7 @@ class RoundTrip(Case):
         early = b'{"line": 1, "text": "early-1"}\n{"line": 2, "text": "early-2"}\n'
         early_no_nl = b'{"line": 1, "text": "early-1"}\n{"line": 2, "text": "early-2"}'
         early_cut = b'{"line": 1, "text": "early-1"}\n{"line": 2, "text": "cut'
+        early_nul = b'{"line": 1, "text": "early-1"}\n{"line": 2, "text": "cut\x00'
         late = b'{"line": 3, "text": "late-1"}\n'
         disjoint_early = b'{"alpha": "first"}\n'
         disjoint_early_no_nl = b'{"alpha": "first"}'
@@ -1013,11 +1014,13 @@ class RoundTrip(Case):
         for shell in shells:
             with self.subTest(shell=shell):
                 # 1. Split merges: earlier with final newline, without final newline (complete entry,
-                #    and cut off mid-entry), and completely disjoint copies, for both blocks.
+                #    cut off mid-entry, and ending in a NUL byte), and completely disjoint copies,
+                #    for both blocks.
                 split_cases = [
                     ("with_nl", early, late, early + late, True),
                     ("no_nl_complete", early_no_nl, late, early_no_nl + b"\n" + late, True),
                     ("no_nl_cut", early_cut, late, early_cut + b"\n" + late, False),
+                    ("no_nl_nul", early_nul, late, early_nul + b"\n" + late, False),
                     ("disjoint_with_nl", disjoint_early, disjoint_late, disjoint_early + disjoint_late, True),
                     ("disjoint_no_nl", disjoint_early_no_nl, disjoint_late, disjoint_early_no_nl + b"\n" + disjoint_late, True),
                 ]
@@ -1045,7 +1048,7 @@ class RoundTrip(Case):
                             else:
                                 # First line and all later lines remain valid JSON; cut-off line stays separate.
                                 self.assertEqual(json.loads(lines[0])["line"], 1)
-                                self.assertEqual(lines[1], b'{"line": 2, "text": "cut')
+                                self.assertEqual(lines[1], first_bytes.splitlines()[1])
                                 self.assertEqual(json.loads(lines[2])["line"], 3)
 
                 # 2. Already complete: does not duplicate earlier lines, including when earlier lacks a final newline.
