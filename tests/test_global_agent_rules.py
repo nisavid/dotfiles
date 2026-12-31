@@ -700,7 +700,7 @@ class TestSingleSourceParity(unittest.TestCase):
                             "Ask whether to continue, stating what was stopped, what is done and what is not, "
                             "and what runs out and when",
                             "The stopped work waits for his answer; other work can go on",
-                            "If Ivan's next message says what to do, follow it and do not ask",
+                            "If Ivan's next message says what to do about the stopped work, follow it and do not ask",
                             "A stop that names its own cause (usage limit, app restart, API error) is not covered",
                             "Whenever something waits for Ivan, the question names what he has to do, by when, "
                             "and what is lost after that",
