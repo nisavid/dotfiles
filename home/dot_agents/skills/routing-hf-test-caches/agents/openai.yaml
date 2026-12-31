@@ -1,0 +1,4 @@
+interface:
+  display_name: Route HF Test Caches
+  short_description: Work with Codex-only Hugging Face test-cache routing.
+  default_prompt: Help me diagnose or update the Codex-only Hugging Face test-cache routing policy.
