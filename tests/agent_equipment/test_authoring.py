@@ -1270,7 +1270,7 @@ class AddAuthoringTests(unittest.TestCase):
         base = addable_multi_distribution_base_catalog_lock(
             equipment_identity,
             "distribution:context7/direct-mcp",
-            "distribution:firecrawl/direct-mcp",
+            "distribution:chrome-devtools/direct-mcp",
         )
         requests = selection.requests("add", base)
         first_codex = [observation(requests[0], targets[0], base=base)]
@@ -1279,8 +1279,8 @@ class AddAuthoringTests(unittest.TestCase):
                 requests[1],
                 targets[1],
                 base=base,
-                distribution_identity="distribution:firecrawl/direct-mcp",
-                peer_equipment_identity="mcp:firecrawl/server",
+                distribution_identity="distribution:chrome-devtools/direct-mcp",
+                peer_equipment_identity="mcp:chrome-devtools/server",
             )
         ]
         port = SequencedDiscoveryPort(

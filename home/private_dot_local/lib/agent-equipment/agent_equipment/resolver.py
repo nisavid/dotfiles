@@ -1421,10 +1421,20 @@ def _derive_logical_plan(
     active_by_key = {
         (group.harness, group.route_identity): group for group in active_groups
     }
+    coverage_by_key = {
+        (coverage.equipment_identity, coverage.harness): coverage
+        for coverage in validated.coverage
+    }
     preferred = _preferred_route_by_coverage(validated)
     retirement_by_winner: dict[tuple[str, str], list[_RetirementRouteGroup]] = {}
     for retirement in retirement_groups:
         equipment_identity = retirement.equipment_identities[0]
+        coverage = coverage_by_key.get((equipment_identity, retirement.harness))
+        if (
+            coverage is None
+            or coverage.record.get("provider_selection") == "no_provider"
+        ):
+            continue
         winner_identity = preferred.get((equipment_identity, retirement.harness))
         winner_key = (
             (retirement.harness, winner_identity)

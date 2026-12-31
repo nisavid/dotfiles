@@ -12,12 +12,12 @@
 #   - [tui] theme, [desktop] git-branch-prefix   (portable prefs)
 #   - [desktop.open-in-target-preferences] global (parametrized editor target)
 #   - [features] daemon_auto_start = false        (no auto-started app-server daemon)
-#   - process-scoped Firecrawl and GitHub MCP launchers
+#   - process-scoped GitHub MCP launcher
 #   - Context7's remote server, its key printed as a header by a helper that
 #     runs under secret-exec (dotfiles#522)
 #   - macOS developer-tool writable_roots
 #   - private writable roots and project trusts (from an age catalog)
-#   - the retired serena MCP entry, removed
+#   - the retired firecrawl and serena MCP entries, removed
 #   - [[skills.config]] entries that disable retired workflow skills
 #
 # Requires Python 3.9+; embedded TOMLKit bytes are verified before import.
@@ -119,8 +119,9 @@ def rebuilt_table(parent, key):
 if "mcp_servers" in doc and not isinstance(doc["mcp_servers"], tomlkit.items.Table):
     doc["mcp_servers"] = rebuilt_table(doc, "mcp_servers")
 mcp = ensure_table(doc, "mcp_servers")
-if "serena" in mcp:
-    del mcp["serena"]
+for retired in ("firecrawl", "serena"):
+    if retired in mcp:
+        del mcp[retired]
 
 def plain_entry(name):
     # Return the named server entry as a table that can be edited in place. A
@@ -160,9 +161,6 @@ def drop_fields(entry, fields):
 
 secret_exec = os.path.join(home, ".local", "bin", "secret-exec")
 managed_mcp_servers = {
-    "firecrawl": [
-        "firecrawl", "--", "npx", "-y", "firecrawl-mcp@3.22.3",
-    ],
     "github": [
         "github", "--", "npx", "-y", "mcp-remote@0.1.38",
         "https://api.githubcopilot.com/mcp/", "--header",

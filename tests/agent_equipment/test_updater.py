@@ -186,8 +186,8 @@ def proposed_pair(proposal: FrozenJsonObject) -> tuple[object, object]:
 class UpdateProposalTest(unittest.TestCase):
     def test_update_rejects_an_npx_package_selector_before_resolution(self) -> None:
         base = validated_pair(CATALOG, LOCK)
-        identity = "distribution:firecrawl/direct-mcp"
-        invalid_package = "firecrawl-mcp@beta"
+        identity = "distribution:chrome-devtools/direct-mcp"
+        invalid_package = "chrome-devtools-mcp@beta"
         catalog_payload = thaw_json(base.catalog.document)
         lock_payload = thaw_json(base.lock.document)
         assert isinstance(catalog_payload, dict)

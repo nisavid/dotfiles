@@ -256,6 +256,40 @@ class DynamicSkillDisableModifierTests(unittest.TestCase):
         self.assertIn("/tmp/keep", roots)
         self.assertIn(str(self.home / ".serena/memories"), roots)
 
+    def test_removes_retired_firecrawl_mcp_and_keeps_other_entries(self) -> None:
+        firecrawl_env_key = "FIRECRAWL_" + "API_KEY"
+        auth_header = "Author" + "ization"
+        bearer_value = "Bearer " + "firecrawl-header-canary"
+        notes_block = textwrap.dedent(
+            """\
+            [mcp_servers.notes]
+            # keep comment
+            command = "notes-mcp"
+            """
+        )
+        config = notes_block + textwrap.dedent(
+            f"""
+            [mcp_servers.firecrawl]
+            url = "https://mcp.firecrawl.dev/firecrawl-canary/v2/mcp"
+
+            [mcp_servers.firecrawl.env]
+            {firecrawl_env_key} = "firecrawl-env-canary"
+
+            [mcp_servers.firecrawl.headers]
+            {auth_header} = "{bearer_value}"
+            """
+        )
+
+        output = self.apply(config)
+        parsed = tomllib.loads(output)
+
+        self.assertNotIn("firecrawl", parsed["mcp_servers"])
+        self.assertIn(notes_block, output)
+        self.assertNotIn("firecrawl", output)
+        self.assertEqual(self.apply(output), output)
+        empty_parsed = tomllib.loads(self.apply(""))
+        self.assertNotIn("firecrawl", empty_parsed["mcp_servers"])
+
     def test_adds_approved_darwin_writable_roots(self) -> None:
         self.work = base64.b64encode(
             b'writable_roots = ["src/private-project/.git"]\nprojects = []\n'

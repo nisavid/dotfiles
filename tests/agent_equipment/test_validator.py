@@ -126,7 +126,7 @@ class CatalogLockValidatorTests(unittest.TestCase):
             self.assertEqual(result.diagnostics, ())
             self.assertIsNotNone(result.model)
             assert result.model is not None
-            self.assertEqual(len(result.model.coverage), 132)
+            self.assertEqual(len(result.model.coverage), 129)
 
     def test_reviewed_proposal_returns_one_immutable_no_plan_model(self) -> None:
         result = load_catalog_lock(CATALOG, LOCK)
@@ -137,16 +137,16 @@ class CatalogLockValidatorTests(unittest.TestCase):
         assert result.model is not None
         self.assertEqual(
             result.model.catalog.digest,
-            "sha256:b580775ec1ea54029d8eda747dd98e49824de952ba326d344c6186e56cfee05d",
+            "sha256:d8998775a256ffac5e7970ae23f48ab2c0aabeb89cf9bd68ec75b809e63442a2",
         )
         self.assertEqual(
             result.model.lock.digest,
-            "sha256:1f493d7f74f249e65242fa45f340a23cf2ff8a26949b524ef269d78b76851a0a",
+            "sha256:aa1c3c3702b7bd655a95fc7cede2c7025d83143f943ea572c294ab7741964c6a",
         )
-        self.assertEqual(len(result.model.coverage), 132)
+        self.assertEqual(len(result.model.coverage), 129)
         self.assertEqual(
             len({entry.equipment_identity for entry in result.model.coverage}),
-            44,
+            43,
         )
         self.assertEqual(
             result.model.catalog.schema_version,

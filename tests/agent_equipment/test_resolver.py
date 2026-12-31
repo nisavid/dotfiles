@@ -65,16 +65,16 @@ OBSERVED_MATT_CONTENT_DIGEST = (
 # projector's document, canonical bytes, or claimed digest.
 TRUSTED_REAL_RESOLVER_ACTION_SET_DIGESTS = {
     "direct-claude": (
-        "sha256:144f5168aceeffdfff754bb5b06b717e29b305768021dd7eda1ab89d3d1ffd68"
+        "sha256:cc67ce481538ff090f5eff2f23f6271e965fd6ca585b41357d1daa846805c631"
     ),
     "direct-codex": (
-        "sha256:a7560f80b59bbfd8c8dce8cba9cf34e5cf4c5bac4a36e420404e675445c3ccf1"
+        "sha256:271ed5610fdbee523b00846a6c0733be2b57977eae5e900a56094ba3a5f1a4db"
     ),
     "direct-cursor": (
-        "sha256:a92a0051c28189326d20ac2322c2e873d6c446d063d7c3794308af64c435b32b"
+        "sha256:c79460ca4ed939e2f525205839210492a65546ccad524c2ccdc8b5d1a6db1358"
     ),
     "controlled-codex": (
-        "sha256:3233eee8b70760718e3d83ab523c373fed4468dd08090915caa413b0d1ef6d1d"
+        "sha256:0c8413f329532c1a8c801bc166ea4f4d7f831c6adbe3d065880000705e824e33"
     ),
 }
 
@@ -584,8 +584,8 @@ class ResolverMatrixTest(unittest.TestCase):
     ) -> None:
         groups = _active_route_groups(self.validated)
 
-        self.assertEqual(len(self.validated.coverage), 132)
-        self.assertEqual(len(groups), 16)
+        self.assertEqual(len(self.validated.coverage), 129)
+        self.assertEqual(len(groups), 13)
         self.assertEqual(
             tuple((group.harness, group.route_identity) for group in groups),
             tuple(sorted((group.harness, group.route_identity) for group in groups)),
@@ -720,7 +720,7 @@ class ResolverMatrixTest(unittest.TestCase):
     def test_only_reviewed_retirement_records_become_losing_route_groups(self) -> None:
         groups = _retirement_route_groups(self.validated)
 
-        self.assertEqual(len(groups), 23)
+        self.assertEqual(len(groups), 26)
         self.assertEqual(
             tuple(group.retirement_identity for group in groups),
             tuple(sorted(group.retirement_identity for group in groups)),
@@ -1315,10 +1315,10 @@ class ResolverMatrixTest(unittest.TestCase):
 
         self.assertEqual(first, second)
         self.assertEqual(first.diagnostics, ())
-        self.assertEqual(len(first.coverage), 132)
-        self.assertEqual(len(first.provider_selections), 132)
+        self.assertEqual(len(first.coverage), 129)
+        self.assertEqual(len(first.provider_selections), 129)
         self.assertEqual(len(first.operation_matrix), 39)
-        self.assertEqual(len(first.overlays), 11)
+        self.assertEqual(len(first.overlays), 8)
         self.assertIsNotNone(first.candidate_plan)
         self.assertIsNone(first.mutation_plan)
         self.assertRegex(first.digest, r"^sha256:[0-9a-f]{64}$")
@@ -2303,6 +2303,42 @@ class ResolverMatrixTest(unittest.TestCase):
             )
         )
 
+    def test_standalone_firecrawl_retirements_remove_without_winner_dependency(
+        self,
+    ) -> None:
+        inventory, capabilities = runtime_inventory(self.validated)
+        resolution = resolve(
+            "status",
+            self.validated.catalog,
+            self.validated.lock,
+            inventory,
+            capabilities,
+        )
+        self.assertEqual(resolution.diagnostics, ())
+        assert resolution.candidate_plan is not None
+        nodes = resolution.candidate_plan.nodes
+        final = next(
+            node
+            for node in nodes
+            if node.kind == "verification"
+            and node.definition.get("purpose") == "final_coverage"
+        )
+        for harness in ("claude", "codex", "cursor"):
+            route_identity = f"route:{harness}/retire-direct-firecrawl"
+            actions = tuple(
+                node
+                for node in nodes
+                if node.kind == "mutation"
+                and node.definition.get("route_identity") == route_identity
+            )
+            self.assertEqual(
+                tuple(node.definition.get("operation") for node in actions),
+                ("disable", "remove"),
+            )
+            self.assertEqual(actions[0].dependencies, ())
+            self.assertEqual(actions[1].dependencies, (actions[0].identity,))
+            self.assertIn(actions[1].identity, final.dependencies)
+
     def test_projector_readiness_is_one_exact_desired_catalog_policy(self) -> None:
         inventory, capabilities = runtime_inventory(self.validated)
         resolution = resolve(
@@ -2513,13 +2549,13 @@ class ResolverMatrixTest(unittest.TestCase):
         )
         coverage_membership = coverage_predicate.get("coverage_membership")
         self.assertEqual(coverage_membership, resolution.provider_selections)
-        self.assertEqual(len(coverage_membership), 132)
+        self.assertEqual(len(coverage_membership), 129)
         active_membership = coverage_predicate.get("active_activation_membership")
         self.assertEqual(
             active_membership,
             final.definition.get("active_activation_membership"),
         )
-        self.assertEqual(len(active_membership), 16)
+        self.assertEqual(len(active_membership), 13)
         route_predicates = coverage_predicate.get("route_state_predicates")
         self.assertEqual(len(route_predicates), 39)
         complete_scope = tuple(

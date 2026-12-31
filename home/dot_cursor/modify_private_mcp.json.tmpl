@@ -2,16 +2,17 @@
 # chezmoi modify_ script for ~/.cursor/mcp.json.
 #
 # Cursor owns this file and holds servers the dotfiles do not own. This script
-# sets only the context7 entry to the same process-scoped launcher the Claude
-# Code binding used before dotfiles#521: a local server started through
+# sets the context7 entry to the same process-scoped launcher the Claude Code
+# binding used before dotfiles#521: a local server started through
 # `secret-exec`, which injects the key from the existing `context7` profile at
 # launch, so the key reaches neither this file nor Cursor's environment and
 # every workspace has the server without a per-workspace sign-in (dotfiles#573).
 # It drops every transport and credential key from that entry (including the
-# stdio `type`, as the Claude Code modifier did), keeps the entry's other
-# metadata, and passes every other entry and setting through unchanged. An
-# absent or empty file gains only the managed entry. A file that is not one
-# JSON document fails the apply with no output.
+# stdio `type`, as the Claude Code modifier did) and keeps the entry's other
+# metadata. It also deletes any `firecrawl` entry (including Cursor's hosted
+# Firecrawl entry), and passes every other entry and setting through unchanged.
+# An absent or empty file gains only the managed context7 entry. A file that is
+# not one JSON document fails the apply with no output.
 set -euo pipefail
 
 command={{ joinPath .chezmoi.homeDir ".local/bin/secret-exec" | quote }}
@@ -26,6 +27,7 @@ jq --null-input --join-output --arg command "$command" '
     elif length == 1 then .[0]
     else error("Cursor MCP config must hold one JSON document") end) |
   .mcpServers = (.mcpServers // {}) |
+  del(.mcpServers.firecrawl) |
   .mcpServers.context7 = local_server(.mcpServers.context7;
     ["context7", "--", "npx", "-y", "@upstash/context7-mcp@3.2.4"])
 ' < /dev/stdin

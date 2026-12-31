@@ -517,7 +517,7 @@ class StatusCliTests(unittest.TestCase):
         resolution = report["resolution"]
         self.assertEqual(resolution["command"], "status")
         self.assertEqual(resolution["diagnostics"], [])
-        self.assertEqual(len(resolution["coverage"]), 132)
+        self.assertEqual(len(resolution["coverage"]), 129)
         self.assertIsNotNone(resolution["candidate_plan"])
         self.assertIsNone(resolution["mutation_plan"])
         self.assertEqual(len(adapters), 2)

@@ -144,7 +144,7 @@ cat > "$fixture_home/.codex/config.toml" <<'EOF'
 command = "managed-by-fake-codex"
 EOF
 cat > "$fixture_home/.claude.json" <<EOF
-{"mcpServers":{"firecrawl":{"command":"$fixture_home/.local/bin/secret-exec","args":["firecrawl","--","npx","-y","firecrawl-mcp@3.22.3"]},"github":{"command":"$fixture_home/.local/bin/secret-exec","args":["github","--","npx","-y","mcp-remote@0.1.38","https://api.githubcopilot.com/mcp/","--header","Authorization:Bearer \${GITHUB_PERSONAL_ACCESS_TOKEN}"]},"greptile":{"command":"$fixture_home/.local/bin/secret-exec","args":["greptile","--","npx","-y","mcp-remote@0.1.38","https://api.greptile.com/mcp","--header","Authorization:Bearer \${GREPTILE_API_KEY}"]}}}
+{"mcpServers":{"github":{"command":"$fixture_home/.local/bin/secret-exec","args":["github","--","npx","-y","mcp-remote@0.1.38","https://api.githubcopilot.com/mcp/","--header","Authorization:Bearer \${GITHUB_PERSONAL_ACCESS_TOKEN}"]},"greptile":{"command":"$fixture_home/.local/bin/secret-exec","args":["greptile","--","npx","-y","mcp-remote@0.1.38","https://api.greptile.com/mcp","--header","Authorization:Bearer \${GREPTILE_API_KEY}"]}}}
 EOF
 cat > "$fixture_home/.claude/settings.json" <<'EOF'
 {"enabledPlugins":{"context7@claude-plugins-official":true,"github@claude-plugins-official":false,"greptile@claude-plugins-official":false}}
@@ -248,7 +248,6 @@ set -euo pipefail
 command=$HOME/.local/bin/secret-exec
 jq -n --arg command "$command" '[
   {name:"context7",transport:{type:"streamable_http",url:"https://mcp.context7.com/mcp",bearer_token_env_var:null,http_headers:null,env_http_headers:null,http_headers_helper:"<redacted>"}},
-  {name:"firecrawl",transport:{type:"stdio",command:$command,args:["firecrawl","--","npx","-y","firecrawl-mcp@3.22.3"],env:{},env_vars:[],cwd:null}},
   {name:"github",transport:{type:"stdio",command:$command,args:["github","--","npx","-y","mcp-remote@0.1.38","https://api.githubcopilot.com/mcp/","--header","Authorization:Bearer ${GITHUB_PERSONAL_ACCESS_TOKEN}"],env:{},env_vars:[],cwd:null}}
 ]'
 EOF
@@ -502,8 +501,8 @@ set -e
   fail 'Proton drift diagnostics must not expose credential values'
 print -r -- 'context7-canary' > "$context_state"
 
-cat > "$fixture_home/.config/mcp-config.json" <<EOF
-{"mcpServers":{"firecrawl":{"type":"stdio","command":"$fixture_home/.local/bin/secret-exec","args":["firecrawl","--","npx","-y","firecrawl-mcp@3.22.3"]}}}
+cat > "$fixture_home/.config/mcp-config.json" <<'EOF'
+{"mcpServers":{}}
 EOF
 mv "$fixture_home/.config/environment.d/10-apikeys.local.conf" "$test_dir/environment-source"
 set +e
@@ -572,6 +571,33 @@ for context7_entry in \
 done
 mv "$test_dir/claude.json" "$fixture_home/.claude.json"
 
+# The local Firecrawl MCP server is retired in favor of firecrawl-axi /
+# firecrawl CLI, so any user-scope firecrawl server in ~/.claude.json blocks
+# retirement: the old secret-exec launcher, a remote entry without a key, a
+# remote entry carrying a key, an empty object, and null.
+cp "$fixture_home/.claude.json" "$test_dir/claude.json"
+for firecrawl_entry in \
+  "{\"command\":\"$fixture_home/.local/bin/secret-exec\",\"args\":[\"firecrawl\",\"--\",\"npx\",\"-y\",\"firecrawl-mcp@3.22.3\"]}" \
+  '{"type":"http","url":"https://mcp.firecrawl.dev/v2/mcp"}' \
+  "{\"type\":\"http\",\"url\":\"https://mcp.firecrawl.dev/firecrawl-canary/v2/mcp\",\"headers\":{\"$firecrawl_field\":\"firecrawl-canary\"}}" \
+  '{}' \
+  'null'; do
+  jq --argjson entry "$firecrawl_entry" '.mcpServers.firecrawl = $entry' \
+    "$test_dir/claude.json" > "$fixture_home/.claude.json"
+  set +e
+  zsh "$migrator" --retire-plaintext > "$test_dir/claude-firecrawl.out" 2>&1
+  exit_code=$?
+  set -e
+  (( exit_code != 0 )) || fail "retirement must reject a user-scope Claude Firecrawl server: $firecrawl_entry"
+  [[ $(<"$test_dir/claude-firecrawl.out") == *'Claude config still has a user-scope Firecrawl MCP server'* ]] || \
+    fail 'a user-scope Claude Firecrawl server must be named as the retirement blocker'
+  [[ $(<"$test_dir/claude-firecrawl.out") != *firecrawl-canary* ]] || \
+    fail 'Claude Firecrawl diagnostics must not contain canary values'
+  [[ -e $fixture_home/.config/environment.d/10-apikeys.local.conf ]] || \
+    fail 'a Claude Firecrawl rejection must preserve every plaintext source'
+done
+mv "$test_dir/claude.json" "$fixture_home/.claude.json"
+
 cp "$fake_bin/codex" "$test_dir/codex"
 cat > "$fake_bin/codex" <<'EOF'
 #!/usr/bin/env zsh
@@ -622,6 +648,37 @@ for context7_transport in \
 done
 mv "$test_dir/codex" "$fake_bin/codex"
 
+# The local Firecrawl MCP server is retired in favor of firecrawl-axi /
+# firecrawl CLI, so any firecrawl entry reported by Codex blocks retirement:
+# the old secret-exec launcher, a remote entry with or without a key, and a
+# disabled or transport-less entry.
+cp "$fake_bin/codex" "$test_dir/codex"
+cat > "$fake_bin/codex" <<EOF
+#!/usr/bin/env zsh
+set -euo pipefail
+"$test_dir/codex" "\$@" | jq --argjson entry "\$FAKE_FIRECRAWL_ENTRY" '. + [\$entry]'
+EOF
+chmod +x "$fake_bin/codex"
+for codex_firecrawl_entry in \
+  "$(jq -nc --arg command "$fixture_home/.local/bin/secret-exec" '{name: "firecrawl", transport: {type: "stdio", command: $command, args: ["firecrawl", "--", "npx", "-y", "firecrawl-mcp@3.22.3"], env: {}, env_vars: [], cwd: null}}')" \
+  '{"name":"firecrawl","transport":{"type":"streamable_http","url":"https://mcp.firecrawl.dev/v2/mcp","bearer_token_env_var":null,"http_headers":null,"env_http_headers":null,"http_headers_helper":null}}' \
+  '{"name":"firecrawl","transport":{"type":"streamable_http","url":"https://mcp.firecrawl.dev/firecrawl-canary/v2/mcp","bearer_token_env_var":null,"http_headers":{"Authorization":"Bearer firecrawl-canary"},"env_http_headers":null,"http_headers_helper":null}}' \
+  '{"name":"firecrawl","enabled":false,"transport":null}'; do
+  set +e
+  FAKE_FIRECRAWL_ENTRY=$codex_firecrawl_entry \
+    zsh "$migrator" --retire-plaintext > "$test_dir/codex-firecrawl.out" 2>&1
+  exit_code=$?
+  set -e
+  (( exit_code != 0 )) || fail "retirement must reject a Codex Firecrawl server: $codex_firecrawl_entry"
+  [[ $(<"$test_dir/codex-firecrawl.out") == *'effective Codex MCP configuration still has a Firecrawl MCP server'* ]] ||
+    fail 'a Codex Firecrawl server must be named as the retirement blocker'
+  [[ $(<"$test_dir/codex-firecrawl.out") != *firecrawl-canary* ]] ||
+    fail 'Codex Firecrawl diagnostics must not contain canary values'
+  [[ -e $fixture_home/.config/environment.d/10-apikeys.local.conf ]] ||
+    fail 'a Codex Firecrawl rejection must preserve every plaintext source'
+done
+mv "$test_dir/codex" "$fake_bin/codex"
+
 # The helper the Codex entry runs must be installed as a regular executable.
 context7_helper=$fixture_home/.local/lib/secret-exec/context7-http-headers
 mv "$context7_helper" "$test_dir/context7-http-headers"
@@ -646,21 +703,55 @@ for helper_state in missing symlink not-executable; do
 done
 mv "$test_dir/context7-http-headers" "$context7_helper"
 
-cat > "$fixture_home/.config/mcp-config.json" <<'EOF'
-{"mcpServers":{"firecrawl":{"url":"https://mcp.firecrawl.dev/firecrawl-canary/v2/mcp"}}}
-EOF
-set +e
-zsh "$migrator" --retire-plaintext > "$test_dir/blocked.out" 2>&1
-exit_code=$?
-set -e
-(( exit_code != 0 )) || fail 'retirement must fail while the MCP config still contains the Firecrawl value'
-for canary in AKIACANARY AwsSecret github-canary context7-canary firecrawl-canary greptile-canary; do
-  [[ $(<"$test_dir/blocked.out") != *$canary* ]] || fail 'blocked-retirement diagnostics must not contain canary values'
+# Any firecrawl entry in ~/.config/mcp-config.json blocks retirement: a legacy
+# credential-bearing URL, the old secret-exec launcher, a remote entry without
+# a key, an empty object, and null.
+for mcp_firecrawl_entry in \
+  '{"url":"https://mcp.firecrawl.dev/firecrawl-canary/v2/mcp"}' \
+  "{\"type\":\"stdio\",\"command\":\"$fixture_home/.local/bin/secret-exec\",\"args\":[\"firecrawl\",\"--\",\"npx\",\"-y\",\"firecrawl-mcp@3.22.3\"]}" \
+  '{"type":"http","url":"https://mcp.firecrawl.dev/v2/mcp"}' \
+  '{}' \
+  'null'; do
+  jq -nc --argjson entry "$mcp_firecrawl_entry" '{mcpServers: {firecrawl: $entry}}' > \
+    "$fixture_home/.config/mcp-config.json"
+  set +e
+  zsh "$migrator" --retire-plaintext > "$test_dir/blocked.out" 2>&1
+  exit_code=$?
+  set -e
+  (( exit_code != 0 )) || fail "retirement must reject a generic Firecrawl server: $mcp_firecrawl_entry"
+  [[ $(<"$test_dir/blocked.out") == *'generic MCP config still has a Firecrawl MCP server'* ]] || \
+    fail 'a generic Firecrawl server must be named as the retirement blocker'
+  for canary in AKIACANARY AwsSecret github-canary context7-canary firecrawl-canary greptile-canary; do
+    [[ $(<"$test_dir/blocked.out") != *$canary* ]] || fail 'blocked-retirement diagnostics must not contain canary values'
+  done
+  [[ -e $fixture_home/.config/environment.d/10-apikeys.local.conf ]] || fail 'blocked retirement must preserve every plaintext source'
 done
-[[ -e $fixture_home/.config/environment.d/10-apikeys.local.conf ]] || fail 'blocked retirement must preserve every plaintext source'
 
-cat > "$fixture_home/.config/mcp-config.json" <<EOF
-{"mcpServers":{"firecrawl":{"type":"stdio","command":"$fixture_home/.local/bin/secret-exec","args":["firecrawl","--","npx","-y","firecrawl-mcp@3.22.3"]}}}
+# Malformed, empty, multi-document, or non-object generic MCP configs fail closed.
+for invalid_mcp_config in \
+  '' \
+  '{"mcpServers": {' \
+  '{"mcpServers":{"firecrawl":{"url":"https://mcp.firecrawl.dev/firecrawl-canary/v2/mcp"}}} {"mcpServers":{}}' \
+  '[]' \
+  '{}' \
+  '{"mcpServers":[]}' \
+  '{"mcpServers":null}'; do
+  print -rn -- "$invalid_mcp_config" > "$fixture_home/.config/mcp-config.json"
+  set +e
+  zsh "$migrator" --retire-plaintext > "$test_dir/invalid-mcp.out" 2>&1
+  exit_code=$?
+  set -e
+  (( exit_code != 0 )) || fail "retirement must reject an invalid generic MCP config: $invalid_mcp_config"
+  [[ $(<"$test_dir/invalid-mcp.out") == *'generic MCP config does not match the canonical contract'* ]] || \
+    fail 'an invalid generic MCP config must be named as the retirement blocker'
+  [[ $(<"$test_dir/invalid-mcp.out") != *firecrawl-canary* ]] || \
+    fail 'invalid generic MCP config diagnostics must not contain canary values'
+  [[ -e $fixture_home/.config/environment.d/10-apikeys.local.conf ]] || \
+    fail 'an invalid generic MCP config must preserve every plaintext source'
+done
+
+cat > "$fixture_home/.config/mcp-config.json" <<'EOF'
+{"mcpServers":{"other":{"url":"https://example.invalid/mcp"}}}
 EOF
 
 cat > "$fixture_home/.config/environment.d/70-keys.conf" <<EOF
@@ -761,6 +852,11 @@ for retired_path in \
 done
 [[ -e $fixture_home/.config/mcp-config.json ]] || fail 'retirement must preserve the rewritten generic MCP config'
 
+zsh "$migrator" --retire-plaintext > /dev/null
+
+cat > "$fixture_home/.config/mcp-config.json" <<'EOF'
+{"mcpServers":{}}
+EOF
 zsh "$migrator" --retire-plaintext > /dev/null
 
 print -r -- 'secret migration checks passed'

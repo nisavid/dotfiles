@@ -31,6 +31,10 @@ context7_field=CONTEXT7
 context7_field+=_API_KEY
 firecrawl_field=FIRECRAWL
 firecrawl_field+=_API_KEY
+authorization_key=Author
+authorization_key+=ization
+firecrawl_bearer_header='Bearer '
+firecrawl_bearer_header+='firecrawl-header-canary'
 github_field=GITHUB_PERSONAL_ACCESS
 github_field+=_TOKEN
 aws_access_setting=aws_access_key
@@ -60,11 +64,22 @@ startup_timeout_sec = 30
 [mcp_servers.context7.http_headers]
 $context7_field = "ambient-canary"
 
+[mcp_servers.notes]
+# keep comment
+command = "notes-mcp"
+
 [mcp_servers.firecrawl]
+url = "https://mcp.firecrawl.dev/firecrawl-canary/v2/mcp"
 command = "npx"
 args = ["mcp-remote", "https://mcp.firecrawl.dev/firecrawl-canary/v2/mcp"]
 env_vars = ["FIRECRAWL_API_KEY"]
 cwd = "/tmp/firecrawl"
+
+[mcp_servers.firecrawl.env]
+$firecrawl_field = "firecrawl-env-canary"
+
+[mcp_servers.firecrawl.headers]
+$authorization_key = "$firecrawl_bearer_header"
 
 [mcp_servers.github]
 url = "https://api.githubcopilot.com/mcp/"
@@ -79,8 +94,9 @@ path, home = sys.argv[1:]
 with open(path, "rb") as config:
     doc = tomllib.load(config)
 assert doc["unrelated"] == "preserved"
+assert "firecrawl" not in doc["mcp_servers"], doc["mcp_servers"]
+assert doc["mcp_servers"]["notes"] == {"command": "notes-mcp"}
 expected = {
-    "firecrawl": ["firecrawl", "--", "npx", "-y", "firecrawl-mcp@3.22.3"],
     "github": [
         "github", "--", "npx", "-y", "mcp-remote@0.1.38",
         "https://api.githubcopilot.com/mcp/", "--header",
@@ -99,10 +115,80 @@ assert doc["mcp_servers"]["context7"] == {
     "startup_timeout_sec": 30,
 }, doc["mcp_servers"]["context7"]
 PYEOF
-! rg -n 'ambient-canary' "$test_dir/codex-output.toml" > /dev/null ||
-  fail 'Codex output must not keep a Context7 key'
+! rg -n 'ambient-canary|firecrawl-canary|firecrawl-env-canary|firecrawl-header-canary|firecrawl-mcp|FIRECRAWL_API_KEY' "$test_dir/codex-output.toml" > /dev/null ||
+  fail 'Codex output must not keep a Context7 or Firecrawl key or entry'
+grep -Fx '# keep comment' "$test_dir/codex-output.toml" > /dev/null ||
+  fail 'Codex output must keep comments on untouched MCP entries'
 "$codex_modifier" < "$test_dir/codex-output.toml" | cmp -s - "$test_dir/codex-output.toml" ||
   fail 'the Codex modifier must be idempotent'
+
+# Every retired Firecrawl form (previous secret-exec launcher, remote URL with
+# env and headers, split sub-tables, dotted keys, and empty input) ends with no
+# firecrawl entry, leaving other entries byte-unchanged when plain.
+cat > "$test_dir/codex-firecrawl-base.toml" <<'EOF'
+[mcp_servers.notes]
+# keep notes comment
+command = "notes-mcp"
+args = ["--flag"]
+EOF
+cat > "$test_dir/codex-firecrawl-with-entry.toml" <<EOF
+[mcp_servers.notes]
+# keep notes comment
+command = "notes-mcp"
+args = ["--flag"]
+
+[mcp_servers.firecrawl]
+url = "https://mcp.firecrawl.dev/firecrawl-canary/v2/mcp"
+
+[mcp_servers.firecrawl.env]
+$firecrawl_field = "firecrawl-env-canary"
+
+[mcp_servers.firecrawl.headers]
+$authorization_key = "$firecrawl_bearer_header"
+EOF
+"$codex_modifier" < "$test_dir/codex-firecrawl-with-entry.toml" > "$test_dir/codex-firecrawl-removed.toml"
+python3 -I -S - "$test_dir/codex-firecrawl-base.toml" "$test_dir/codex-firecrawl-removed.toml" <<'PYEOF' ||
+import sys, tomllib
+from pathlib import Path
+
+expected_block = Path(sys.argv[1]).read_text(encoding="utf-8")
+actual = Path(sys.argv[2]).read_text(encoding="utf-8")
+servers = tomllib.loads(actual)["mcp_servers"]
+assert "firecrawl" not in servers, servers
+assert servers["notes"] == {"command": "notes-mcp", "args": ["--flag"]}, servers["notes"]
+assert expected_block in actual, actual
+PYEOF
+  fail 'the Codex modifier must remove Firecrawl and keep other entries byte-unchanged'
+! rg -n 'firecrawl|FIRECRAWL_API_KEY' "$test_dir/codex-firecrawl-removed.toml" > /dev/null ||
+  fail 'Codex output must not retain any Firecrawl line after removal'
+for codex_fc_input in \
+  "[mcp_servers.firecrawl]
+command = \"$fixture_home/.local/bin/secret-exec\"
+args = [\"firecrawl\", \"--\", \"npx\", \"-y\", \"firecrawl-mcp@3.22.3\"]" \
+  "[mcp_servers.firecrawl]
+url = \"https://mcp.firecrawl.dev/firecrawl-canary/v2/mcp\"
+
+[mcp_servers.notes]
+command = \"notes-mcp\"
+
+[mcp_servers.firecrawl.headers]
+$authorization_key = \"$firecrawl_bearer_header\"" \
+  "[mcp_servers]
+notes.command = \"notes-mcp\"
+firecrawl.url = \"https://mcp.firecrawl.dev/firecrawl-canary/v2/mcp\"
+firecrawl.env.$firecrawl_field = \"firecrawl-env-canary\"" \
+  ''; do
+  print -rn -- "$codex_fc_input" | "$codex_modifier" > "$test_dir/codex-fc-out.toml"
+  python3 -I -S - "$test_dir/codex-fc-out.toml" <<'PYEOF' ||
+import sys, tomllib
+with open(sys.argv[1], "rb") as config:
+    servers = tomllib.load(config)["mcp_servers"]
+assert "firecrawl" not in servers, servers
+PYEOF
+    fail "the Codex modifier must leave no firecrawl entry for input: ${codex_fc_input:-empty}"
+  ! rg -n 'firecrawl|FIRECRAWL_API_KEY' "$test_dir/codex-fc-out.toml" > /dev/null ||
+    fail "Codex output must not contain firecrawl for input: ${codex_fc_input:-empty}"
+done
 
 # Every earlier form of the Codex context7 entry becomes the remote entry: the
 # local launcher, keys in the environment, in a header, or named by a variable,
@@ -157,7 +243,7 @@ done
 
 # Every managed entry drops the same fields that can carry a key, or choose the
 # credential Codex sends, and every field of the transport it does not use.
-for server in context7 firecrawl github; do
+for server in context7 github; do
   print -r -- "[mcp_servers.$server]
 type = \"fields-canary\"
 command = \"fields-canary\"
@@ -207,10 +293,6 @@ expected = {
         "url": "https://mcp.context7.com/mcp",
         "http_headers_helper": f"{launcher} context7 -- {home}/.local/lib/secret-exec/context7-http-headers",
     },
-    "firecrawl": {
-        "command": launcher,
-        "args": ["firecrawl", "--", "npx", "-y", "firecrawl-mcp@3.22.3"],
-    },
     "github": {
         "command": launcher,
         "args": [
@@ -222,7 +304,7 @@ expected = {
 }[name]
 assert servers[name] == {**expected, "startup_timeout_sec": 20}, servers[name]
 PYEOF
-for server in context7 firecrawl github; do
+for server in context7 github; do
   if [[ $server == context7 ]]; then
     key_table=env
     transport_field='command = "npx"'
@@ -362,9 +444,10 @@ cat > "$test_dir/claude-input.json" <<EOF
   },
   "mcpServers": {
     "context7": {"type": "http", "url": "https://mcp.context7.com/mcp", "headers": {"$context7_field": "context7-canary"}, "timeout": 60000},
-    "firecrawl": {"type": "http", "url": "https://mcp.firecrawl.dev/firecrawl-canary/v2/mcp", "tools": ["scrape"]},
+    "firecrawl": {"type": "http", "url": "https://mcp.firecrawl.dev/firecrawl-canary/v2/mcp", "env": {"$firecrawl_field": "firecrawl-env-canary"}, "headers": {"$authorization_key": "$firecrawl_bearer_header"}, "tools": ["scrape"]},
     "github": {"type": "http", "url": "https://github.example.invalid", "env": {"$github_field": "github-canary"}, "disabled": true},
     "greptile": {"type": "http", "url": "https://greptile.example.invalid", "http_headers": {"$authorization_key": "greptile-canary"}, "timeout": 30000},
+    "notes": {"command": "uvx", "args": ["notes-mcp"], "env": {"NOTES_ENV": "preserved"}},
     "serena": {"command": "serena", "args": ["start-mcp-server"]}
   }
 }
@@ -374,26 +457,27 @@ jq -e --arg command "$fixture_home/.local/bin/secret-exec" '
   .unrelated == "preserved" and
   .pluginUsage["context7@inline"] == {usageCount: 7} and
   (.mcpServers | has("context7") | not) and
-  .mcpServers.firecrawl == {command: $command, args: ["firecrawl", "--", "npx", "-y", "firecrawl-mcp@3.22.3"], tools: ["scrape"]} and
+  (.mcpServers | has("firecrawl") | not) and
   .mcpServers.github == {command: $command, args: ["github", "--", "npx", "-y", "mcp-remote@0.1.38", "https://api.githubcopilot.com/mcp/", "--header", "Authorization:Bearer ${GITHUB_PERSONAL_ACCESS_TOKEN}"], disabled: true} and
   .mcpServers.greptile == {command: $command, args: ["greptile", "--", "npx", "-y", "mcp-remote@0.1.38", "https://api.greptile.com/mcp", "--header", "Authorization:Bearer ${GREPTILE_API_KEY}"], timeout: 30000} and
+  .mcpServers.notes == {command: "uvx", args: ["notes-mcp"], env: {NOTES_ENV: "preserved"}} and
   (.mcpServers | has("serena") | not) and
   (.pluginUsage | has("serena@claude-plugins-official") | not) and
   (.pluginUsage | has("serena@inline") | not) and
-  ([.mcpServers.firecrawl, .mcpServers.github, .mcpServers.greptile] |
+  ([.mcpServers.github, .mcpServers.greptile] |
     all(. as $server | ["type", "url", "env", "env_vars", "headers", "http_headers", "bearer_token_env_var"] |
       all(. as $field | ($server | has($field) | not))))
-' "$test_dir/claude-output.json" > /dev/null || fail 'Claude MCP bindings must use process-scoped launch profiles'
-! rg -n 'context7-canary|firecrawl-canary|github-canary|greptile-canary|ambient-canary' "$test_dir/claude-output.json" >/dev/null || \
-  fail 'Claude output must retire credential-bearing MCP URLs'
+' "$test_dir/claude-output.json" > /dev/null || fail 'Claude MCP bindings must use process-scoped launch profiles and delete retired entries'
+! rg -n 'context7-canary|firecrawl-canary|firecrawl-env-canary|firecrawl-header-canary|firecrawl-mcp|FIRECRAWL_API_KEY|github-canary|greptile-canary|ambient-canary' "$test_dir/claude-output.json" >/dev/null || \
+  fail 'Claude output must retire credential-bearing MCP URLs and Firecrawl entries'
 [[ $(tail -c 1 "$test_dir/claude-output.json" | od -An -c | tr -d ' ') == '}' ]] ||
   fail 'Claude output must end without a final newline, as Claude Code writes ~/.claude.json'
 
-# Claude Code takes Context7 from the official plugin (dotfiles#521): the
-# modifier removes a user-scope context7 entry in every form, the secret-exec
-# launcher, a remote url entry, and one with a key in env or headers, and leaves
-# the other managed entries as they are.
-claude_managed_output=$(jq -c '.mcpServers | {firecrawl, github, greptile}' "$test_dir/claude-output.json")
+# Claude Code takes Context7 from the official plugin (dotfiles#521) and retires
+# the local Firecrawl MCP server: the modifier removes user-scope context7 and
+# firecrawl entries in every form, keeps every other entry byte-unchanged, and
+# handles an empty or missing file without adding firecrawl.
+claude_managed_output=$(jq -c '.mcpServers | {github, greptile, notes}' "$test_dir/claude-output.json")
 for context7_entry in \
   "{\"command\": \"$fixture_home/.local/bin/secret-exec\", \"args\": [\"context7\", \"--\", \"npx\", \"-y\", \"@upstash/context7-mcp@3.2.4\"]}" \
   '{"type": "http", "url": "https://mcp.context7.com/mcp"}' \
@@ -403,15 +487,30 @@ for context7_entry in \
     "$test_dir/claude-input.json" | "$claude_modifier" > "$test_dir/claude-context7-output.json"
   jq -e --argjson managed "$claude_managed_output" '
     (.mcpServers | has("context7") | not) and
-    (.mcpServers | {firecrawl, github, greptile}) == $managed
+    (.mcpServers | has("firecrawl") | not) and
+    (.mcpServers | {github, greptile, notes}) == $managed
   ' "$test_dir/claude-context7-output.json" > /dev/null ||
     fail "the Claude modifier must remove a user-scope context7 entry and keep the other managed entries: $context7_entry"
   ! rg -n 'context7-canary' "$test_dir/claude-context7-output.json" > /dev/null ||
     fail 'Claude output must not keep a Context7 key'
 done
-jq 'del(.mcpServers.context7)' "$test_dir/claude-input.json" | "$claude_modifier" |
-  jq -e '.mcpServers | has("context7") | not' > /dev/null ||
-  fail 'the Claude modifier must not add a context7 entry'
+for firecrawl_entry in \
+  "{\"command\": \"$fixture_home/.local/bin/secret-exec\", \"args\": [\"firecrawl\", \"--\", \"npx\", \"-y\", \"firecrawl-mcp@3.22.3\"]}" \
+  "{\"type\": \"http\", \"url\": \"https://mcp.firecrawl.dev/firecrawl-canary/v2/mcp\", \"env\": {\"$firecrawl_field\": \"firecrawl-env-canary\"}, \"headers\": {\"$authorization_key\": \"$firecrawl_bearer_header\"}}" \
+  '{"command": "npx", "args": ["-y", "firecrawl-mcp"]}'; do
+  jq --argjson entry "$firecrawl_entry" '.mcpServers.firecrawl = $entry' \
+    "$test_dir/claude-output.json" | "$claude_modifier" > "$test_dir/claude-firecrawl-output.json"
+  cmp -s "$test_dir/claude-firecrawl-output.json" "$test_dir/claude-output.json" ||
+    fail "the Claude modifier must remove firecrawl and leave every other entry byte-unchanged: $firecrawl_entry"
+done
+jq 'del(.mcpServers.context7, .mcpServers.firecrawl)' "$test_dir/claude-input.json" | "$claude_modifier" |
+  jq -e '(.mcpServers | has("context7") | not) and (.mcpServers | has("firecrawl") | not)' > /dev/null ||
+  fail 'the Claude modifier must not add a context7 or firecrawl entry'
+"$claude_modifier" < /dev/null > "$test_dir/claude-empty.json"
+jq -e '(.mcpServers | keys) == ["github", "greptile"]' "$test_dir/claude-empty.json" > /dev/null ||
+  fail 'an empty Claude config must gain only the managed github and greptile entries with no firecrawl entry'
+[[ $(tail -c 1 "$test_dir/claude-empty.json" | od -An -c | tr -d ' ') == '}' ]] ||
+  fail 'an empty Claude config output must end without a final newline'
 "$claude_modifier" < "$test_dir/claude-output.json" | cmp -s - "$test_dir/claude-output.json" ||
   fail 'the Claude modifier must be idempotent'
 
@@ -1096,22 +1195,66 @@ cat > "$test_dir/mcp-config-input.json" <<EOF
       "bearer_token_env_var": "FIRECRAWL_API_KEY",
       "tools": ["scrape"],
       "url": "https://mcp.firecrawl.dev/firecrawl-canary/v2/mcp"
+    },
+    "notes": {
+      "command": "uvx",
+      "args": [
+        "notes-mcp",
+        "--flag"
+      ],
+      "env": {
+        "EXAMPLE_ENV": "preserved"
+      }
+    }
+  }
+}
+EOF
+cat > "$test_dir/mcp-config-expected.json" <<'EOF'
+{
+  "unrelated": "preserved",
+  "mcpServers": {
+    "notes": {
+      "command": "uvx",
+      "args": [
+        "notes-mcp",
+        "--flag"
+      ],
+      "env": {
+        "EXAMPLE_ENV": "preserved"
+      }
     }
   }
 }
 EOF
 "$mcp_config_modifier" < "$test_dir/mcp-config-input.json" > "$test_dir/mcp-config-output.json"
-jq -e --arg command "$fixture_home/.local/bin/secret-exec" '
-  .unrelated == "preserved" and
-  .mcpServers.firecrawl == {
-    type: "stdio",
-    command: $command,
-    args: ["firecrawl", "--", "npx", "-y", "firecrawl-mcp@3.22.3"],
-    tools: ["scrape"]
-  }
-' "$test_dir/mcp-config-output.json" > /dev/null || fail 'generic MCP config must preserve metadata while retiring the Firecrawl URL'
-! rg -n 'firecrawl-canary|environment-canary|header-canary|FIRECRAWL_API_KEY' \
-  "$test_dir/mcp-config-output.json" >/dev/null || fail 'generic MCP output must not retain legacy authentication data'
+cmp -s "$test_dir/mcp-config-output.json" "$test_dir/mcp-config-expected.json" ||
+  fail 'generic MCP config must delete firecrawl and keep every other entry byte-unchanged'
+! rg -n 'firecrawl|environment-canary|header-canary|FIRECRAWL_API_KEY' \
+  "$test_dir/mcp-config-output.json" >/dev/null || fail 'generic MCP output must not retain any Firecrawl entry or authentication data'
+print -r -- "{\"mcpServers\":{\"firecrawl\":{\"type\":\"stdio\",\"command\":\"$fixture_home/.local/bin/secret-exec\",\"args\":[\"firecrawl\",\"--\",\"npx\",\"-y\",\"firecrawl-mcp@3.22.3\"]}}}" |
+  "$mcp_config_modifier" | jq -e '. == {mcpServers: {}}' > /dev/null ||
+  fail 'generic MCP config must delete the previous secret-exec Firecrawl launcher'
+for mcp_input in '{"unrelated":"preserved"}' '{"mcpServers":null,"unrelated":"preserved"}' \
+  '{"mcpServers":false,"unrelated":"preserved"}'; do
+  print -rn -- "$mcp_input" | "$mcp_config_modifier" | jq -e '
+    .unrelated == "preserved" and .mcpServers == {}
+  ' > /dev/null || fail "generic MCP config must keep no firecrawl entry from: $mcp_input"
+done
+"$mcp_config_modifier" < /dev/null | jq -e '. == {mcpServers: {}}' > /dev/null ||
+  fail 'an empty generic MCP config must end with no firecrawl entry'
+"$mcp_config_modifier" < "$test_dir/mcp-config-output.json" | cmp -s - "$test_dir/mcp-config-output.json" ||
+  fail 'the generic MCP config modifier must be idempotent'
+expect_mcp_config_failure() {
+  local output
+  if output=$(print -rn -- "$2" | "$mcp_config_modifier" 2> /dev/null); then
+    fail "$1"
+  fi
+  [[ -z $output ]] || fail "$1"
+}
+expect_mcp_config_failure 'a truncated generic MCP config must fail the apply' '{"mcpServers": {'
+expect_mcp_config_failure 'a generic MCP config holding two JSON documents must fail the apply' '{} {}'
+expect_mcp_config_failure 'a generic MCP config with a non-object mcpServers must fail the apply' '{"mcpServers": []}'
+expect_mcp_config_failure 'a generic MCP config that is not an object must fail the apply' '[]'
 
 cursor_modifier=$test_dir/modify-cursor-mcp
 render_modifier home/dot_cursor/modify_private_mcp.json.tmpl "$cursor_modifier"
@@ -1120,14 +1263,9 @@ cursor_client_id_field+=_ID
 cursor_client_secret_field=CLIENT
 cursor_client_secret_field+=_SECRET
 # Cursor writes two-space JSON without a final newline; the fixtures match, so
-# a byte comparison proves the other entries pass through unchanged.
+# a byte comparison proves the other entries pass through unchanged while
+# context7 is updated and firecrawl is deleted.
 cursor_other_entries=$(cat <<'EOF'
-    "firecrawl": {
-      "url": "https://mcp.firecrawl.example.invalid/v2/mcp",
-      "headers": {
-        "X-Example-Key": "firecrawl-canary"
-      }
-    },
     "notebooks": {
       "command": "uvx",
       "args": [
@@ -1169,6 +1307,15 @@ print -rn -- "{
         \"$context7_field\": \"context7-canary\"
       }
     },
+    \"firecrawl\": {
+      \"url\": \"https://mcp.firecrawl.example.invalid/v2/mcp\",
+      \"env\": {
+        \"$firecrawl_field\": \"firecrawl-env-canary\"
+      },
+      \"headers\": {
+        \"X-Example-Key\": \"firecrawl-canary\"
+      }
+    },
 $cursor_other_entries
   }
 }" > "$test_dir/cursor-input.json"
@@ -1180,11 +1327,21 @@ $cursor_other_entries
 }" > "$test_dir/cursor-expected.json"
 "$cursor_modifier" < "$test_dir/cursor-input.json" > "$test_dir/cursor-output.json"
 cmp -s "$test_dir/cursor-output.json" "$test_dir/cursor-expected.json" ||
-  fail 'Cursor MCP config must replace only the Context7 entry and keep every other byte'
-! rg -n 'context7-canary|context7.example' "$test_dir/cursor-output.json" >/dev/null ||
-  fail 'Cursor output must retire the Context7 URL and credential'
+  fail 'Cursor MCP config must replace context7, delete firecrawl, and keep every other byte'
+! rg -n 'context7-canary|context7.example|firecrawl|FIRECRAWL_API_KEY' "$test_dir/cursor-output.json" >/dev/null ||
+  fail 'Cursor output must retire Context7 credentials and remove Firecrawl completely'
 ! rg -n 'CONTEXT7_API_KEY|mcp.context7.com' "$test_dir/cursor-output.json" >/dev/null ||
   fail 'Cursor output must hold neither a Context7 key nor the remote address'
+# Cursor's hosted Firecrawl entry (sign-in URL, no key, no headers) and a local
+# secret-exec Firecrawl entry are both deleted while other entries stay unchanged.
+for cursor_fc_entry in \
+  '{"url": "https://mcp.firecrawl.dev/v2/mcp"}' \
+  "{\"command\": \"$fixture_home/.local/bin/secret-exec\", \"args\": [\"firecrawl\", \"--\", \"npx\", \"-y\", \"firecrawl-mcp@3.22.3\"]}"; do
+  jq --argjson entry "$cursor_fc_entry" '.mcpServers.firecrawl = $entry' \
+    "$test_dir/cursor-expected.json" | "$cursor_modifier" > "$test_dir/cursor-fc-output.json"
+  cmp -s "$test_dir/cursor-fc-output.json" "$test_dir/cursor-expected.json" ||
+    fail "Cursor MCP config must delete firecrawl and keep every other entry byte-unchanged: $cursor_fc_entry"
+done
 "$cursor_modifier" < "$test_dir/cursor-output.json" | cmp -s - "$test_dir/cursor-output.json" ||
   fail 'the Cursor MCP modifier must be idempotent'
 
@@ -1908,5 +2065,290 @@ done < "$rendered_commands"
 ! rg -n '(^|[^[:alnum:]_])(pass|secret-service)://' \
   home/dot_config/private_secret-exec --glob '!*.age' >/dev/null || \
   fail 'public secret-exec sources must not expose backend locators'
+
+# Only Antigravity's MCP modifier may start firecrawl-mcp under tracked home/
+# files (required for headless Antigravity agents, dotfiles#669 / #674). The
+# agent-equipment catalog's retirements and lock's retirements and source
+# manifest history may still name the package, while any live launcher or other
+# tracked reference under home/ must fail.
+firecrawl_mcp_guard=$test_dir/check-no-live-firecrawl-mcp.py
+cat > "$firecrawl_mcp_guard" <<'PYEOF'
+import json
+import os
+import re
+import subprocess
+import sys
+from pathlib import Path
+
+ANTIGRAVITY_MODIFIER = "home/dot_gemini/config/modify_private_mcp_config.json.tmpl"
+CATALOG_PATH = "home/dot_config/agent-equipment/catalog-v1.json"
+LOCK_PATH = "home/dot_config/agent-equipment/lock-v1.json"
+FIRECRAWL_MCP_STR = re.compile(r"firecrawl-mcp", re.IGNORECASE)
+FIRECRAWL_MCP_BYTES = re.compile(rb"firecrawl-mcp", re.IGNORECASE)
+
+
+def reject_duplicate_keys(pairs: list[tuple[str, object]]) -> dict[str, object]:
+    result: dict[str, object] = {}
+    for key, value in pairs:
+        if key in result:
+            raise ValueError(f"duplicate JSON key: {key}")
+        result[key] = value
+    return result
+
+
+def contains_firecrawl_mcp(value: object) -> bool:
+    if isinstance(value, str):
+        return FIRECRAWL_MCP_STR.search(value) is not None
+    if isinstance(value, dict):
+        return any(
+            contains_firecrawl_mcp(k) or contains_firecrawl_mcp(v)
+            for k, v in value.items()
+        )
+    if isinstance(value, list):
+        return any(contains_firecrawl_mcp(item) for item in value)
+    return False
+
+
+def check_equipment_json(
+    rel_path: str, path: Path, *, allow_history: bool
+) -> list[str]:
+    violations: list[str] = []
+    try:
+        doc = json.loads(
+            path.read_text(encoding="utf-8"),
+            object_pairs_hook=reject_duplicate_keys,
+        )
+    except Exception as exc:
+        return [f"{rel_path}: failed to parse JSON: {exc}"]
+    if not isinstance(doc, dict):
+        return [f"{rel_path}: top-level JSON value must be an object"]
+    for key, value in doc.items():
+        if key == "retirements":
+            if not isinstance(value, list):
+                violations.append(f"{rel_path}: retirements must be a list")
+                continue
+            for index, entry in enumerate(value):
+                if contains_firecrawl_mcp(entry):
+                    if (
+                        not isinstance(entry, dict)
+                        or entry.get("desired_state") != "absent"
+                    ):
+                        violations.append(
+                            f"{rel_path}: retirements[{index}] names firecrawl-mcp "
+                            "without desired_state='absent'"
+                        )
+        elif allow_history and key == "source_manifest_history":
+            if not isinstance(value, list):
+                violations.append(
+                    f"{rel_path}: source_manifest_history must be a list"
+                )
+                continue
+            for index, entry in enumerate(value):
+                if contains_firecrawl_mcp(entry):
+                    if (
+                        not isinstance(entry, dict)
+                        or entry.get("schema_version") != "source-manifest/v1"
+                    ):
+                        violations.append(
+                            f"{rel_path}: source_manifest_history[{index}] must be "
+                            "a source-manifest/v1 object"
+                        )
+        elif contains_firecrawl_mcp(key) or contains_firecrawl_mcp(value):
+            violations.append(
+                f"{rel_path}: live section {key!r} references firecrawl-mcp"
+            )
+    return violations
+
+
+def main() -> int:
+    require_managed_files = False
+    args = sys.argv[1:]
+    if args and args[0] == "--require-managed-files":
+        require_managed_files = True
+        args = args[1:]
+    if len(args) != 1:
+        sys.stderr.write("usage: check [--require-managed-files] <repo-root>\n")
+        return 2
+    repo_root = Path(args[0])
+    env = os.environ | {
+        "GIT_CONFIG_GLOBAL": os.devnull,
+        "GIT_CONFIG_NOSYSTEM": "1",
+    }
+    listed = subprocess.run(
+        ["git", "-C", str(repo_root), "ls-files", "-z", "--", "home"],
+        env=env,
+        capture_output=True,
+        check=False,
+    )
+    if listed.returncode != 0:
+        sys.stderr.write(
+            f"git ls-files failed: {listed.stderr.decode('utf-8', 'replace').strip()}\n"
+        )
+        return 1
+    tracked = [
+        raw.decode("utf-8", "surrogateescape")
+        for raw in listed.stdout.split(b"\0")
+        if raw
+    ]
+    violations: list[str] = []
+    if require_managed_files:
+        for required in (ANTIGRAVITY_MODIFIER, CATALOG_PATH, LOCK_PATH):
+            if required not in tracked:
+                violations.append(f"expected tracked file missing: {required}")
+    for rel_path in tracked:
+        full_path = repo_root / rel_path
+        if rel_path == ANTIGRAVITY_MODIFIER:
+            if full_path.is_symlink() or not full_path.is_file():
+                violations.append(f"{rel_path}: expected regular file")
+            continue
+        if rel_path == CATALOG_PATH:
+            if full_path.is_symlink() or not full_path.is_file():
+                violations.append(f"{rel_path}: expected regular file")
+            else:
+                violations.extend(
+                    check_equipment_json(rel_path, full_path, allow_history=False)
+                )
+            continue
+        if rel_path == LOCK_PATH:
+            if full_path.is_symlink() or not full_path.is_file():
+                violations.append(f"{rel_path}: expected regular file")
+            else:
+                violations.extend(
+                    check_equipment_json(rel_path, full_path, allow_history=True)
+                )
+            continue
+        if full_path.is_symlink():
+            data = os.readlink(full_path).encode("utf-8", "surrogateescape")
+        elif full_path.is_file():
+            data = full_path.read_bytes()
+        else:
+            continue
+        if FIRECRAWL_MCP_BYTES.search(data):
+            violations.append(f"{rel_path}: references firecrawl-mcp")
+    if violations:
+        for violation in violations:
+            sys.stderr.write(f"{violation}\n")
+        return 1
+    return 0
+
+
+raise SystemExit(main())
+PYEOF
+
+python3 -I -S "$firecrawl_mcp_guard" --require-managed-files "$repo_root" ||
+  fail 'no tracked file under home/ may start firecrawl-mcp except Antigravity MCP config'
+
+# Self-test the guard on synthetic repositories so retirement/history records
+# and the Antigravity modifier pass while live launchers elsewhere fail.
+firecrawl_guard_fixture=$test_dir/firecrawl-mcp-guard-fixture
+mkdir -p \
+  "$firecrawl_guard_fixture/home/dot_gemini/config" \
+  "$firecrawl_guard_fixture/home/dot_config/agent-equipment"
+print -r -- '["firecrawl", "--", "npx", "-y", "firecrawl-mcp@3.22.3"]' \
+  > "$firecrawl_guard_fixture/home/dot_gemini/config/modify_private_mcp_config.json.tmpl"
+cat > "$firecrawl_guard_fixture/home/dot_config/agent-equipment/catalog-v1.json" <<'EOF'
+{
+  "distributions": [],
+  "retirements": [
+    {
+      "desired_state": "absent",
+      "route": {"provider": {"arguments": [{"literal": "firecrawl-mcp@3.22.3"}]}}
+    }
+  ]
+}
+EOF
+cat > "$firecrawl_guard_fixture/home/dot_config/agent-equipment/lock-v1.json" <<'EOF'
+{
+  "distributions": [],
+  "coverage": [],
+  "retirements": [
+    {
+      "desired_state": "absent",
+      "route": {"provider": {"arguments": [{"literal": "firecrawl-mcp@3.22.3"}]}}
+    }
+  ],
+  "source_manifest_history": [
+    {
+      "schema_version": "source-manifest/v1",
+      "source": {"package": "firecrawl-mcp"}
+    }
+  ]
+}
+EOF
+env GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_NOSYSTEM=1 \
+  git -C "$firecrawl_guard_fixture" init --quiet
+env GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_NOSYSTEM=1 \
+  git -C "$firecrawl_guard_fixture" add -- home
+# An untracked file under home/ is outside the tracked-file scope.
+print -r -- 'npx -y firecrawl-mcp@3.22.3' \
+  > "$firecrawl_guard_fixture/home/untracked-launcher.sh"
+python3 -I -S "$firecrawl_mcp_guard" --require-managed-files "$firecrawl_guard_fixture" ||
+  fail 'the firecrawl-mcp guard must allow Antigravity and catalog/lock retirement and history records'
+rm -- "$firecrawl_guard_fixture/home/untracked-launcher.sh"
+
+assert_firecrawl_guard_rejects() {
+  local description=$1 expected=$2 err_file=$test_dir/firecrawl-guard.err
+  if python3 -I -S "$firecrawl_mcp_guard" --require-managed-files \
+      "$firecrawl_guard_fixture" 2> "$err_file"; then
+    fail "the firecrawl-mcp guard must reject $description"
+  fi
+  grep -Fq -- "$expected" "$err_file" ||
+    fail "the firecrawl-mcp guard rejection for $description must mention: $expected"
+}
+
+cp "$firecrawl_guard_fixture/home/dot_config/agent-equipment/catalog-v1.json" \
+  "$test_dir/guard-catalog.orig.json"
+cp "$firecrawl_guard_fixture/home/dot_config/agent-equipment/lock-v1.json" \
+  "$test_dir/guard-lock.orig.json"
+
+# A live launcher in another tracked file under home/ must fail.
+print -r -- '{"args": ["firecrawl", "--", "npx", "-y", "firecrawl-mcp@3.22.3"]}' \
+  > "$firecrawl_guard_fixture/home/dot_config/other-mcp.json"
+env GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_NOSYSTEM=1 \
+  git -C "$firecrawl_guard_fixture" add -- home/dot_config/other-mcp.json
+assert_firecrawl_guard_rejects \
+  'a live launcher in another tracked home/ file' \
+  'home/dot_config/other-mcp.json'
+env GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_NOSYSTEM=1 \
+  git -C "$firecrawl_guard_fixture" rm -q -f -- home/dot_config/other-mcp.json
+
+# A live distribution in catalog-v1.json must fail.
+print -r -- '{"distributions":[{"package":"firecrawl-mcp"}],"retirements":[]}' \
+  > "$firecrawl_guard_fixture/home/dot_config/agent-equipment/catalog-v1.json"
+assert_firecrawl_guard_rejects \
+  'a live catalog distribution naming firecrawl-mcp' \
+  "home/dot_config/agent-equipment/catalog-v1.json: live section 'distributions'"
+
+# A non-absent retirement in catalog-v1.json must fail.
+print -r -- '{"distributions":[],"retirements":[{"desired_state":"present","package":"firecrawl-mcp"}]}' \
+  > "$firecrawl_guard_fixture/home/dot_config/agent-equipment/catalog-v1.json"
+assert_firecrawl_guard_rejects \
+  'a non-absent catalog retirement naming firecrawl-mcp' \
+  'home/dot_config/agent-equipment/catalog-v1.json: retirements[0]'
+
+# Duplicate JSON keys in catalog-v1.json must fail.
+print -r -- '{"distributions":[{"package":"firecrawl-mcp"}],"distributions":[],"retirements":[]}' \
+  > "$firecrawl_guard_fixture/home/dot_config/agent-equipment/catalog-v1.json"
+assert_firecrawl_guard_rejects \
+  'duplicate JSON keys in catalog-v1.json' \
+  'duplicate JSON key: distributions'
+cp "$test_dir/guard-catalog.orig.json" \
+  "$firecrawl_guard_fixture/home/dot_config/agent-equipment/catalog-v1.json"
+
+# A live distribution in lock-v1.json must fail.
+print -r -- '{"distributions":[{"source":{"package":"firecrawl-mcp"}}],"coverage":[],"retirements":[],"source_manifest_history":[]}' \
+  > "$firecrawl_guard_fixture/home/dot_config/agent-equipment/lock-v1.json"
+assert_firecrawl_guard_rejects \
+  'a live lock distribution naming firecrawl-mcp' \
+  "home/dot_config/agent-equipment/lock-v1.json: live section 'distributions'"
+
+# A live coverage entry in lock-v1.json must fail.
+print -r -- '{"distributions":[],"coverage":[{"package":"firecrawl-mcp"}],"retirements":[],"source_manifest_history":[]}' \
+  > "$firecrawl_guard_fixture/home/dot_config/agent-equipment/lock-v1.json"
+assert_firecrawl_guard_rejects \
+  'a live lock coverage entry naming firecrawl-mcp' \
+  "home/dot_config/agent-equipment/lock-v1.json: live section 'coverage'"
+cp "$test_dir/guard-lock.orig.json" \
+  "$firecrawl_guard_fixture/home/dot_config/agent-equipment/lock-v1.json"
 
 print -r -- 'secret injection binding checks passed'

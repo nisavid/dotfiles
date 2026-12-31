@@ -1,21 +1,23 @@
 #!/usr/bin/env bash
+# chezmoi modify_ script for ~/.config/mcp-config.json.
+#
+# Deletes any retired firecrawl entry from .mcpServers and passes every other
+# entry and setting through unchanged. An absent or empty file becomes an empty
+# mcpServers object. A file that is not one JSON object fails the apply with no
+# output.
 set -euo pipefail
 
-command={{ joinPath .chezmoi.homeDir ".local/bin/secret-exec" | quote }}
-
-jq --arg command "$command" '
+jq --null-input '
+  ([inputs] |
+    if length == 0 then {}
+    elif length == 1 then .[0]
+    else error("Generic MCP config must hold one JSON document") end) |
+  if type != "object" then
+    error("Generic MCP config must be a JSON object")
+  else . end |
   .mcpServers = (.mcpServers // {}) |
-  .mcpServers.firecrawl = ((.mcpServers.firecrawl // {}) + {
-    type: "stdio",
-    command: $command,
-    args: ["firecrawl", "--", "npx", "-y", "firecrawl-mcp@3.22.3"]
-  }) |
-  del(
-    .mcpServers.firecrawl.url,
-    .mcpServers.firecrawl.env,
-    .mcpServers.firecrawl.env_vars,
-    .mcpServers.firecrawl.headers,
-    .mcpServers.firecrawl.http_headers,
-    .mcpServers.firecrawl.bearer_token_env_var
-  )
+  if (.mcpServers | type) != "object" then
+    error("Generic MCP config mcpServers must be a JSON object")
+  else . end |
+  del(.mcpServers.firecrawl)
 ' < /dev/stdin
