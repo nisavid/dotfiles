@@ -431,39 +431,51 @@ the earlier lines followed by the later lines to a new file (adding a newline
 between them only when the earlier copy is not empty and lacks a final one),
 check that the merged file starts with the earlier copy byte for byte and ends
 with the later copy byte for byte, and move it into place before removing the
-extra copy; any failure leaves both sources in place.
+extra copy; any failure leaves both sources in place. Each block runs in a
+subshell with `umask 077`, so every file it creates has mode `0600` (the mode
+Claude Code writes transcripts with) without changing your shell's settings.
 
 When `"$X.jsonl"` and `"$X.jsonl.zst"` differ:
 
 ```shell
-zstd -dc "$X.jsonl.zst" > "$X.earlier.jsonl" && [ -f "$X.jsonl" ] &&
-if [ ! -s "$X.earlier.jsonl" ] || head -c "$(($(wc -c < "$X.earlier.jsonl")))" "$X.jsonl" | cmp -s "$X.earlier.jsonl" -; then
-  rm "$X.earlier.jsonl" "$X.jsonl.zst"
-else
-  { cat "$X.earlier.jsonl" && { [ ! -s "$X.earlier.jsonl" ] || [ "$(($(tail -c 1 "$X.earlier.jsonl" | wc -l)))" -eq 1 ] || echo; } && cat "$X.jsonl"; } > "$X.merged.jsonl" &&
-    [ "$(($(wc -c < "$X.merged.jsonl")))" -ge "$(($(wc -c < "$X.earlier.jsonl") + $(wc -c < "$X.jsonl")))" ] &&
-    head -c "$(($(wc -c < "$X.earlier.jsonl")))" "$X.merged.jsonl" | cmp -s "$X.earlier.jsonl" - &&
-    { { [ -f "$X.jsonl" ] && [ ! -s "$X.jsonl" ]; } || tail -c "$(($(wc -c < "$X.jsonl")))" "$X.merged.jsonl" | cmp -s "$X.jsonl" -; } &&
-    mv "$X.merged.jsonl" "$X.jsonl" &&
+(
+  umask 077 &&
+  [ -f "$X.jsonl.zst" ] && [ -f "$X.jsonl" ] &&
+  rm -f "$X.earlier.jsonl" &&
+  zstd -dc "$X.jsonl.zst" > "$X.earlier.jsonl" &&
+  if [ ! -s "$X.earlier.jsonl" ] || head -c "$(($(wc -c < "$X.earlier.jsonl")))" "$X.jsonl" | cmp -s "$X.earlier.jsonl" -; then
     rm "$X.earlier.jsonl" "$X.jsonl.zst"
-fi
+  else
+    rm -f "$X.merged.jsonl" &&
+      { cat "$X.earlier.jsonl" && { [ ! -s "$X.earlier.jsonl" ] || [ "$(($(tail -c 1 "$X.earlier.jsonl" | wc -l)))" -eq 1 ] || echo; } && cat "$X.jsonl"; } > "$X.merged.jsonl" &&
+      [ "$(($(wc -c < "$X.merged.jsonl")))" -ge "$(($(wc -c < "$X.earlier.jsonl") + $(wc -c < "$X.jsonl")))" ] &&
+      head -c "$(($(wc -c < "$X.earlier.jsonl")))" "$X.merged.jsonl" | cmp -s "$X.earlier.jsonl" - &&
+      { { [ -f "$X.jsonl" ] && [ ! -s "$X.jsonl" ]; } || tail -c "$(($(wc -c < "$X.jsonl")))" "$X.merged.jsonl" | cmp -s "$X.jsonl" -; } &&
+      mv "$X.merged.jsonl" "$X.jsonl" &&
+      rm "$X.earlier.jsonl" "$X.jsonl.zst"
+  fi
+)
 ```
 
 When `"$X.jsonl"` and `"$X.jsonl.original"` both exist (if `"$X.jsonl.zst"`
 also stayed behind from the same clash, run the `.jsonl.zst` block afterward):
 
 ```shell
-[ -f "$X.jsonl.original" ] && [ -f "$X.jsonl" ] &&
-if [ ! -s "$X.jsonl.original" ] || head -c "$(($(wc -c < "$X.jsonl.original")))" "$X.jsonl" | cmp -s "$X.jsonl.original" -; then
-  rm "$X.jsonl.original"
-else
-  { cat "$X.jsonl.original" && { [ ! -s "$X.jsonl.original" ] || [ "$(($(tail -c 1 "$X.jsonl.original" | wc -l)))" -eq 1 ] || echo; } && cat "$X.jsonl"; } > "$X.merged.jsonl" &&
-    [ "$(($(wc -c < "$X.merged.jsonl")))" -ge "$(($(wc -c < "$X.jsonl.original") + $(wc -c < "$X.jsonl")))" ] &&
-    head -c "$(($(wc -c < "$X.jsonl.original")))" "$X.merged.jsonl" | cmp -s "$X.jsonl.original" - &&
-    { { [ -f "$X.jsonl" ] && [ ! -s "$X.jsonl" ]; } || tail -c "$(($(wc -c < "$X.jsonl")))" "$X.merged.jsonl" | cmp -s "$X.jsonl" -; } &&
-    mv "$X.merged.jsonl" "$X.jsonl" &&
+(
+  umask 077 &&
+  [ -f "$X.jsonl.original" ] && [ -f "$X.jsonl" ] &&
+  if [ ! -s "$X.jsonl.original" ] || head -c "$(($(wc -c < "$X.jsonl.original")))" "$X.jsonl" | cmp -s "$X.jsonl.original" -; then
     rm "$X.jsonl.original"
-fi
+  else
+    rm -f "$X.merged.jsonl" &&
+      { cat "$X.jsonl.original" && { [ ! -s "$X.jsonl.original" ] || [ "$(($(tail -c 1 "$X.jsonl.original" | wc -l)))" -eq 1 ] || echo; } && cat "$X.jsonl"; } > "$X.merged.jsonl" &&
+      [ "$(($(wc -c < "$X.merged.jsonl")))" -ge "$(($(wc -c < "$X.jsonl.original") + $(wc -c < "$X.jsonl")))" ] &&
+      head -c "$(($(wc -c < "$X.jsonl.original")))" "$X.merged.jsonl" | cmp -s "$X.jsonl.original" - &&
+      { { [ -f "$X.jsonl" ] && [ ! -s "$X.jsonl" ]; } || tail -c "$(($(wc -c < "$X.jsonl")))" "$X.merged.jsonl" | cmp -s "$X.jsonl" -; } &&
+      mv "$X.merged.jsonl" "$X.jsonl" &&
+      rm "$X.jsonl.original"
+  fi
+)
 ```
 
 Only one run at a time uses a `projects/` folder (shared across `dry-run`,
