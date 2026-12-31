@@ -5,8 +5,10 @@ Claude Code keeps session transcripts and other application data under
 sweep deletes them. The managed settings set that period to ten years (#650,
 #662), so the sweep no longer bounds how much of it stays on disk.
 `claude-data-disk-check` shows how much there is, by kind, and warns when the
-home filesystem runs low (#663). Nothing in this repository moves old data
-off the host or removes it yet.
+home filesystem runs low (#663). `claude-helper-transcripts`
+[compresses old helper-agent transcripts in place](#compress-old-helper-transcripts)
+when you run it (#737). Nothing in this repository moves old data off the
+host.
 
 chezmoi installs the check as `~/.local/bin/claude-data-disk-check` on Linux
 and macOS. On Linux, a user timer also runs it daily and shows a desktop
@@ -177,7 +179,363 @@ Not counted, because the sweep does not delete them: a project's auto memory
 credentials, synced skills, and installed plugins and their install record,
 apart from the plugin and skill paths in the `other` row.
 
+## Compress old helper transcripts
+
+`claude-helper-transcripts` compresses old transcripts of helper agents
+(subagents) where they are, and puts them back on request. chezmoi installs it
+as `~/.local/bin/claude-helper-transcripts` on Linux and macOS. It needs
+Python 3 (CI tests 3.12) and `zstd`. `compress` runs only on Linux, where
+kernel write leases and atomic no-replace renames guard the file; `dry-run`
+(without open-file checks) and `restore` also work on macOS. Nothing runs it on
+a schedule.
+
+```shell
+claude-helper-transcripts dry-run                    # list what compress would change
+claude-helper-transcripts compress                   # compress, up to the size limit
+claude-helper-transcripts restore a0123456789abcdef  # put one back, by agent ID or path
+claude-helper-transcripts restore --all              # put every compressed one back
+```
+
+A session keeps its own history when its helpers are compressed. But Claude
+Code cannot send a compressed helper a follow-up: resuming it fails with "No
+transcript found for agent ID" and works again after `restore`. Whether the
+desktop app's transcript search covers helper transcripts has not been tested.
+
+### What it selects
+
+Only `projects/<project>/<session>/subagents/agent-<id>.jsonl`, beside a main
+transcript `projects/<project>/<session>.jsonl`. It never selects a main
+transcript, the `.meta.json` and `.prefix.json` files beside a helper
+transcript, or anything in `tool-results/`, `workflows/`,
+`subagents/workflows/`, or a project's `memory/`. It does not follow symbolic
+links when finding or scanning transcripts under the projects folder.
+
+A transcript qualifies when its newest entry is at least 14 days old, by the
+entries' top-level `timestamp`. Without any timestamp, the file's modification
+time counts. When a line or a timestamp cannot be read, the later of the two
+counts. A restored transcript also counts its days from the restore.
+
+It skips a transcript that:
+
+- a process has open;
+- a record cites (see [Citations](#citations));
+- belongs to a project on hold (see [Projects on hold](#projects-on-hold));
+- is a link, or has more than one hard link; or
+- would not get smaller.
+
+A run takes the files with the oldest modification time first and stops before
+the first one that would take it past its size limit. The limit counts bytes
+before compression. A single file larger than the limit is skipped.
+`dry-run` applies the same rules, except that it cannot tell which files would
+not get smaller. It changes nothing.
+
+### Settings
+
+Each option has an environment variable for its default.
+
+| Option | Variable | Default | Meaning |
+|---|---|---|---|
+| `--min-age-days N` | `CLAUDE_HELPER_MIN_AGE_DAYS` | `14` | Days since the newest entry, or since a restore. |
+| `--max-size SIZE` | `CLAUDE_HELPER_MAX_SIZE` | `1G` | Size limit for one run: a whole number of bytes with an optional `K`, `M`, `G`, or `T` suffix (powers of 1024). |
+| `--held-names FILE` | `CLAUDE_HELPER_HELD_NAMES` | `~/.config/claude-data/held-projects` | Names of projects on hold. |
+| `--records PATH` | `CLAUDE_HELPER_RECORDS` | see [Citations](#citations) | A file or folder to search for citations, in place of all the defaults. Repeat the option for more; separate paths in the variable with colons. |
+| `--app-sessions DIR` | `CLAUDE_HELPER_APP_SESSIONS` | `~/.config/Claude/claude-code-sessions`, or `~/Library/Application Support/Claude/claude-code-sessions` on macOS | The desktop app's session records. |
+| `--state-dir DIR` | `CLAUDE_HELPER_STATE_DIR` | `claude-data/helper-transcripts` in `$XDG_STATE_HOME` or `~/.local/state` | Folder of the manifest. It must not be in the projects folder. |
+| `-v`, `--verbose` | | | Also name each skipped file. |
+
+`CLAUDE_CONFIG_DIR` moves the data directory, as for the disk check. `restore`
+takes only `--state-dir` and either one or more targets or `--all`; it applies
+no hold, citation, age, or size rule, because you ask for what to restore.
+
+### Projects on hold
+
+The held-names file is private and local; this repository does not manage it.
+Create it before the first run, readable only by you:
+
+```text
+# One project name per line. Blank lines and lines starting with # are ignored.
+example-project
+```
+
+Each line is one whole name: do not add a comment after it, because the
+comment would become part of the name and the project would not be held.
+
+Every `dry-run` and `compress` reads it, and stops when it is missing,
+unreadable, or empty, or holds only blank lines and comments. To declare that
+no project is on hold, make its only name `none`. A line of punctuation alone
+also stops the run.
+
+Case does not matter, characters other than letters and digits are dropped
+from both ends of a name, and any run of them inside it matches any other run.
+So `Example Project` matches `example-project` and `example__project`, but not
+`exampleproject`. A name matches anywhere in:
+
+- the project's folder name under `projects/`;
+- any `cwd` or `originCwd` in the session's transcripts: the main one and every
+  helper's, compressed or not; or
+- the `cwd` or `originCwd` of a desktop app session record. This holds the
+  session that the record names, and any session that ran in the same `cwd`.
+
+A short name can match more than you mean, which only holds more. The run
+stops when the app's records folder is missing or cannot be read, or no record
+has a `cwd`; the tool therefore does not work on a host without the desktop
+app. If an individual session record cannot be read or parsed (for example,
+while being written), the tool retries briefly; if it is still unreadable and
+any project is on hold, it skips every transcript whose hold answer could
+depend on it and names every unreadable record, rather than treating it as
+unheld or stopping the run. Project holds
+(the held-names file, the desktop app's session records, and the session's
+transcripts) are pre-checked before leasing each qualifying file and
+re-checked under the lease before the file is set aside, using the leased
+file's `cwd`s read once from its descriptor and reading only the added tail of
+a growing transcript when the bytes just before its old end are unchanged. Its
+output counts held files but names them only with `--verbose`.
+
+### Citations
+
+By default the tool searches these places, and each run prints them:
+
+- `projects/*/memory/` and `plans/` in the data directory; and
+- `~/Documents`.
+
+**Add the other places where you keep reports and records**, such as a
+repository's working notes. `--records` replaces the default places, so name
+those too. A default place that does not exist is passed over; a place you
+name must exist. A place that cannot be read stops the run. Links to folders
+inside a place are not followed.
+
+A transcript counts as cited when its name, `agent-<id>`, appears anywhere in
+a file there, however the rest of the path is written. The tool cannot tell a
+citation from a mechanical listing of many paths, so a listing in a searched
+place also keeps every transcript it names. To let those go, move the listing
+out of the searched places. The tool's own manifest does not count.
+
+It does not find a citation that gives only the folder, a pattern such as
+`agent-*.jsonl`, or the ID without `agent-`, nor one inside a compressed or
+encoded file such as a PDF. Session transcripts are not searched by default:
+they are history rather than records, and any command output that listed
+transcripts would count as a citation. Add the `projects` folder to search
+them.
+
+Citations are pre-checked before leasing each qualifying file and re-checked
+under the lease before the file is set aside (including default places created
+during the run; when `--records` covers the leased file, its mentions come
+from the same descriptor read without reopening it). A later `compress` run
+does not restore a helper that was already compressed before a citation was
+written; use `restore` for that.
+
+### How it avoids losing anything
+
+For each qualifying file, `compress` takes a Linux kernel write lease first
+and holds it through every step:
+
+1. skips and reports the file if a `….jsonl.zst` or `….jsonl.original` already
+   exists beside it (`compress` never runs on a file that already has both
+   forms);
+2. opens the original, confirms it is a plain file with one hard link at its
+   own name, takes an exclusive write lease (`F_SETLEASE` with `F_WRLCK`) on
+   that descriptor, and reads it once through the descriptor to check its age,
+   hash it, and read its `cwd`s (and mentions if searched);
+3. compresses through the leased descriptor into `….jsonl.zst.partial` (mode
+   `0600`), then unpacks that partial and compares it byte-for-byte with the
+   original through the same descriptor, polling the lease in short steps and
+   stopping `zstd` promptly if another process opens the file (so a resuming
+   session waits at most about a second);
+4. re-reads citations and project holds under the lease without reopening the
+   leased file;
+5. flushes the compressed partial, confirms the original name, single hard
+   link, and lease, renames the original to `….jsonl.original` without
+   replacing anything, waits 0.1 s, confirms the set-aside name, single hard
+   link, lease, and absence of a new file under the old name, reads the
+   original's owner, permissions, extended attributes, and times once after
+   the rename, copies them onto the partial, flushes the partial, publishes it
+   as `….jsonl.zst` without replacing anything, and flushes the folder; and
+6. writes and flushes `compressed` to `manifest.jsonl`, confirms the lease,
+   single hard link, set-aside name, published `.zst` identity, matching
+   attributes, and absence of a new file once more, deletes
+   `….jsonl.original`, flushes the folder, checks the lease and old name one
+   last time, and releases the lease.
+
+If anything is wrong or in doubt before `….jsonl.zst` is published, `compress`
+puts `….jsonl.original` back under its old name before releasing the lease
+(never replacing another file), deletes its partial, and skips the file (or
+reports a problem with exit `1` or stops with exit `3`, depending on the
+failure). If it happens after `….jsonl.zst` is published while the original is
+still on disk, `compress` puts `….jsonl.original` back before releasing the
+lease, drops any POSIX access list on `….jsonl.zst` and sets it to mode `0600`,
+records `undone` in `manifest.jsonl` only if `compressed` was already written
+and the original was put back, keeps both files, and either reports the file as
+a problem with exit `1` (on a per-file failure) or stops with exit `3` (on an
+interrupt or I/O error). `compress` never deletes a published `.zst`. An
+interrupt after `….jsonl.original` is deleted never changes `….jsonl.zst`'s
+mode or access list and leaves the `compressed` entry in place. If another
+process creates a new file under the old name while the original is set aside
+or just deleted, `compress` touches neither, names both (or all three) files
+on standard error, does not count that file as compressed, and exits `1`.
+
+`restore` holds `….jsonl.zst` open throughout. It writes `….jsonl.partial`,
+compares its hash with the manifest's current `compressed` entry when one is
+present, copies owner, permissions, extended attributes, and modification time
+from `….jsonl.zst` (so permissions tightened on `….jsonl.zst` stay tightened on
+restore) and access time from the manifest when present, flushes the partial,
+writes and flushes `restored` to the manifest, publishes `….jsonl` without
+replacing anything, checks the restored file in place (content, attributes, and
+same inode), flushes the file and folder, confirms both names still point at
+the held files, checks that `….jsonl.zst` still has the owner, permissions,
+extended attributes, and modification time that the restored file was given (if
+not, it keeps both and reports them with exit `1`), and only then deletes
+`….jsonl.zst`. On failure,
+`….jsonl.partial` is deleted only while `….jsonl.zst` is still open and still
+has its name. Without a current `compressed` manifest entry (for example,
+without a manifest, after a `compress` cut off between publishing `.zst` and
+updating the manifest, or when retrying a `restore` cut off after writing
+`restored`), `zstd`'s own checksum is the check and access time comes from
+`….jsonl.zst`. On macOS, extended attributes and access control lists are not
+kept.
+
+After a crash, the original always wins. Except in a project on hold (or when
+an unreadable app session record leaves the hold unknown), the next run puts
+back a set-aside `….jsonl.original` without replacing a new transcript, removes
+a partial only while its source file is held open and still has its name (never
+deleting a lone partial), and when both `….jsonl` and `….jsonl.zst` exist keeps
+both and reports them with exit `1` before applying any other rule. In a
+project on hold (or when an unreadable app record leaves the hold unknown), all
+three are left untouched, and any set-aside `….jsonl.original` is counted
+separately without naming it so you know to run `restore` (which does not check
+holds). `restore` settles a `….jsonl` and `….jsonl.zst` pair through held
+descriptors: if both hold the same content, it keeps the plain file with its
+own attributes (attributes need not match), flushes, records `restored`, and
+deletes `….jsonl.zst`. If they differ for any reason, such as a name clash, or
+if a set-aside `….jsonl.original` exists beside a new `….jsonl`, the tool keeps
+both (and, beside `….jsonl.original`, any `….jsonl.zst` too, plus any partial
+on a later run; without `….jsonl.original`, a differing `.zst` pair still has
+its partials removed as above), names the pair (`….jsonl` and `….jsonl.zst`, or
+`….jsonl` and `….jsonl.original`), and for a differing `.zst` pair `restore`
+says which is newer. A clash found while publishing `….jsonl` or `….jsonl.zst`
+(unless `….jsonl.original` also clashed) names only `….jsonl` during that run,
+and is named in full on the next run (unless skipped for a hold or unknown
+hold; `restore` does not check holds and settles the pair if both copies
+match). On a later run after an interruption, it also does not name a
+`….jsonl.zst` (or partial) that stayed beside `….jsonl.original`.
+
+When the two copies differ, both are kept and nothing is lost. Leave them where
+they are: a command to merge them is planned
+([#748](https://github.com/nisavid/dotfiles/issues/748)).
+
+Only one run at a time uses a `projects/` folder (shared across `dry-run`,
+`compress`, and `restore` via an exclusive `flock` on `projects/`) or writes
+a manifest.
+
+`compress` runs only on Linux, where kernel exclusive file leases (`fcntl`
+`F_SETLEASE` with `F_WRLCK`) require `/proc/sys/fs/leases-enable` to be
+non-zero and setting a transcript aside requires an atomic no-replace rename
+(`renameat2` with `RENAME_NOREPLACE`, never falling back to linking then
+unlinking the transcript). The kernel checks every process, including protected
+(`PR_SET_DUMPABLE=0`) and other users' processes, as well as shared and
+private memory mappings. Each lease check confirms `F_GETLEASE` is still
+`F_WRLCK` and that a second `F_SETLEASE(F_WRLCK)` on the same descriptor
+succeeds. Outside Linux, or when leases or `renameat2` with `RENAME_NOREPLACE`
+are disabled or unavailable on the system or filesystem, `compress` stops with
+exit `3` without compressing any transcript, while `dry-run` (without open-file
+checks when leases are unavailable) and `restore` still work. When a single
+file cannot be read or leased (for example, one owned by another user or set to
+mode `000`), a session or `subagents/` folder cannot be listed, a `subagents/`
+folder cannot be written to, or a file disappears during `restore`, it leaves
+the affected files untouched, reports the problem with exit `1`, and continues
+with other files. A project folder (`projects/<project>`) that cannot be
+entered (for example, mode `000`, which is also unlistable, or `0444`) stops
+`dry-run` and `compress` with exit `3` under the default citation places,
+because its `memory/` folder cannot be checked; when it can still be entered
+(such as an unlistable `0311` folder with no unreadable `memory/`), when
+`--records` replaces the default places, or during `restore`, unreadable
+project or session folders are skipped with exit `1` and other files continue.
+
+Accepted limits:
+
+- A hold or a citation recorded in the last moments (after the in-lease refresh
+  — at least a tenth of a second before the delete, a second or more on a busy
+  disk) can still be missed. The file is then compressed, not lost, and
+  `restore` brings it back.
+- Lines written at the exact moment a file is being removed can be lost,
+  possibly without notice, and everything earlier is safe in the `.zst`. An
+  `open` that had already found `agent-<id>.jsonl` before the rename (not only
+  one naming `.original`) and remained delayed inside the kernel past the
+  0.1 s wait and final lease check can still reach the deleted inode; if it
+  arrives before the post-delete lease check, that check reports it loudly with
+  exit `1`.
+- An idle `O_PATH` descriptor does not conflict with `F_SETLEASE` (ordinary
+  writers do not use one), and a lease holds only while the tool keeps
+  checking within the kernel's `lease-break-time` limit.
+- If another process atomically replaces a transcript at the instant it is
+  set aside, the replacement is briefly moved to `.original` and moved right
+  back without losing bytes (or, if another file took the old name meanwhile,
+  both are kept and reported).
+
+`manifest.jsonl` in the state folder records every change with its path, hash,
+sizes, and times. It also holds the restore dates, so without it a restored
+transcript counts its days from its entries again. A damaged manifest stops
+the run, including `restore` (an unfinished last line without a newline, from
+a cut-off write, is ignored and overwritten on the next update). Move the
+damaged file aside to continue without a manifest; `restore` then relies on
+`zstd`'s checksum alone (and takes access times from `….jsonl.zst`), and
+restored transcripts no longer have recorded restore dates.
+
+Exit status: `0` when done, `1` when done but some files need attention, `2`
+for a usage error, and `3` when any other failure stopped the run.
+
+### Reverting or removing the tool
+
+Before removing `~/.local/bin/claude-helper-transcripts` (for example, before
+reverting the change and adding `.local/bin/claude-helper-transcripts` to
+`home/.chezmoiremove`), restore every compressed helper transcript first:
+
+```shell
+claude-helper-transcripts restore --all
+```
+
+That verifies each file against its current `compressed` entry in
+`manifest.jsonl` (falling back to `zstd`'s checksum when none is present) and
+restores its access time and Linux extended attributes. You can remove
+`~/.local/state/claude-data/helper-transcripts` afterward if you no longer
+need the manifest.
+
+If the command is already gone while compressed helpers remain on disk, run
+the script from a Git commit that still has it for a full manifest-checked
+restore:
+
+```shell
+git show <commit>:home/private_dot_local/bin/executable_claude-helper-transcripts | \
+  python3 - restore --all
+```
+
+Or decompress them directly with `zstd`:
+
+```shell
+(cd "${CLAUDE_CONFIG_DIR:-$HOME/.claude}/projects" && \
+  find . -mindepth 4 -maxdepth 4 -type f \
+    -path './*/*/subagents/agent-*.jsonl.zst' ! -path './*/memory/*' \
+    -exec zstd -d --rm {} + </dev/null)
+```
+
+That command verifies `zstd`'s frame checksum, refuses to overwrite existing
+`.jsonl` files and leaves damaged `.jsonl.zst` files untouched (because stdin
+is `/dev/null` and `-f` is not passed), and keeps permissions and modification
+times; it does not restore access times or Linux extended attributes, check
+against `manifest.jsonl`, or rename back any lone `agent-….jsonl.original`
+left by an interrupted run (rename those back by hand if no `.jsonl` exists
+beside them, or use the `git show` command above, which recovers them). If
+reverting the tool while compressed helpers may still exist, keep a short
+recovery note here.
+
 ## Tests
+
+`tests/test_claude_helper_transcripts.py` runs `claude-helper-transcripts`
+against made-up data in scratch folders, in the `python-checks` CI group on
+Linux and macOS (`compress` tests require Linux write leases; inode-reuse
+tests run on ext4 when a writable ext4 folder is available). It also simulates
+process death by cutting `compress` and `restore` (both single-file and
+both-forms) off before and after each file-changing step in the tool (and checks
+flush ordering directly), checking that nothing is lost.
 
 `tests/claude-data-disk-check.zsh` runs the check against fabricated data in
 a scratch home, in the `shell-bindings` CI group on Linux and macOS.

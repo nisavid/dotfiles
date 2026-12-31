@@ -168,6 +168,7 @@ group_python_checks() {
   python3 -m unittest tests.test_local_inference
   python3 -m unittest tests.test_proton_drive_desktop tests.test_proton_drive_desktop_deployment
   python3 -m unittest tests.test_memory_telemetry
+  python3 -m unittest tests.test_claude_helper_transcripts
   python3 -m unittest tests/test_agent_equipment_acceptance.py
   python3 -m unittest tests/test_agent_equipment_acceptance_evidence.py
   python3 -m unittest tests/test_agent_equipment_adapter_contract.py

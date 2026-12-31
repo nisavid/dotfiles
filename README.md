@@ -66,6 +66,9 @@ chezmoi apply
   Claude Code data kept under ten-year retention, and warns below a threshold
   you set. On Linux a daily user timer runs it and shows a desktop
   notification below 50 GB free or when the check fails.
+  [`claude-helper-transcripts`](docs/CLAUDE_CODE_DATA.md#compress-old-helper-transcripts)
+  compresses old helper-agent transcripts in place and restores them; nothing
+  runs it on a schedule.
 
 ## Optional Codex quota safeguard
 
