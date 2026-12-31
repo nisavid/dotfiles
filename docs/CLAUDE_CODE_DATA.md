@@ -413,73 +413,11 @@ says which is newer. A clash found while publishing `….jsonl` or `….jsonl.zs
 and is named in full on the next run (unless skipped for a hold or unknown
 hold; `restore` does not check holds and settles the pair if both copies
 match). On a later run after an interruption, it also does not name a
-`….jsonl.zst` (or partial) that stayed beside `….jsonl.original`, so inspect
-the folder before finishing; a later run reports or handles any remaining file
-once `….jsonl.original` is gone.
+`….jsonl.zst` (or partial) that stayed beside `….jsonl.original`.
 
-Do not simply pick one and delete the other, and **never** redirect a join onto
-`"$X.jsonl"` (`> "$X.jsonl"` empties the file before reading it and loses its
-lines). Stop the session first, change into the transcript's `subagents/`
-folder, and set `X` to the transcript's base name (for example
-`X=agent-a0123456789abcdef`). Inspect both files without modifying them (for
-`"$X.jsonl.zst"`, unpack it to `"$X.earlier.jsonl"` first). If `"$X.jsonl"`
-already starts with everything in the earlier copy (for example, because
-`compress` put the original back after publishing `.zst` or `restore` published
-`.jsonl` and the session then appended to it), `"$X.jsonl"` is already complete
-and must **not** be joined — remove only the redundant copy. Otherwise, write
-the earlier lines followed by the later lines to a new file (adding a newline
-between them only when the earlier copy is not empty and lacks a final one),
-check that the merged file starts with the earlier copy byte for byte and ends
-with the later copy byte for byte, and move it into place before removing the
-extra copy; any failure leaves both sources in place. Each block runs in a
-subshell with `umask 077` without changing your shell's settings, so every file
-it creates has mode `0600` (the mode Claude Code writes transcripts with),
-except in a folder with a default POSIX access list, where Linux ignores
-`umask`. A failed block can leave `"$X.earlier.jsonl"` or `"$X.merged.jsonl"`
-behind; rerunning clears or replaces them, and they can be removed while both
-source files are still there.
-
-When `"$X.jsonl"` and `"$X.jsonl.zst"` differ:
-
-```shell
-(
-  umask 077 &&
-  [ -f "$X.jsonl.zst" ] && [ -f "$X.jsonl" ] &&
-  rm -f "$X.earlier.jsonl" "$X.merged.jsonl" &&
-  zstd -dc "$X.jsonl.zst" > "$X.earlier.jsonl" &&
-  if [ ! -s "$X.earlier.jsonl" ] || head -c "$(($(wc -c < "$X.earlier.jsonl")))" "$X.jsonl" | cmp -s "$X.earlier.jsonl" -; then
-    rm "$X.earlier.jsonl" && rm "$X.jsonl.zst"
-  else
-    { cat "$X.earlier.jsonl" && { [ ! -s "$X.earlier.jsonl" ] || [ "$(($(tail -c 1 "$X.earlier.jsonl" | wc -l)))" -eq 1 ] || echo; } && cat "$X.jsonl"; } > "$X.merged.jsonl" &&
-      [ "$(($(wc -c < "$X.merged.jsonl")))" -ge "$(($(wc -c < "$X.earlier.jsonl") + $(wc -c < "$X.jsonl")))" ] &&
-      head -c "$(($(wc -c < "$X.earlier.jsonl")))" "$X.merged.jsonl" | cmp -s "$X.earlier.jsonl" - &&
-      { { [ -f "$X.jsonl" ] && [ ! -s "$X.jsonl" ]; } || tail -c "$(($(wc -c < "$X.jsonl")))" "$X.merged.jsonl" | cmp -s "$X.jsonl" -; } &&
-      mv -f "$X.merged.jsonl" "$X.jsonl" &&
-      rm "$X.earlier.jsonl" && rm "$X.jsonl.zst"
-  fi
-)
-```
-
-When `"$X.jsonl"` and `"$X.jsonl.original"` both exist (if `"$X.jsonl.zst"`
-also stayed behind from the same clash, run the `.jsonl.zst` block afterward):
-
-```shell
-(
-  umask 077 &&
-  [ -f "$X.jsonl.original" ] && [ -f "$X.jsonl" ] &&
-  rm -f "$X.merged.jsonl" &&
-  if [ ! -s "$X.jsonl.original" ] || head -c "$(($(wc -c < "$X.jsonl.original")))" "$X.jsonl" | cmp -s "$X.jsonl.original" -; then
-    rm "$X.jsonl.original"
-  else
-    { cat "$X.jsonl.original" && { [ ! -s "$X.jsonl.original" ] || [ "$(($(tail -c 1 "$X.jsonl.original" | wc -l)))" -eq 1 ] || echo; } && cat "$X.jsonl"; } > "$X.merged.jsonl" &&
-      [ "$(($(wc -c < "$X.merged.jsonl")))" -ge "$(($(wc -c < "$X.jsonl.original") + $(wc -c < "$X.jsonl")))" ] &&
-      head -c "$(($(wc -c < "$X.jsonl.original")))" "$X.merged.jsonl" | cmp -s "$X.jsonl.original" - &&
-      { { [ -f "$X.jsonl" ] && [ ! -s "$X.jsonl" ]; } || tail -c "$(($(wc -c < "$X.jsonl")))" "$X.merged.jsonl" | cmp -s "$X.jsonl" -; } &&
-      mv -f "$X.merged.jsonl" "$X.jsonl" &&
-      rm "$X.jsonl.original"
-  fi
-)
-```
+When the two copies differ, both are kept and nothing is lost. Leave them where
+they are: a command to merge them is planned
+([#748](https://github.com/nisavid/dotfiles/issues/748)).
 
 Only one run at a time uses a `projects/` folder (shared across `dry-run`,
 `compress`, and `restore` via an exclusive `flock` on `projects/`) or writes
