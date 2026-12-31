@@ -922,6 +922,10 @@ the managed user-scope consumer binding. In that version,
 the command cannot see a parent directory's file and may remove the managed
 user-scope entry instead.
 
+The `~/.claude.json` modifier removes a user-scope `firecrawl` server.
+`secret-exec-migrate --retire-plaintext` fails while a `firecrawl` server
+remains in the Claude (user scope), Codex, or generic MCP config.
+
 Claude Code takes Context7 from the official `context7@claude-plugins-official`
 plugin, which connects to Context7's remote server and signs in with OAuth. It
 does not use the `context7` profile, and no `secret-exec` launch is involved.
