@@ -1,10 +1,11 @@
 # Claude Code plugin enablement (dotfiles#479), settled 2026-11-19;
 # real-skills-leashed moved to explicitlyOff the same day.
-# explicitlyOff and oneCopyPerSkill are read by
+# explicitlyOff, oneCopyPerSkill and localServers are read by
 # home/dot_claude/modify_private_settings.json.tmpl, which states what it writes
 # to ~/.claude/settings.json; accepted is a record that it does not read. The
-# modifier writes no key for a plugin on neither list: one with no entry loads
-# normally, and an existing entry, such as one turned off by hand, is kept.
+# modifier writes no enabledPlugins key for a plugin on neither explicitlyOff
+# nor oneCopyPerSkill: one with no entry loads normally, and an existing entry,
+# such as one turned off by hand, is kept.
 # The modifier also forces github and greptile off at the official marketplace
 # and removes the stale serena@claude-plugins-official entry, as before. Claude
 # Code's Context7 server is the official context7 plugin's remote server
@@ -108,6 +109,21 @@ explicitlyOff = [
   "investment-banking",
   "pitch-agent",
 ]
+
+# Plugins that stay on, skills included, while the local MCP server they bundle
+# does not start in Claude Code. Each name is plugin:<plugin>:<server>; a bare
+# server name does not match a plugin's server.
+# The modifier touches only the names listed here: false adds {"serverName":
+# <name>} to deniedMcpServers if it is not already there, and true removes that
+# exact serverName. Unlisted names are never touched, so deleting a name here
+# leaves its entry in the settings; undoing means setting it to true and
+# applying. Removing the true line afterward leaves that server to hand edits
+# again.
+[claudePlugins.localServers]
+"plugin:firebase:firebase" = false
+"plugin:supericons:supericons" = false
+"plugin:desktop-commander:desktop-commander" = false
+"plugin:pdf-viewer:pdf" = false
 
 # One copy per skill. Account copies, <name>@inline and <name>@synced, belong to
 # the signed-in Claude account; local copies are <name>@<marketplace> entries.
