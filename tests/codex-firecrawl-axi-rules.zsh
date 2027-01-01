@@ -9,7 +9,7 @@
 # a message, when CODEX_BIN is unset and no codex binary is found. CODEX_BIN names
 # one explicitly, and the test fails when it is not executable. Otherwise the
 # first `codex` on PATH outside a secret-exec shim directory is used, so the
-# check never launches the shim and its provider lookup.
+# check never depends on the shim and the host's rendered profiles.
 set -euo pipefail
 
 repo_root=${0:A:h:h}

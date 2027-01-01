@@ -40,13 +40,14 @@ a slash, which the provider CLI treats as a path separator.
 
 The key reaches the launched command and the processes it starts, except those
 that pass through a command shim or a `secret-exec` launch of another profile,
-which drop it. A command name that resolves to a shim, such as `codex` or `chatgpt`,
-relaunches under its own mapped profile (see [Command shims](#command-shims)),
-and that launch removes every managed name its profile does not set. The shim's
-own path, which `command -v codex` prints, relaunches the same way. To give
-such a command the key, name the real executable's absolute path outside the
-shim directory, for example the entry of `whence -a codex` that is not in the
-shim directory.
+which drop it. A command name that resolves to a shim relaunches under its own
+mapped profile (see [Command shims](#command-shims)), and that launch removes
+every managed name its profile does not set. The shims for the agent apps, such
+as `codex` and `chatgpt`, remove every managed name (see [Keyless
+apps](#keyless-apps)). The shim's own path, which `command -v codex` prints,
+acts the same way. To give such a command the key, name the real executable's
+absolute path outside the shim directory, for example the entry of
+`whence -a codex` that is not in the shim directory.
 
 On an enrolled destination, `OPENAI_API_KEY` is a managed name. A launch of
 another OpenAI experiment profile replaces an inherited key with the selected
@@ -76,12 +77,12 @@ Share and item IDs keep the locator usable even when the item's title contains
 a slash, which the provider CLI treats as a path separator.
 
 `claude` is a command shim, so `secret-exec anthropic-experiments.<account> --
-claude ...` does not give Claude Code the key. The shim relaunches under its own
-mapped profile (see [Command shims](#command-shims)), and that launch removes
-every managed name its profile does not set. The shim's own path, which
-`command -v claude` prints, relaunches the same way. To give Claude Code the key,
-name the real executable's absolute path outside the shim directory, for
-example the entry of `whence -a claude` that is not in the shim directory.
+claude ...` does not give Claude Code the key. The shim removes every managed
+name before it starts Claude Code (see [Keyless apps](#keyless-apps)). The
+shim's own path, which `command -v claude` prints, acts the same way. To give
+Claude Code the key, name the real executable's absolute path outside the shim
+directory, for example the entry of `whence -a claude` that is not in the shim
+directory.
 Anything else the launched command starts keeps the key, except processes that
 pass through a shim or another profile's launch.
 
@@ -121,9 +122,9 @@ Pointing `CLAUDE_CONFIG_DIR` at an empty folder drops that answer and the
 stored login.
 
 Switching to another Anthropic experiment profile replaces the inherited key
-with the selected account's key. Shared profiles and `commands.env` have no
-`ANTHROPIC_API_KEY` binding, so an ordinary `claude` session on an enrolled
-destination drops an inherited key.
+with the selected account's key. An ordinary `claude` session on an enrolled
+destination drops an inherited key, because its shim removes every managed
+name.
 
 ### Host-bound GitHub profiles
 
@@ -350,9 +351,10 @@ non-secret, space-separated marker that the target and its children inherit.
 Inside that process tree, a later launch of a profile the marker names, strict
 or best-effort, starts its target at once without credentials: it removes every
 managed name, skips the readiness helper and the provider, and prints nothing
-and sends no notification. The provider failed moments earlier, and the host
-that fell back has already reported it. This keeps hook commands inside a
-fallen-back host from waiting on an unavailable provider or notifying again.
+and sends no notification. The provider failed moments earlier, and the command
+that fell back has already reported it. This keeps nested launches inside it
+from waiting on an unavailable provider or notifying again. A [keyless
+app](#keyless-apps) drops the marker, so launches inside it start afresh.
 Launches of other profiles resolve as usual and pass the marker through. A
 `github` launch ignores the marker, as it ignores an inherited provenance
 marker, so the marker never skips its resolution or identity check. A
@@ -763,11 +765,11 @@ contract.
 The encrypted catalog may also map command names to profiles. Apply renders the
 map privately and manages a shim for each command. A shim resolves the first
 later executable with the same name, then launches it through the mapped
-profile. The shim launches that executable by its `PATH` location without
-resolving symbolic links, so a symlinked multi-call binary still receives the
-command name it dispatches on.
+profile, except for the [keyless apps](#keyless-apps). The shim launches that
+executable by its `PATH` location without resolving symbolic links, so a
+symlinked multi-call binary still receives the command name it dispatches on.
 
-Every shim goes through the launcher. Inside a process tree that already
+Every other shim goes through the launcher. Inside a process tree that already
 carries the mapped profile, the launcher reuses the injected values instead of
 repeating the provider lookup (see [Profile contract](#profile-contract)), so a
 shimmed command still receives only its profile's credentials. A `github`
@@ -789,51 +791,82 @@ The dispatcher rejects missing, duplicate, malformed, and recursive mappings.
 The absolute path of the real executable, outside the shim directory, bypasses
 command lookup and therefore bypasses the shim. The shim's own absolute path,
 which `command -v` prints when the shim directory comes first on `PATH`, does
-not: it relaunches under the shim's profile and drops any other profile's key.
-The command map, shim directory, and later `PATH` entries are trusted user
-configuration.
+not: it relaunches under the shim's profile, or under none for a keyless app,
+and drops any other profile's key. The command map, shim directory, and later
+`PATH` entries are trusted user configuration.
 
-### App-boundary injection
+### Keyless apps
 
-Most shims wrap the tool that uses the credential. A few keys are instead
-injected at an application boundary, because the tool that needs them runs as a
-child of an application and cannot fetch them itself. The `jev-axi` hooks in
-Claude Code, Claude Desktop, and Codex read `TYPESAFE_API_KEY` only from their
-environment, a project `.env`, or a plaintext configuration file, and
-`jev-axi setup` owns their hook entries. The command map therefore maps the
-hosts best-effort (`claude-desktop=typesafe?`, `chatgpt=typesafe?`,
-`claude=typesafe?`, and `codex=typesafe?`). The `chatgpt` shim launches the
-ChatGPT desktop app. Each host's hook subprocesses inherit the key.
-[ADR 0002](adr/0002-app-boundary-secret-injection.md) records the decision.
+Claude Code, Claude Desktop, Codex, and the ChatGPT desktop app start without
+any managed credential. Their shims, `claude`, `claude-desktop`, `codex`, and
+`chatgpt`, no longer pass `TYPESAFE_API_KEY` to them.
+[ADR 0003](adr/0003-start-agent-apps-without-managed-keys.md) records the
+decision.
 
-The rule is narrow:
+The dispatcher holds these four names itself. For them it uses neither the
+command map nor the launcher, so the start makes no provider lookup and sends no
+notification, and an unavailable provider does not affect it. The shim:
 
-- Only a low-blast-radius key may be injected at an application boundary.
-  Every child of a wrapped host sees it: shell tool calls, MCP servers, and
-  subagents. A nested `secret-exec` launch of another profile still removes it.
-  Identity-bearing credentials, such as GitHub or AWS tokens, stay on the
-  individual tools that use them.
-- The mapping is best-effort, so an unavailable provider never stops the
-  application. It starts without the key and notifies once unless it cannot
-  write the readiness state folder or no notifier is available. Launches of the
-  same profile inside it then skip the provider at once, and its hooks can still
-  read a key from the project `.env` or plaintext configuration, as documented
-  above (see [Best-effort launches](#best-effort-launches)).
-- `jev-axi` itself stays mapped strictly (`jev-axi=typesafe`). Inside a wrapped
-  host it reuses the injected key without a provider lookup; in a terminal it
-  resolves the key through the provider and fails closed.
-- A wrapped host reads the key once, at launch. Restart the host after rotating
-  the key.
+- removes every name that a rendered profile maps or unsets, plus
+  `TYPESAFE_API_KEY`, the Proton Pass bootstrap token, and both launcher markers
+  (`SECRET_EXEC_INJECTED_PROFILES` and `SECRET_EXEC_FALLBACK_PROFILES`), even
+  when the calling shell has them
+- then execs the first later executable of the same name, as every shim does
 
-A host inherits the key only when it starts through its shim. Desktop entries
-and launchers must therefore run the host by its bare name, with the shim
-directory first on the graphical session's `PATH`. On Linux, apply manages the
-Claude Desktop login entry and the Claude Code URL handler for that reason: the
-applications write their own copies with absolute paths, which bypass the shim.
-An application update or its "launch at login" setting can rewrite those
-entries; the next apply restores them. On macOS, applications started from
-Finder, the Dock, or a login item do not search `PATH`, so only a host started
-from a terminal inherits the key there.
+It checks the ownership and permissions of the profile folder and its files, and
+the format of each line, as the launcher does. A missing, empty, or loosely
+permitted folder, a loosely permitted or unreadable profile, a malformed line,
+or a reserved `SECRET_EXEC_*` name stops the start, because a name that cannot
+be read could not be removed. Unlike the launcher, it does not reject duplicate
+names or invalid profile file names.
+
+The shim does not set `PROTON_PASS_LINUX_KEYRING=dbus`, which the launcher
+exports when it resolves a key from Proton Pass. On Linux,
+`home/dot_config/environment.d/98-proton-pass.conf` sets it for the desktop
+session, and `secret-exec` and the readiness helper set it themselves. Only an
+app started outside that session, for example from a bare SSH login, goes
+without it.
+
+The command map still lists the four names (`claude=typesafe?` and so on). The
+dispatcher ignores those entries, but keep them: `secret-exec-migrate
+--retire-plaintext` requires one map entry for each shim.
+
+The `jev-axi` hooks in Claude Code, Claude Desktop, and Codex start `jev-axi` by
+name, so its own shim supplies the key. That mapping stays strict
+(`jev-axi=typesafe`). The consequences are:
+
+- Each `jev-axi` start inside these apps takes about 3 seconds longer, for its
+  own provider lookup.
+- While the provider is unavailable, the shim fails before `jev-axi` runs. A Jev
+  safety hook that runs on each tool call is then skipped, `jev-axi`'s local
+  checks included, and the call goes ahead. Today that affects only the Codex
+  hook. [dotfiles#758](https://github.com/nisavid/dotfiles/issues/758) tracks
+  the follow-up.
+- Inside Codex's sandbox on Linux, `jev-axi` run as a command cannot fetch its
+  key, because the readiness helper cannot write its state folder there. It
+  works only when run outside the sandbox. This follows from the code and
+  configuration; it has not been tested in Codex.
+  [dotfiles#759](https://github.com/nisavid/dotfiles/issues/759) tracks it. Both
+  issues are to be settled before Codex is used here again.
+- A tool that reads `TYPESAFE_API_KEY` straight from an app's environment no
+  longer finds it. Launch such a tool with `secret-exec typesafe -- <command>`.
+- A rotated key reaches the next `jev-axi` start. No app needs a restart.
+
+The Codex hooks are untested.
+
+An app starts keyless only through its shim. Desktop entries and launchers must
+therefore run it by its bare name, with the shim directory first on the
+graphical session's `PATH`. On Linux, apply manages the Claude Desktop login
+entry and the Claude Code URL handler for that reason: the applications write
+their own copies with absolute paths, which bypass the shim and keep whatever
+managed names the caller has. An application update or its "launch at login"
+setting can rewrite those entries; the next apply restores them. On macOS,
+applications started from Finder, the Dock, or a login item do not search
+`PATH`, so they bypass the shim too.
+
+The hooks also need the shim directory ahead of the real `jev-axi` on the app's
+`PATH`. Otherwise they start it without a key. A hook entry that names the real
+`jev-axi` by its absolute path also bypasses the shim, so it gets no key.
 
 ## Legacy migration
 
@@ -1138,7 +1171,7 @@ a later change (dotfiles#522).
 best-effort command shim mapped to the `firecrawl` profile (see
 [Command shims](#command-shims)). Inside Codex's sandbox the key cannot
 resolve, as long as Codex itself does not run under the `firecrawl` profile
-(the dotfiles wrap it under `typesafe`): the readiness helper sets the mode of
+(its shim starts it under none): the readiness helper sets the mode of
 its state folder and writes there on every call, and the sandbox mounts that
 folder read-only. Without an inherited fallback marker for `firecrawl` (see
 [Best-effort launches](#best-effort-launches)), a strict
@@ -1254,6 +1287,6 @@ Rotate one provider at a time:
 4. Revoke the old credential.
 5. Revalidate the consumer and confirm ordinary shells remain clean.
 
-Rotate multi-field credentials as one unit. A key injected at an application
-boundary reaches running hosts only when they restart, so restart each wrapped
-host between steps 2 and 3 (see [App-boundary injection](#app-boundary-injection)).
+Rotate multi-field credentials as one unit. A process keeps the value it was
+started with, so restart any long-running consumer between steps 2 and 3. The
+[keyless apps](#keyless-apps) hold no managed key and need no restart.
