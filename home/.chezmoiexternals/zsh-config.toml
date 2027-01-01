@@ -1,7 +1,7 @@
 [".config/zsh"]
 type = "archive"
-url = "https://github.com/nisavid/zsh-config/archive/06ad994d3062c763bb79ddbc68f1abf67f94d4af.tar.gz"
-checksum.sha256 = "f06860e149c3720c02abd73934927b5ee4f431cec1e7f7a8cf32b6375ac8f30e"
+url = "https://github.com/nisavid/zsh-config/archive/b4bab990e0ba6183f1c5768601ef621af26cb221.tar.gz"
+checksum.sha256 = "9156f7fc2188b6871f2c355c5b0bd8759a20de96fa9e447d5532a4c09dc9bb06"
 stripComponents = 1
 # Keep host-local profiles and runtime state, including existing Git metadata.
 # Chezmoi must never pull that old checkout; updates change this pin and digest.
