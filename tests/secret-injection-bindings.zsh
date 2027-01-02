@@ -460,13 +460,32 @@ jq -e '.cleanupPeriodDays == 3650' "$test_dir/settings-output.json" > /dev/null 
 print -r -- '{"cleanupPeriodDays": 30, "unrelated": "preserved", "enabledPlugins": {}}' |
   "$settings_modifier" > "$test_dir/cleanup-output.json"
 jq -e '
-  (keys_unsorted - ["deniedMcpServers"]) == ["cleanupPeriodDays", "unrelated", "enabledPlugins"] and
+  (keys_unsorted - ["deniedMcpServers"]) ==
+    ["cleanupPeriodDays", "unrelated", "enabledPlugins", "skillListingBudgetFraction"] and
   .cleanupPeriodDays == 3650 and
   .unrelated == "preserved"
 ' "$test_dir/cleanup-output.json" > /dev/null ||
   fail 'an existing cleanupPeriodDays must be replaced with 3650 in place, with other keys kept'
 "$settings_modifier" < "$test_dir/cleanup-output.json" | cmp -s - "$test_dir/cleanup-output.json" ||
   fail 'the settings modifier must leave cleanupPeriodDays 3650 unchanged'
+# The skill list gets 2% of the context window, so that fewer skills lose their
+# descriptions: a missing skillListingBudgetFraction is written as the number
+# 0.02, and an existing one is replaced in place, with every other key kept.
+jq -e '.skillListingBudgetFraction == 0.02' "$test_dir/settings-output.json" > /dev/null ||
+  fail 'a missing skillListingBudgetFraction must be written as the number 0.02'
+for budget in 0.01 0.5 '"0.02"' null; do
+  print -r -- '{"skillListingBudgetFraction": '"$budget"', "skillListingMaxDescChars": 1000, "enabledPlugins": {}}' |
+    "$settings_modifier" > "$test_dir/skill-budget-output.json"
+  jq -e '
+    (keys_unsorted - ["deniedMcpServers"]) ==
+      ["skillListingBudgetFraction", "skillListingMaxDescChars", "enabledPlugins", "cleanupPeriodDays"] and
+    .skillListingBudgetFraction == 0.02 and
+    .skillListingMaxDescChars == 1000
+  ' "$test_dir/skill-budget-output.json" > /dev/null ||
+    fail "an existing skillListingBudgetFraction must be replaced with 0.02 in place, with other keys kept: $budget"
+done
+"$settings_modifier" < "$test_dir/skill-budget-output.json" | cmp -s - "$test_dir/skill-budget-output.json" ||
+  fail 'the settings modifier must leave skillListingBudgetFraction 0.02 unchanged'
 
 # Some plugins stay on without their local servers: the modifier touches only
 # the names listed in localServers (false adds the denial if missing, true
@@ -523,7 +542,7 @@ jq -e '.enabledPlugins["firebase@synced"] == true and .enabledPlugins["pdf-viewe
   "$test_dir/servers-output.json" > /dev/null ||
   fail 'a plugin whose local server is off must stay on'
 diff <(jq 'del(.enabledPlugins, .deniedMcpServers)' "$test_dir/servers-input.json") \
-  <(jq 'del(.enabledPlugins, .cleanupPeriodDays, .deniedMcpServers)' "$test_dir/servers-output.json") > /dev/null ||
+  <(jq 'del(.enabledPlugins, .cleanupPeriodDays, .skillListingBudgetFraction, .deniedMcpServers)' "$test_dir/servers-output.json") > /dev/null ||
   fail 'hooks and every other setting must be preserved when plugin servers are configured'
 jq '.hooks' "$test_dir/servers-output.json" | grep -q '"timeout": 1.50' ||
   fail 'hook number literals must be preserved when plugin servers are configured'
@@ -709,19 +728,22 @@ for invalid_name in firebase plugin:firebase 'plugin:firebase:' 'plugin:fire bas
 done
 
 # Plugin enablement from the explicit lists (dotfiles#479).
-python3 -I -S - home/.chezmoidata/claude-plugins.toml <<'PYEOF' || fail 'accepted and explicitly-off plugin lists must hold 66 and 14 distinct, disjoint names, with loom accepted'
+python3 -I -S - home/.chezmoidata/claude-plugins.toml <<'PYEOF' || fail 'accepted and explicitly-off plugin lists must hold 52 and 30 distinct, disjoint names, with the 17 plugins turned off on 2026-12-31 off and loom, design, cloudflare and huggingface-skills accepted'
 import sys, tomllib
 with open(sys.argv[1], "rb") as data_file:
     plugins = tomllib.load(data_file)["claudePlugins"]
 accepted, off = plugins["accepted"], plugins["explicitlyOff"]
-assert len(accepted) == len(set(accepted)) == 66
-assert "loom" in accepted
-assert len(off) == len(set(off)) == 14
+assert len(accepted) == len(set(accepted)) == 52
+assert {"loom", "design", "cloudflare", "huggingface-skills"} <= set(accepted)
+assert len(off) == len(set(off)) == 30
 assert not set(accepted) & set(off)
 assert "real-skills-leashed" in off
 assert "real-skills-unleashed" in accepted
 assert {"investment-banking", "pitch-agent"} <= set(off)
 assert not {"investment-banking", "pitch-agent"} & set(accepted)
+assert {"social-media-skills", "sales", "searchfit-seo", "canva", "marketing", "vercel",
+        "render", "redis-development", "stripe", "sentry", "resend", "posthog", "railway",
+        "figma", "data", "obsidian", "quickbooks"} <= set(off)
 PYEOF
 python3 -I -S - home/.chezmoidata/claude-plugins.toml <<'PYEOF' || fail 'localWins must be exactly cloudflare, skill-creator and context7, all accepted, and off exactly linear@claude-plugins-official and huggingface-skills@claude-plugins-official, naming no local-wins plugin'
 import sys, tomllib
@@ -836,6 +858,66 @@ jq -e '
 ' "$test_dir/plugins-output.json" > /dev/null ||
   fail 'investment-banking and pitch-agent must be false in both account forms'
 
+# A plugin turned off on 2026-12-31 goes from on to off in both account forms and
+# in its installed local entry; names that only share a part with one, and
+# plugins that stay on, are kept.
+cp -- "$registry" "$test_dir/registry-before-turned-off.json"
+jq '.plugins += {"vercel@claude-plugins-official": [], "data-fixture@claude-plugins-official": []}' \
+  "$test_dir/registry-before-turned-off.json" > "$registry"
+cat > "$test_dir/turned-off-input.json" <<'EOF'
+{"enabledPlugins": {
+  "vercel@claude-plugins-official": true,
+  "vercel@inline": true,
+  "vercel@synced": true,
+  "sales@synced": true,
+  "data-fixture@claude-plugins-official": true,
+  "design@synced": true,
+  "loom@loom": true
+}}
+EOF
+"$settings_modifier" < "$test_dir/turned-off-input.json" > "$test_dir/turned-off-output.json"
+jq -e '
+  .enabledPlugins as $p |
+  ([$p["vercel@claude-plugins-official", "vercel@inline", "vercel@synced", "sales@synced"]] | all(. == false)) and
+  ([$p["data-fixture@claude-plugins-official", "design@synced", "loom@loom"]] | all(. == true))
+' "$test_dir/turned-off-output.json" > /dev/null ||
+  fail 'a turned-off plugin must become false in every copy, and similar names and plugins that stay on must be kept'
+
+# Undoing it, as claude-plugins.toml describes: the entries stay false when the
+# name only leaves explicitlyOff, and become true when they are also listed in
+# oneCopyPerSkill.on. --override-data replaces arrays whole.
+render_vercel_undo() {
+  chezmoi -S "$repo_root/home" execute-template --override-data "$(python3 -I -S - \
+    home/.chezmoidata/claude-plugins.toml "$darwin_data" "$@" <<'PYEOF'
+import json, sys, tomllib
+with open(sys.argv[1], "rb") as data_file:
+    plugins = tomllib.load(data_file)["claudePlugins"]
+data = json.loads(sys.argv[2])
+data["claudePlugins"] = {
+    "explicitlyOff": [name for name in plugins["explicitlyOff"] if name != "vercel"],
+    "oneCopyPerSkill": {"on": plugins["oneCopyPerSkill"]["on"] + sys.argv[3:]},
+}
+print(json.dumps(data))
+PYEOF
+  )" < home/dot_claude/modify_private_settings.json.tmpl
+}
+undo_modifier=$test_dir/modify-claude-settings-undo
+render_vercel_undo > "$undo_modifier"
+chmod +x "$undo_modifier"
+"$undo_modifier" < "$test_dir/turned-off-output.json" | cmp -s - "$test_dir/turned-off-output.json" ||
+  fail 'taking a name off explicitlyOff alone must leave its false entries as they are'
+jq '.enabledPlugins["vercel@synced"] = true' "$test_dir/turned-off-output.json" > "$test_dir/turned-on-by-hand.json"
+"$undo_modifier" < "$test_dir/turned-on-by-hand.json" | cmp -s - "$test_dir/turned-on-by-hand.json" ||
+  fail 'an entry set to true by hand must be kept once its name is off explicitlyOff'
+"$settings_modifier" < "$test_dir/turned-on-by-hand.json" | cmp -s - "$test_dir/turned-off-output.json" ||
+  fail 'an entry set to true by hand must become false again while its name is in explicitlyOff'
+render_vercel_undo vercel@claude-plugins-official vercel@inline vercel@synced > "$undo_modifier"
+"$undo_modifier" < "$test_dir/turned-off-output.json" > "$test_dir/turned-on-output.json"
+diff <(jq '.enabledPlugins["vercel@claude-plugins-official", "vercel@inline", "vercel@synced"] = true' \
+  "$test_dir/turned-off-output.json") "$test_dir/turned-on-output.json" > /dev/null ||
+  fail 'a name off explicitlyOff with its entries in oneCopyPerSkill.on must be on in those copies, with nothing else changed'
+cp -- "$test_dir/registry-before-turned-off.json" "$registry"
+
 # The local copy wins for cloudflare, skill-creator and context7: the official
 # entry is written true even where it exists as false, with no account entries
 # present; linear stays false at the official marketplace; every other entry and
@@ -872,8 +954,8 @@ jq -e '
 ' "$test_dir/local-wins-output.json" > /dev/null ||
   fail 'linear must stay false at the official marketplace, the Firecrawl and unrelated entries must be kept, and no Firecrawl account entry may be written'
 diff <(jq 'del(.enabledPlugins)' "$test_dir/local-wins-input.json") \
-  <(jq 'del(.enabledPlugins, .cleanupPeriodDays, .deniedMcpServers)' "$test_dir/local-wins-output.json") > /dev/null ||
-  fail 'settings other than enabledPlugins, cleanupPeriodDays and deniedMcpServers must be preserved when the local copy wins'
+  <(jq 'del(.enabledPlugins, .cleanupPeriodDays, .skillListingBudgetFraction, .deniedMcpServers)' "$test_dir/local-wins-output.json") > /dev/null ||
+  fail 'settings other than enabledPlugins, cleanupPeriodDays, skillListingBudgetFraction and deniedMcpServers must be preserved when the local copy wins'
 jq 'del(.enabledPlugins)' "$test_dir/local-wins-output.json" | grep -q '"number": 1.50' ||
   fail 'number literals must be preserved when the local copy wins'
 "$settings_modifier" < "$test_dir/local-wins-output.json" | cmp -s - "$test_dir/local-wins-output.json" ||
@@ -923,8 +1005,8 @@ assert not {"unlisted-local", "unlisted-fresh", "supabase-extra", "hand-curated"
     set(plugins["accepted"]) | set(plugins["explicitlyOff"]))
 PYEOF
 diff <(jq 'del(.enabledPlugins)' "$test_dir/plugins-input.json") \
-  <(jq 'del(.enabledPlugins, .cleanupPeriodDays, .deniedMcpServers)' "$test_dir/plugins-output.json") > /dev/null ||
-  fail 'settings other than enabledPlugins, cleanupPeriodDays and deniedMcpServers must be preserved'
+  <(jq 'del(.enabledPlugins, .cleanupPeriodDays, .skillListingBudgetFraction, .deniedMcpServers)' "$test_dir/plugins-output.json") > /dev/null ||
+  fail 'settings other than enabledPlugins, cleanupPeriodDays, skillListingBudgetFraction and deniedMcpServers must be preserved'
 jq 'del(.enabledPlugins)' "$test_dir/plugins-output.json" | grep -q '"number": 1.50' ||
   fail 'number literals in unrelated settings must be preserved byte for byte'
 "$settings_modifier" < "$test_dir/plugins-output.json" > "$test_dir/plugins-output-2.json"

@@ -42,7 +42,6 @@ accepted = [
   "plugin-dev",
   "security-guidance",
   "skill-creator",
-  "vercel",
   "warp",
   "clangd-lsp",
   "pyright-lsp",
@@ -55,29 +54,16 @@ accepted = [
   "github",
   "greptile",
   "context7",
-  "searchfit-seo",
-  "figma",
   "design",
-  "canva",
   "supericons",
-  "railway",
-  "render",
   "firebase",
   "exa",
   "desktop-commander",
   "playground",
   "pmm-positioning",
-  "marketing",
-  "sales",
-  "data",
-  "stripe",
   "claude-docs",
   "claude-security",
   "gitlab",
-  "posthog",
-  "redis-development",
-  "resend",
-  "sentry",
   "reverse-engineering",
   "setup-audit",
   "huggingface-skills",
@@ -93,6 +79,13 @@ accepted = [
 # Off as <name>@inline and <name>@synced, and as each <name>@<marketplace> key
 # the installed-plugin registry lists. @inline and @synced keys use the name the
 # plugin's own .claude-plugin/plugin.json declares, so these are those names.
+# To turn one back on, taking its name off this list is not enough: the modifier
+# keeps an existing entry, so the false ones it wrote stay false. Also add each
+# of the plugin's entries that should be on to oneCopyPerSkill.on below, which
+# makes an existing entry true: <name>@inline and <name>@synced for the account
+# copy, <name>@<marketplace> for a local one. Then apply. Setting the entries to
+# true by hand in ~/.claude/settings.json works too, but only once the name is
+# off this list; while it is listed, the next apply makes them false again.
 explicitlyOff = [
   "mattpocock-skills",
   "supabase",
@@ -102,12 +95,31 @@ explicitlyOff = [
   "amd-skills",
   "chrome-extension-builder",
   "equity-research",
-  "intuit-quickbooks",
   "nvidia-skills",
   "remotion",
   "real-skills-leashed",
   "investment-banking",
   "pitch-agent",
+  # The owner chose these 17 on 2026-12-31: plugins unused on this computer are
+  # turned off to make room in the skill list, so that it can say when to use
+  # each remaining skill.
+  "social-media-skills",
+  "sales",
+  "searchfit-seo",
+  "canva",
+  "marketing",
+  "vercel",
+  "render",
+  "redis-development",
+  "stripe",
+  "sentry",
+  "resend",
+  "posthog",
+  "railway",
+  "figma",
+  "data",
+  "obsidian",
+  "quickbooks",
 ]
 
 # Plugins that stay on, skills included, while the local MCP server they bundle

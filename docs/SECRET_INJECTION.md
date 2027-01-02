@@ -85,13 +85,38 @@ example the entry of `whence -a claude` that is not in the shim directory.
 Anything else the launched command starts keeps the key, except processes that
 pass through a shim or another profile's launch.
 
-On 2026-12-18 Claude Code could not spend a Console account's promotional
-credit: it failed with "Credit balance is too low", both with a `secret-exec`
-profile's key and with an `ant` OAuth token plus `CLAUDE_CONFIG_DIR` pointing
-at an empty folder. The same credit did pay for
-`ant --profile <ant-profile> messages create` with Haiku and Fable. In
-interactive mode Claude Code asks once whether to use `ANTHROPIC_API_KEY` and
-remembers the answer, so the key can reach the process and still go unused.
+Anthropic's
+[monthly API credits article](https://support.claude.com/en/articles/17154008)
+describes the monthly API credits included with Max, Ultra, and Team plans for
+a linked Claude Console organization; it does not describe promotional credits.
+The monthly credits cover Claude Platform usage, including the Claude API and
+the Claude Agent SDK, as well as `claude -p` when you run it yourself with an
+API key from the linked organization (billed as Agent SDK usage). They do not
+cover interactive Claude Code (terminal, IDE, desktop, or web), extra usage in
+Claude, Claude Code, or Claude Cowork, or runs started by the Claude Code
+GitHub Action, an IDE extension, or the Claude desktop app, which count as
+Claude Code usage even with `-p`. When you are signed in with a Claude plan
+instead, `claude -p` and Agent SDK usage draw from plan limits rather than
+monthly API credits.
+
+On 2026-12-18, Claude Code failed with "Credit balance is too low" against a
+non-purchased Console credit balance, both with a `secret-exec` profile's key
+and with an `ant` OAuth token plus `CLAUDE_CONFIG_DIR` pointing at an empty
+folder, while the same balance paid for
+`ant --profile <ant-profile> messages create` with Haiku and Fable. On
+2026-12-31, with an empty `CLAUDE_CONFIG_DIR` folder, `claude -p` reported
+`ANTHROPIC_API_KEY` as its key source and was still refused with "Credit
+balance is too low"; the same key then paid for `ant messages create`, so the
+balance was usable. It is not known whether the balance was monthly or
+promotional credits. If monthly, the likely cause of that `claude -p` refusal
+(not established) is the desktop-app exclusion above: shells under the Claude
+desktop app carry `CLAUDE_CODE_ENTRYPOINT=claude-desktop`, so runs started
+there may be counted as Claude Code usage rather than `claude -p` you run
+yourself with a key. Do not remove or change `CLAUDE_CODE_ENTRYPOINT` to get a
+run paid.
+
+In interactive mode Claude Code asks once whether to use `ANTHROPIC_API_KEY`
+and remembers the answer, so the key can reach the process and still go unused.
 Pointing `CLAUDE_CONFIG_DIR` at an empty folder drops that answer and the
 stored login.
 

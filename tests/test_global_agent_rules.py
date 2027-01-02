@@ -683,11 +683,34 @@ class TestSingleSourceParity(unittest.TestCase):
                                     f"{generic_harness} operator-attention must not mention {tool_token!r}",
                                 )
                             self.assertIn("interactive question tool", generic_body)
-                        # All six harnesses must share the same core attention paragraphs (including wait-by-default).
-                        core = claude_attn.split("\n\n")[:2]
+                        # All six harnesses must share the same core attention paragraphs (including wait-by-default
+                        # and unexplained stops).
+                        core = claude_attn.split("\n\n")[:3]
+                        self.assertEqual(len(core), 3)
                         core_text = "\n\n".join(core)
                         self.assertIn("Wait for his reply by default", core_text)
                         self.assertIn("no automatic timeout or auto-resolution", core_text)
+                        stop_paragraph = core[2]
+                        for clause in (
+                            "When a turn, or a run you started, was cut off and Ivan has not said why",
+                            "call the question tool before any other work in the next turn, "
+                            "whoever or whatever starts that turn",
+                            "Do not treat the stop as Ivan's decision",
+                            '"Request interrupted by user"',
+                            "Ask whether to continue, stating what was stopped, what is done and what is not, "
+                            "and what runs out and when",
+                            "The stopped work waits for his answer; other work can go on",
+                            "If Ivan's next message says what to do about the stopped work, follow it and do not ask",
+                            "A stop that names its own cause (usage limit, app restart, API error) is not covered",
+                            "Whenever something waits for Ivan, the question names what he has to do, by when, "
+                            "and what is lost after that",
+                            "A subagent or headless run cannot ask, so its caller does",
+                        ):
+                            self.assertIn(
+                                clause,
+                                stop_paragraph,
+                                f"operator-attention stop paragraph missing {clause!r}",
+                            )
                         for other_body in (
                             modular_bodies["antigravity"][slug],
                             modular_bodies["copilot"][slug],
@@ -695,7 +718,7 @@ class TestSingleSourceParity(unittest.TestCase):
                             flat_sections["pi"][heading],
                             flat_sections["opencode"][heading],
                         ):
-                            self.assertEqual(other_body.split("\n\n")[:2], core)
+                            self.assertEqual(other_body.split("\n\n")[:3], core)
                     else:
                         canonical_body = modular_bodies["claude"][slug]
                         self.assertTrue(
