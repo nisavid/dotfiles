@@ -32,6 +32,7 @@ EVENTS = """applypatch-msg pre-applypatch post-applypatch pre-commit pre-merge-c
     pre-receive update proc-receive post-receive post-update reference-transaction receive-report
     push-to-checkout pre-auto-gc post-rewrite sendemail-validate fsmonitor-watchman p4-changelist
     p4-prepare-changelist p4-post-changelist p4-pre-submit post-index-change""".split()
+KNOWN = []  # the events of these that the installed Git knows, filled by known_events()
 PLACES = ["hooks folder", "core.hooksPath, local", "core.hooksPath, worktree",
           "core.hooksPath, included"]
 STRIP = """import os, subprocess, sys
@@ -110,6 +111,17 @@ git push -q origin main; cd ../work
 git -C sub switch -q main
 """)
     RUN.rename(BASE)
+
+
+def known_events():
+    """An older Git does not know every event. The checks that need such an event are skipped."""
+    for event in EVENTS:
+        done = subprocess.run(["/usr/bin/git", "hook", "run", "--ignore-missing", event], cwd=BASE,
+                              env=ENV, capture_output=True, text=True)
+        if "unknown hook event" in done.stderr:
+            print(f"skip: this Git does not know {event}, so the checks that need it do not run")
+        else:
+            KNOWN.append(event)
 
 
 def fresh(place=None, prepare=""):
@@ -224,10 +236,15 @@ def hook_files():
     case("submodule update", ["submodule", "update"],
          prepare="cd sub && git commit -q --allow-empty -m x")
     case("submodule foreach", ["submodule", "foreach", "git commit --allow-empty -m x"])
-    case("send-email", ["send-email", "--dry-run", "--to=a@example.invalid", "--confirm=never",
-                        "--from=b@example.invalid", "--suppress-cc=all", str(RUN / "patch")],
-         events=["sendemail-validate"])
-    for event in EVENTS:
+    programs = subprocess.run(["/usr/bin/git", "--exec-path"], env=ENV, capture_output=True,
+                              text=True).stdout.strip()
+    if shutil.which("git-send-email", path=programs):
+        case("send-email", ["send-email", "--dry-run", "--to=a@example.invalid", "--confirm=never",
+                            "--from=b@example.invalid", "--suppress-cc=all", str(RUN / "patch")],
+             events=["sendemail-validate"])
+    else:
+        print("skip: git send-email is not available, so the checks that need it do not run")
+    for event in KNOWN:
         case(f"hook run {event}", ["hook", "run", "--ignore-missing", event], events=[event])
     case("push to a path", ["push", str(RUN / "remote"), "side:new"], receiver="remote",
          events=["pre-push"])
@@ -397,6 +414,12 @@ def session():
     done, marks = execute([program, *COMMIT], "work", dict(SESSION, GIT_CONFIG_COUNT="0"))
     check(f"session: {form} after a program set its own GIT_CONFIG_COUNT",
           not done.returncode and not marks, f"{sorted(marks)[:3]} {done.stderr[-300:]}")
+    # In newer Git, the switch of an event stops its hook file too. In older Git, such as 2.56.1, it
+    # stops only configured hooks.
+    fresh()
+    _, marks = execute(["/usr/bin/git", "-c", f"core.hooksPath={FILES}", "-c",
+                        "hook.pre-commit.enabled=false", "hook", "run", "pre-commit"])
+    runs = {"core.fsmonitor": True, "core.hooksPath": bool(marks)}
     # A variable of the caller against the options that the wrapper adds: the option wins.
     for key, value, arguments in (("core.fsmonitor", f"{BOX}/fsmonitor", ["status"]),
                                   ("core.hooksPath", str(FILES), COMMIT)):
@@ -407,13 +430,13 @@ def session():
             check(f"a variable of the caller sets {key}: {form}", not done.returncode
                   and bool(marks) == (form == "plain"), f"{sorted(marks)[:3]} {done.stderr[-300:]}")
         # The other way round is a limit: an option of the caller replaces the setting, whether it
-        # came from a variable or from the wrapper. The monitor then runs. Hook files stay off,
-        # because the switch of each event is still off, until an option turns an event on too.
+        # came from a variable or from the wrapper. The monitor then runs. Hook files run too, unless
+        # the switch of each event, which is still off, stops them in this Git.
         for form, program in (("plain", "/usr/bin/git"), ("wrapper", f"{WRAPPER}/git")):
             fresh()
             done, marks = execute([program, "-c", f"{key}={value}", *arguments], "work", SESSION)
             check(f"limit, session, {form}: an option that sets {key} replaces the setting",
-                  not done.returncode and bool(marks) == (key == "core.fsmonitor"),
+                  not done.returncode and bool(marks) == runs[key],
                   f"{sorted(marks)[:3]} {done.stderr[-300:]}")
     fresh()
     on = ["-c", f"core.hooksPath={FILES}", "-c", "hook.pre-commit.enabled=true"]
@@ -467,7 +490,8 @@ def other_git_first():
 
 
 def event_list():
-    """The same 29 names here, in both files, and in the documentation of this Git."""
+    """The same 29 names here, in both files, and in the documentation of this Git. The
+    documentation may lack an event that this Git does not know, but it may not have another."""
     for form, path in (("wrapper", f"{WRAPPER}/git"), ("env file", ENVFILE)):
         names = re.search(r"for gitnh_event in(.*?); do", pathlib.Path(path).read_text(), re.S)[1]
         check(f"{form}: the event list", names.replace("\\", " ").split() == EVENTS, names)
@@ -479,8 +503,8 @@ def event_list():
         print("skip: git help githooks is not available, so the event list is not compared with it")
         return
     documented = re.findall(r"^ {1,4}([a-z0-9-]+)$", section[1], re.M)
-    check("git help githooks has the same events", sorted(documented) == sorted(EVENTS),
-          set(documented) ^ set(EVENTS))
+    check("git help githooks has the same events", set(KNOWN) <= set(documented) <= set(EVENTS),
+          set(documented) ^ set(KNOWN))
 
 
 def head():
@@ -618,7 +642,7 @@ def refusal_line():
 def other_repositories():
     """Another repository is not checked. The event switches stop a hook there, with one limit."""
     for form, command, env in (("plain", ["/usr/bin/git"], ENV), wrapper()):
-        for event in EVENTS:
+        for event in KNOWN:
             fresh()
             append(RUN / "other/.git/config", configured(event))
             alias = f"alias.x=!cd ../other && git hook run --ignore-missing {event}"
@@ -635,12 +659,13 @@ def other_repositories():
 def receiving():
     """The receiving side of a push, started through git and through the wrapper. This needs
     core.hooksPath: a receive-report hook file ignores the event switch."""
+    wanted = {"pre-receive", "receive-report"} & set(KNOWN)
     for form, program in (("plain", "git"), ("wrapper", f"{WRAPPER}/git")):
         fresh(PLACES[0])
         done, marks = execute(["/usr/bin/git", "push", f"--receive-pack={program} receive-pack",
                                str(RUN / "remote"), "side:new"])
         events = {m[1] for m in marks if repository(m) == "remote"}
-        good = {"pre-receive", "receive-report"} <= events if form == "plain" else not events
+        good = wanted <= events if form == "plain" else not events
         check(f"receive-pack, {form}", good and not done.returncode, f"{events} {done.stderr}")
 
 
@@ -775,26 +800,37 @@ def check_fails():
 def no_here_document():
     """The shell cannot make the here-document that feeds the loop over the found settings, so the
     loop does not run. bash keeps a here-document that is larger than a pipe holds in a temporary
-    file. A file size limit of 0, with its signal ignored, makes that fail. The hook makes a
-    folder, which the limit allows. A hook that is named like the event keeps the switch of the
-    event from turning the other hook off, so a command that skips the check runs the hook."""
+    file. A file size limit of 0, with its signal ignored, makes that fail. dash never needs a file,
+    so there the loop runs and finds the settings. The hook makes a folder, which the limit allows.
+    A hook that is named like the event keeps the switch of the event from turning the other hook
+    off, so a command that skips the check runs the hook."""
     many = "".join(f'[hook "name{n:04}"]\n\tcommand = true\n' for n in range(4000))
     hook = (f'[hook "mine"]\n\tevent = pre-commit\n\tcommand = "mkdir {BOX}/ran"\n'
             '[hook "pre-commit"]\n\tcommand = true\n')
+
+    def limited(*command):
+        return subprocess.run(
+            command, cwd=RUN / "work", env=ENV, capture_output=True, text=True,
+            stdin=subprocess.DEVNULL, timeout=60, restore_signals=False,
+            preexec_fn=lambda: resource.setrlimit(resource.RLIMIT_FSIZE, (0, 0)))
+
+    fresh()
+    (BOX / "document").write_text("while read -r line; do echo read; done <<END\n"
+                                  + "x" * 200000 + "\nEND\n")
+    made = limited("/bin/sh", str(BOX / "document")).stdout == "read\n"
+    reason = ("the configuration sets a hook: local\thook.name0000.command." if made
+              else "cannot check the configuration.")
     for form, program in (("plain", "/usr/bin/git"), ("wrapper", f"{WRAPPER}/git")):
         fresh()
         append(RUN / "work/.git/config", many + hook)
         shutil.rmtree(BOX / "ran", ignore_errors=True)
-        done = subprocess.run(
-            [program, "hook", "run", "pre-commit"], cwd=RUN / "work", env=ENV, capture_output=True,
-            text=True, stdin=subprocess.DEVNULL, timeout=60, restore_signals=False,
-            preexec_fn=lambda: resource.setrlimit(resource.RLIMIT_FSIZE, (0, 0)))
+        done = limited(program, "hook", "run", "pre-commit")
         ran = (BOX / "ran").exists()
         if form == "plain":
             check("no here-document: plain runs the hook", ran and not done.returncode, done.stderr)
         else:
             check(f"no here-document: {form} refuses", done.returncode == 125 and not ran
-                  and done.stderr.endswith(": refused: cannot check the configuration." + TAIL),
+                  and done.stderr.endswith(f": refused: {reason}" + TAIL),
                   f"{done.returncode} ran={ran} {done.stderr[-300:]}")
 
 
@@ -878,6 +914,7 @@ def github_cli():
 
 try:
     build()
+    known_events()
     env_file()
     before_each_command()
     event_list()
