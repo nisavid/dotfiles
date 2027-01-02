@@ -100,20 +100,10 @@ def check_system_git(root: Path, git_path: str = GIT_BINARY) -> tuple[bool, str]
     return True, raw
 
 
-def stage_chezmoi_fixture(root: Path) -> tuple[Path, Path, Path, dict[str, str], list[str]]:
-    """Build a minimal chezmoi source fixture containing only .chezmoiignore and git-hooks-off."""
-    source = root / "source"
-    destination = root / "home"
+def chezmoi_runtime(root: Path, source: Path, destination: Path) -> tuple[Path, dict[str, str], list[str]]:
+    """Build isolated chezmoi config, cache, state paths, env, and base CLI args."""
     runtime = root / "runtime"
-    source.mkdir()
-    destination.mkdir(mode=0o700)
-    runtime.mkdir()
-
-    shutil.copy2(IGNORE_TEMPLATE, source / ".chezmoiignore")
-    target_source = source / "private_dot_local/private_share/private_git-hooks-off"
-    target_source.parent.mkdir(parents=True)
-    shutil.copytree(SOURCE_DIR, target_source)
-
+    runtime.mkdir(exist_ok=True)
     config = runtime / "chezmoi.toml"
     config.touch()
     env = isolated_env(root) | {
@@ -138,19 +128,41 @@ def stage_chezmoi_fixture(root: Path) -> tuple[Path, Path, Path, dict[str, str],
         str(runtime / "state.boltdb"),
         "--no-tty",
     ]
+    return config, env, args
+
+
+def stage_chezmoi_fixture(root: Path) -> tuple[Path, Path, Path, dict[str, str], list[str]]:
+    """Build a minimal chezmoi source fixture containing only .chezmoiignore and git-hooks-off."""
+    source = root / "source"
+    destination = root / "home"
+    source.mkdir()
+    destination.mkdir(mode=0o700)
+
+    shutil.copy2(IGNORE_TEMPLATE, source / ".chezmoiignore")
+    target_source = source / "private_dot_local/private_share/private_git-hooks-off"
+    target_source.parent.mkdir(parents=True)
+    shutil.copytree(SOURCE_DIR, target_source)
+
+    config, env, args = chezmoi_runtime(root, source, destination)
     return source, destination, config, env, args
 
 
 def render_template(template_bytes: bytes, home_dir: str, os_name: str = "linux") -> subprocess.CompletedProcess[bytes]:
     """Render template bytes through chezmoi with overridden homeDir and os."""
     data = json.dumps({"chezmoi": {"homeDir": home_dir, "os": os_name}})
-    return subprocess.run(
-        ["chezmoi", "-S", str(HOME_SOURCE), "execute-template", "--override-data", data],
-        input=template_bytes,
-        capture_output=True,
-        check=False,
-        timeout=30,
-    )
+    with tempfile.TemporaryDirectory() as tmp:
+        root = Path(tmp).resolve()
+        destination = root / "home"
+        destination.mkdir(mode=0o700)
+        _, env, args = chezmoi_runtime(root, HOME_SOURCE, destination)
+        return subprocess.run(
+            [*args, "execute-template", "--override-data", data],
+            env=env,
+            input=template_bytes,
+            capture_output=True,
+            check=False,
+            timeout=30,
+        )
 
 
 class GitHooksOffDeploymentTests(unittest.TestCase):
@@ -159,7 +171,11 @@ class GitHooksOffDeploymentTests(unittest.TestCase):
             with self.subTest(path=str(path.relative_to(ROOT))):
                 self.assertTrue(path.is_file() and not path.is_symlink())
                 mode = stat.S_IMODE(path.lstat().st_mode)
-                self.assertEqual(mode, 0o644)
+                self.assertEqual(mode & 0o111, 0)
+        # Chezmoi derives the installed wrapper's execute bit from the `executable_`
+        # filename prefix; the source files in this repo have no execute bit set.
+        self.assertIn("executable_", WRAPPER_SOURCE.name)
+        self.assertNotIn("executable_", ENV_TEMPLATE.name)
         self.assertEqual(list(WRAPPER_SOURCE.parent.iterdir()), [WRAPPER_SOURCE])
         syntax = subprocess.run(
             ["/bin/sh", "-n", str(WRAPPER_SOURCE)],
@@ -175,8 +191,11 @@ class GitHooksOffDeploymentTests(unittest.TestCase):
             with self.subTest(umask=oct(umask_value)), tempfile.TemporaryDirectory() as tmp:
                 root = Path(tmp).resolve()
                 _, destination, _, env, args = stage_chezmoi_fixture(root)
-                # Pre-create .local/share with permissive group-write bits to verify
-                # chezmoi tightens existing parent directories too.
+                # Pre-create .local and .local/share with wider modes to verify the
+                # private_ source attributes apply 0700 in this minimal fixture.
+                # A full apply of this repository runs run_before_save-acl.sh and
+                # run_after_restore-acl.sh, which restore earlier modes of existing
+                # directories.
                 share = destination / ".local/share"
                 share.mkdir(parents=True)
                 os.chmod(destination / ".local", 0o755)
@@ -495,6 +514,10 @@ class GitHooksOffDeploymentTests(unittest.TestCase):
                 f"hooks-off-v1.test.py failed (exit {completed.returncode}):\n"
                 f"STDOUT:\n{completed.stdout}\nSTDERR:\n{completed.stderr}",
             )
+            stdout_lines = [line for line in completed.stdout.splitlines() if line.strip()]
+            for index, line in enumerate(stdout_lines):
+                if line.startswith("skip:") or index == len(stdout_lines) - 1:
+                    print(line, file=sys.stderr, flush=True)
 
 
 if __name__ == "__main__":

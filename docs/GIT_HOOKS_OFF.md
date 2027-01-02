@@ -42,15 +42,18 @@ exiting with status `125`—when:
 
 ### Environment file (`hooks-off-env-v1.sh`)
 
-`hooks-off-env-v1.sh` is a `bash` and `zsh` snippet (for example, named by
-`CLAUDE_ENV_FILE` in Claude Code) that:
+`hooks-off-env-v1.sh` is a `bash` and `zsh` snippet. Each time it is sourced,
+it:
 
 1. prepends `~/.local/share/git-hooks-off/path-v1` to `PATH`;
 2. exports the same 31 settings as `GIT_CONFIG_COUNT` / `GIT_CONFIG_KEY_*` /
    `GIT_CONFIG_VALUE_*` variables while preserving any existing caller entries
    and reusing its own slice (`GITNH_ENV_BASE`) on repeated runs; and
 3. runs `path-v1/git --version` so any refusal line for the current directory
-   appears before each shell command.
+   appears.
+
+Claude Code sources it before each shell command when `CLAUDE_ENV_FILE` names
+it.
 
 If `command -v git` does not resolve to `path-v1/git` after updating `PATH`, it
 skips the `--version` check and prints a `git (hooks off): WARNING` line to
@@ -76,17 +79,26 @@ The wrapper is active when the first command prints
 - Linux and `/usr/bin/git` 2.55.0 or later (Git 2.31.0+ reads
   `GIT_CONFIG_COUNT`; Git 2.55.0+ adds `hook.<event>.enabled`).
 - Only the owning user and root may have write permission on the wrapper, its
-  directory, every ancestor directory, and the environment file.
+  directory, every ancestor directory, and the environment file. After
+  applying, check that `~`, `~/.local`, `~/.local/share`, and the installed
+  folders are not writable by group or others. An apply keeps the earlier mode
+  of a folder that already existed.
 - The wrapper directory holds only `git` and has an absolute path with no
   spaces and no trailing slash.
 
 ## Where it does not work
+
+The header comments of `path-v1/git` and `hooks-off-env-v1.sh` hold the full
+list of limits.
 
 - **Non-Linux platforms and older Git:** neither file deploys on macOS, and
   `path-v1/git` refuses to run when `/usr/bin/git` is older than 2.55.0.
 - **Git started outside the shell:** Git processes launched directly by Claude
   Code or the Claude desktop app itself (such as worktree creation) are not
   covered.
+- **Unloaded environment file:** a shell or session that never loaded
+  `hooks-off-env-v1.sh` gives no warning. Only running the check above shows
+  it.
 - **Future Git hook events:** Git newer than 2.98.0 may add hook events absent
   from the wrapper's 29-event list.
 - **Other repositories and newly created repositories:** submodules, other

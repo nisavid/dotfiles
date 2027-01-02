@@ -862,12 +862,13 @@ def github_cli():
         print("skip: gh or a network namespace is not available")
         return
     gist = "0123456789abcdef0123456789abcdef"
+    made_up = "made-up"
     for form, env in (("plain", ENV), ("wrapper", WRAPPED)):
         fresh()
         shutil.copytree(FILES, BOX / "template/hooks", dirs_exist_ok=True)
         append(BOX / "global", f'[url "{RUN}/remote"]\n\tinsteadOf = '
                f"https://gist.github.com/{gist}.git\n")
-        env = dict(env, GH_TOKEN="made-up", GH_CONFIG_DIR=str(BOX / "gh"), GH_PROMPT_DISABLED="1",
+        env = dict(env, GH_TOKEN=made_up, GH_CONFIG_DIR=str(BOX / "gh"), GH_PROMPT_DISABLED="1",
                    GH_NO_UPDATE_NOTIFIER="1", GH_TELEMETRY="0")
         done, marks = execute([unshare, "-rn", gh, "gist", "clone", gist, "new"], ".", env)
         check(f"gh gist clone, {form}", bool(marks) == (form == "plain") and not done.returncode
