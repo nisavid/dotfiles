@@ -1264,8 +1264,8 @@ strict form, `secret-exec firecrawl -- firecrawl-axi`, fails there.
 - It confines the key to one process. It does not make the key unreadable to
   other commands by other routes.
 - Codex's behavior was read from its source and documentation, and the test
-  checks decisions with the installed Codex. A check in a real Codex session
-  establishes the rest, and is not part of the test.
+  checks decisions only with a Codex that `CODEX_BIN` names. A check in a real
+  Codex session establishes the rest, and is not part of the test.
 
 ## Validation
 
