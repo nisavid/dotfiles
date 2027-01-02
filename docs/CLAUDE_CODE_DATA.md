@@ -7,8 +7,9 @@ sweep deletes them. The managed settings set that period to ten years (#650,
 `claude-data-disk-check` shows how much there is, by kind, and warns when the
 home filesystem runs low (#663). `claude-helper-transcripts`
 [compresses old helper-agent transcripts in place](#compress-old-helper-transcripts)
-when you run it (#737). Nothing in this repository moves old data off the
-host.
+when you run it (#737). Moving old data off the host is a separate
+procedure, still a draft awaiting the owner's approval:
+[Archiving old Claude Code data](agents/claude-data-archive.md).
 
 chezmoi installs the check as `~/.local/bin/claude-data-disk-check` on Linux
 and macOS. On Linux, a user timer also runs it daily and shows a desktop
