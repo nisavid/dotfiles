@@ -256,6 +256,7 @@ group_age_admission() {
     python3 -B -m unittest -v tests.test_age_admission_provider_fixture
   python3 -B -m unittest -v tests.test_age_admission_recovery_preimage
   python3 -B -m unittest -v tests.test_age_admission_procedure
+  python3 -B -m unittest -v tests.test_age_admission_records
   REQUIRE_AGE_TOOLING=1 \
     python3 -m unittest tests/test_privacy_age_admission.py
   REQUIRE_AGE_TOOLING=1 \
@@ -299,8 +300,10 @@ main() {
       # Groups run as separate CI jobs, so each one sets these up itself.
       # Deployment fixtures assert modes created with these public defaults.
       umask 022
-      # A runner's checkout umask can leave this reviewed source group-writable.
-      chmod 0755 scripts/provision-age-admission-signer
+      # A runner's checkout umask can leave this reviewed source group-writable
+      # or owner-only. Normalize to 0755 when executable (0644 when not) so a
+      # missing executable bit still fails the records test.
+      chmod u=rwX,go=rX scripts/provision-age-admission-signer
       "group_${group//-/_}"
       return
     fi
