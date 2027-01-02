@@ -33,25 +33,82 @@ record must state all of these value-free facts:
 - the accepted public signer fingerprint and the source/test results; and
 - the admission-specific live-provider qualification result.
 
-The latest reviewed-source record is the newest such record. Each record is
-published on the issue that tracked its reviewed change and states those facts
-for a complete `issue286-reviewed-source-manifest/v1` manifest at its reviewed
-commit, so the latest record is self-contained. Records are published, oldest
-first, on issue #286 (the original record, for reviewed commit
-`c5a6c972fbb7fac213b0bdcd2ad820275866bfc5`) and issue
-[#370](https://github.com/nisavid/dotfiles/issues/370) (the generalized
-recovery collector, recorded once that change merges). Take every reviewed
-operating input below from the latest record.
+The latest reviewed-source record is the one published on the pull request that
+last changed any of the 14 manifest paths on `main`. Each record states those
+facts for a complete `issue286-reviewed-source-manifest/v1` manifest at its
+reviewed commit, so the latest record is self-contained. When several pull
+requests that change manifest paths merge back to back, one record on the last
+of them covers all of them, and no receipt is signed in between.
+
+The 14 manifest entries (path, Git mode, and raw-blob SHA-256 from the latest
+record, without its commit ID) are committed beside this procedure in
+`docs/secret-injection/age-admission-reviewed-source-entries.json`. A test in
+the `age-admission` group checks the working tree and the provisioning helper's
+path set against that file, so changing a manifest path without updating it
+fails the suite and signals that a fresh reviewed-source record is owed.
+
+With `origin/main` up to date, find the pull request that owns the latest
+record (reading the path list from `origin/main`, not from the working tree).
+The lookup needs a full (non-shallow) history:
+
+```zsh
+if ! is_shallow=$(git rev-parse --is-shallow-repository) ||
+  [[ "$is_shallow" != false ]]; then
+  print -u2 -- 'reviewed-source lookup needs a full (non-shallow) history'
+  return 1
+else
+  manifest_paths=("${(@f)$(
+    git cat-file blob \
+      origin/main:docs/secret-injection/age-admission-reviewed-source-entries.json |
+      jq -er '.entries[].path'
+  )}")
+  test -n "${manifest_paths[1]:-}"
+  last_manifest_commit=$(
+    git log -n 1 --format=%H origin/main -- "${manifest_paths[@]}"
+  )
+  test -n "$last_manifest_commit"
+  gh api "repos/nisavid/dotfiles/commits/$last_manifest_commit/pulls" \
+    --jq '.[] | {number, html_url, merge_commit_sha}'
+fi
+```
+
+On that pull request, the reviewed-source record is the comment headed
+`## Reviewed source for routine owner admission` that names the reviewed source
+commit (and its merge commit), includes the canonical 14-entry
+`issue286-reviewed-source-manifest/v1` JSON block and its SHA-256, states the
+accepted signer fingerprint and source/test results, and gives or carries
+forward the admission-specific live-provider qualification. Updating the "As of
+this revision" link below is part of publishing a record. Any later live
+requalification for a newer `pass-cli` build (when no manifest path changed) is
+published as a reply comment under that record on the same pull request;
+merging the update to
+`docs/secret-injection/age-admission-qualified-pass-cli.json` to `main` is part
+of finishing that qualification.
+
+As of this revision, the current record is
+[the #584 record](https://github.com/nisavid/dotfiles/pull/584#issuecomment-7183256634);
+the lookup command above is authoritative and wins if a newer pull request has
+changed any of the 14 manifest paths on `main`.
+If the lookup command returns more than one pull request, take the one whose
+merge commit (`merge_commit_sha`) is `$last_manifest_commit` (the commit the
+lookup found). If the command returns no pull request (or none with that merge
+commit), or the pull request it returns has no reviewed-source record yet,
+there is no current record and routine signing stops until one is published.
+Take every reviewed operating input below from the latest record and the latest
+live qualification published under it.
 
 A consumer must use that published source revision, not a mutable branch or a
 locally edited copy, and must require its reviewed adapter blob to equal the
 blob in the current trusted base. This remains valid across a squash merge,
 which publishes the reviewed bytes under a different commit topology. A change
-to the adapter, readiness route, receipt creator, integrity gate, trusted
-wrapper, provider behavior, or accepted signer makes the affected review and
-evidence stale. Stable Proton Pass share and item IDs are private operation
-inputs; do not put them in this document, a pull request, or a public issue
-comment.
+to any of the 14 manifest paths, provider behavior, or the accepted signer
+makes the affected review and evidence stale; changing any manifest path
+requires updating `docs/secret-injection/age-admission-reviewed-source-entries.json`,
+publishing a fresh reviewed-source record on that pull request (or on the last
+pull request of a back-to-back series, with no receipt signed in between), and
+updating the "As of this revision" link above. Stable
+Proton Pass share and item IDs are private operation inputs; do not put them in
+this document, a pull request, or a public issue comment.
 
 The provider-free classifier is part of both the trusted wrapper and receipt
 creator. Any revision that adds or changes it requires fresh wrapper and
@@ -109,11 +166,60 @@ Before the provider-free preflight:
 1. The task names one pull request and authorizes transition classification
    plus receipt creation if required. Routine signing on a qualified trusted
    host does not require a key passphrase, owner confirmation, or YubiKey touch.
-2. The latest reviewed-source record identifies the reviewed published source
-   revision and the current adapter, trusted-wrapper, and creator digests.
+2. The latest reviewed-source record (found by the rule above; if there is no
+   current record, stop) identifies the reviewed published source revision
+   (`PROCEDURE_REVISION`) and the current adapter, trusted-wrapper, and creator
+   digests. After a squash merge, that reviewed commit is not part of `main`,
+   so every trusted base checkout needs it in its object database before the
+   preflight—not only a standalone clone (a linked `git worktree` checkout has
+   the commit only if its main repository happened to fetch it). Fetch it into
+   `TRUSTED_MAIN_CHECKOUT` (the dedicated clean trusted base checkout from
+   entry condition 3) by its full 40-character lowercase commit ID
+   (`PROCEDURE_REVISION`, from the latest reviewed-source record—never a
+   shortened ID) without touching `HEAD`, the index, or the working tree so the
+   checkout stays clean, and verify that the commit is present. If GitHub
+   refuses a fetch by commit ID, fetch `refs/pull/$RECORD_PR_NUMBER/head`
+   (where `RECORD_PR_NUMBER` is the pull request `number` returned by the
+   lookup command in "Bind the procedure to reviewed source", not the candidate
+   `PR_NUMBER`) and run the same check on `PROCEDURE_REVISION`. A failed check
+   stops the run before the preflight:
+
+   ```zsh
+   set -euo pipefail
+   : "${TRUSTED_MAIN_CHECKOUT:?set the trusted main checkout}"
+   : "${PROCEDURE_REVISION:?set the full 40-character commit ID from the latest reviewed-source record}"
+   : "${RECORD_PR_NUMBER:?set the pull request number returned by the reviewed-source lookup}"
+
+   [[ ${#PROCEDURE_REVISION} -eq 40 && $PROCEDURE_REVISION != *[^0-9a-f]* ]]
+   [[ $RECORD_PR_NUMBER == [1-9]* && $RECORD_PR_NUMBER != *[^0-9]* ]]
+
+   if ! git -C "$TRUSTED_MAIN_CHECKOUT" cat-file -e \
+     "${PROCEDURE_REVISION}^{commit}" 2>/dev/null; then
+     if ! git -C "$TRUSTED_MAIN_CHECKOUT" fetch --no-tags origin \
+       "$PROCEDURE_REVISION"; then
+       git -C "$TRUSTED_MAIN_CHECKOUT" fetch --no-tags origin \
+         "refs/pull/$RECORD_PR_NUMBER/head"
+     fi
+   fi
+   git -C "$TRUSTED_MAIN_CHECKOUT" cat-file -e \
+     "${PROCEDURE_REVISION}^{commit}"
+   ```
+
 3. The pull request is open against `main`; its current base and head commits
-   are frozen for this run and are present in clean local checkouts. The trusted
-   creator checks tracked, untracked, and ignored entries itself.
+   are frozen for this run. Base and head are each a dedicated clean checkout
+   at the frozen commit; the primary checkout is never used. Both a linked
+   `git worktree` checkout and a standalone clone are accepted: on 2027-01-01
+   the provider-free preflight, run at base `386d4cae` with a protected change,
+   answered `required` both ways. A standalone candidate clone must have the
+   candidate pull request's head fetched
+   (`git -C "$CANDIDATE_CHECKOUT" fetch --no-tags origin
+   "refs/pull/$PR_NUMBER/head"`) before checking out the frozen head commit
+   (`HEAD_COMMIT`) cleanly. Create both checkouts with ordinary file modes
+   (`umask 022`): the wrapper requires its live launcher
+   (`scripts/create-age-admission-receipt`) to be mode `0755`, and with
+   checkouts made under `umask 077` it rejected both kinds before classifying
+   anything. The trusted creator checks tracked, untracked, and ignored entries
+   itself.
 4. The trusted base contains the activation sentinel, reviewed trusted wrapper,
    creator, integrity classifier, and existing v1 verifier.
 5. A new mode-`0700` operation directory can be kept outside both checkouts.
@@ -128,9 +234,26 @@ Only the exact pair exit `0` and `required\n` permits the provider phase. Before
 that phase:
 
 1. Admission-specific live-provider qualification has passed on the current
-   enrollment. Source fixtures alone are not production qualification.
-2. The trusted base contains the accepted public key and reviewed adapter
-   source in addition to the preflight paths above.
+   enrollment and on the installed `pass-cli` executable. Source fixtures alone
+   are not production qualification. Run
+   `python3 -I -B -S "$TRUSTED_MAIN_CHECKOUT/scripts/check-age-admission-pass-cli"`
+   from the trusted base checkout (using `-I -B -S` so no `__pycache__` or
+   other file is written into that checkout). The script reads
+   `docs/secret-injection/age-admission-qualified-pass-cli.json` from that
+   trusted base checkout (which must remain clean, at the frozen base commit,
+   and equal to `main`) and compares the resolved `pass-cli` executable's
+   SHA-256 and `pass-cli --version` output against its `routine` entry. If it
+   exits nonzero (mismatch, missing client, unreadable data, or timeout),
+   routine signing is blocked. To unblock routine signing when the installed
+   `pass-cli` differs from the recorded build: repeat the admission-specific
+   live qualification on it, publish the result as a reply under the latest
+   reviewed-source record, merge the update to
+   `docs/secret-injection/age-admission-qualified-pass-cli.json` to `main`,
+   bring the pull request onto the new `main`, freeze the base and head commits
+   again in clean checkouts, and restart from the preflight.
+2. The trusted base contains the accepted public key and the reviewed adapter
+   source in addition to the preflight paths and the `PROCEDURE_REVISION`
+   commit verified in entry condition 2 above.
 3. The machine-local age identity is a mode-`0600` regular file outside both
    checkouts, and `AGE_TOOLING_DIRECTORY` selects checksum-verified age v1.3.1
    tools outside both checkouts.
@@ -146,7 +269,10 @@ that phase:
 ### Freeze and verify the exact transition
 
 Set only the inputs needed to classify the transition from the latest
-reviewed-source record and fresh pull-request state:
+reviewed-source record and fresh pull-request state. `TRUSTED_MAIN_CHECKOUT`
+and `CANDIDATE_CHECKOUT` are the dedicated clean checkouts prepared under the
+entry conditions above (with `PROCEDURE_REVISION` already fetched into
+`TRUSTED_MAIN_CHECKOUT` per entry condition 2):
 
 ```zsh
 set -euo pipefail
@@ -310,11 +436,17 @@ else
 fi
 ```
 
-Only after the exact `required` result, load the private provider binding and
-signing inputs. Bind the installed adapter to the reviewed published bytes and
-require the trusted base to carry the same source blob:
+Only after the exact `required` result, check that the installed `pass-cli`
+matches the routine qualification recorded in the trusted base checkout
+without writing bytecode or any other file into that checkout, load the
+private provider binding and signing inputs, bind the installed adapter to the
+reviewed published bytes at `PROCEDURE_REVISION` (fetched in entry condition
+2), and require the trusted base to carry the same source blob:
 
 ```zsh
+python3 -I -B -S \
+  "$TRUSTED_MAIN_CHECKOUT/scripts/check-age-admission-pass-cli"
+
 : "${PROCEDURE_REVISION:?set the revision from the latest reviewed-source record}"
 : "${REVIEWED_ADAPTER_SHA256:?set the reviewed adapter SHA-256}"
 : "${PROTON_PASS_SHARE_ID:?set the private stable share ID}"
@@ -499,7 +631,9 @@ checksum-bound age 1.3.1 archive. It accepts no provider, session, credential,
 private-key, GitHub, base/head, remote, or real-transition input.
 
 The canonical `issue286-reviewed-source-manifest/v1` contains exactly these 14
-sorted paths and each path's Git mode and raw-blob SHA-256:
+sorted paths and each path's Git mode and raw-blob SHA-256 (committed without
+the commit ID in
+`docs/secret-injection/age-admission-reviewed-source-entries.json`):
 
 ```text
 home/private_dot_local/bin/executable_proton-pass-age-admission

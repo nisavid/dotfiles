@@ -632,4 +632,21 @@ for broken in "${end_files[@]}"; do
 done
 restore_files "${end_files[@]}"
 
+# main() normalizes checkout umask modes on scripts/provision-age-admission-signer
+# (fixing group-writable and owner-only runner checkouts) without restoring the
+# executable bit if a change drops it.
+provisioner_mode() {
+  stat -c '%a' "$1" 2>/dev/null || stat -f '%Lp' "$1"
+}
+job_provisioner=$scratch/job/scripts/provision-age-admission-signer
+for start_mode expected_mode in 0700 755 0750 755 0775 755 0755 755 0644 644 0664 644 0600 644; do
+  chmod "$start_mode" "$job_provisioner"
+  output=$(job_bash 'group_zsh_deployment() { :; }; main zsh-deployment') ||
+    fail "scripts/ci-test-group main() failed on $start_mode provisioner:"$'\n'"$output"
+  actual_mode=$(provisioner_mode "$job_provisioner")
+  [[ $actual_mode == "$expected_mode" ]] ||
+    fail "scripts/ci-test-group main() on $start_mode provisioner must leave mode $expected_mode, got $actual_mode"
+done
+chmod 0755 "$job_provisioner"
+
 print -r -- 'ci test group checks passed'

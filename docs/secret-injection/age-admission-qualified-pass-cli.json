@@ -1,0 +1,9 @@
+{
+  "routine": {
+    "date": "2026-12-25",
+    "executable_sha256": "f8d6993576a117af9b4af3599fffc84021175957dfc7fee837ce4b976bda0feb",
+    "qualification_url": "https://github.com/nisavid/dotfiles/pull/584#issuecomment-8077174435",
+    "version_stdout": "Proton Pass CLI 2.8.2 (281af0b)\n"
+  },
+  "schema": "age-admission-qualified-pass-cli/v1"
+}

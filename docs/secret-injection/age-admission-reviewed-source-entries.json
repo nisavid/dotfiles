@@ -1,0 +1,75 @@
+{
+  "entries": [
+    {
+      "mode": "100644",
+      "path": "home/private_dot_local/bin/executable_proton-pass-age-admission",
+      "sha256": "5c44cdcad891a3ebe391a96d918bf9b1fbdeff48b2cbcfc99ea81620acc6c2ed"
+    },
+    {
+      "mode": "100755",
+      "path": "home/private_dot_local/bin/executable_proton-pass-ensure-ready",
+      "sha256": "6872f9c756a6a7a462bae6dc0dc8df6f72b890454d133a3ed143014974724794"
+    },
+    {
+      "mode": "100644",
+      "path": "home/private_dot_local/bin/executable_secret-exec-native-store",
+      "sha256": "4f1b8ddb79e6a6796132a14e1ad77ca3d8b5c619fd03e205e16c38469a0d6e8e"
+    },
+    {
+      "mode": "100755",
+      "path": "scripts/admit-age-envelopes",
+      "sha256": "49b61eba489c09c653cb033d50c5f7029c20ecc15ed9b69498173c02ca941fe7"
+    },
+    {
+      "mode": "100644",
+      "path": "scripts/agent_equipment_public_data.py",
+      "sha256": "8b896e011ebf82a61ed457a07a3a13bd6b4b80d98537de99ed13f4363591ce4d"
+    },
+    {
+      "mode": "100755",
+      "path": "scripts/build-age-admission-provider-fixture",
+      "sha256": "3a1076c1908761ebb08a00a2d8ab017d50d9305b7ad1e88b8efca54d50878e95"
+    },
+    {
+      "mode": "100755",
+      "path": "scripts/create-age-admission-receipt",
+      "sha256": "241f301c26e06cb4c25fa3aefd746ac8a18fe1988c024aafa9f94f35efcdd777"
+    },
+    {
+      "mode": "100755",
+      "path": "scripts/prepare-age-admission-recovery-preimage",
+      "sha256": "ae8733f5e3e9ffb2fb94e8250335625dc017c2330e351578bf76b681e4d97eef"
+    },
+    {
+      "mode": "100755",
+      "path": "scripts/privacy-scan",
+      "sha256": "61545e3530ea5fdfcf2fe0743dd03e6095bdc04f7dcb1d30c172467b1eba067d"
+    },
+    {
+      "mode": "100644",
+      "path": "scripts/privacy_age_admission.py",
+      "sha256": "84b18959d19d99bad2e6cbdb7ceac159d5a53b7df0645eda1909c4cdecbe9a3e"
+    },
+    {
+      "mode": "100644",
+      "path": "scripts/privacy_age_envelopes.py",
+      "sha256": "41c00fb57c338e5eef4bd567cb2a31b303867099ccdd9af5498965f919c4d766"
+    },
+    {
+      "mode": "100755",
+      "path": "scripts/privacy_age_integrity_gate.py",
+      "sha256": "f43d5cafe489f00f0508ad13d66e06046fb26822af839515764b3b39cd568477"
+    },
+    {
+      "mode": "100755",
+      "path": "scripts/provision-age-admission-signer",
+      "sha256": "3b46e5c4bd7d60b668fdef6f9aa25472c72f38a1e777df05d7cee52abaad18c5"
+    },
+    {
+      "mode": "100755",
+      "path": "scripts/run-trusted-age-admission",
+      "sha256": "30bb24bd2fe9735ebbcecb2e21bc36a9f7bef7f189a7f7072982723e069b79e2"
+    }
+  ],
+  "schema": "age-admission-reviewed-source-entries/v1"
+}
