@@ -694,6 +694,8 @@ temporary identities, encrypted synthetic inputs, and isolated destinations.
 
 Back up `~/.config/age/key.txt` in a password manager or offline encrypted store. There is no password fallback. Losing every copy makes the ciphertext unrecoverable.
 
+A backup check compares the public age recipient committed in the repository's chezmoi configuration template with two public recipients: the one derived from the stored copy and the one derived from the identity in use. The last check was on 2027-01-01, and both matched the committed recipient. The owner keeps a private record of where the stored copy is. Repeat the check after any identity or recipient change, and update the date.
+
 On a new machine:
 
 1. Install age and chezmoi.
