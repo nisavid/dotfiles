@@ -1,0 +1,26 @@
+# Example settings for disk-space-warning. All paths, folder names, and
+# threshold numbers below are examples only — choose mount points, folders, and
+# values for your own machine, and save the file at:
+#   ~/.config/disk-space-warning/config.toml
+#
+# Sizes use GB, GiB, TB, or TiB (for example "50 GiB" or "100 GB"). Each
+# [[disk]] entry needs either warn_free with rearm_free, or warn_used_percent
+# with rearm_used_percent.
+
+# Time limit for finding recently changed folders, in seconds for each disk.
+look_seconds = 60
+
+[[disk]]
+name = "Example data volume"
+path = "/mnt/example-data"
+warn_free = ["50 GiB", "25 GiB"]
+rearm_free = "60 GiB"
+# Folders to search when this disk warns. Their names go only into the report.
+look_in = ["/mnt/example-data/projects", "/mnt/example-data/cache"]
+
+[[disk]]
+name = "Example scratch volume"
+path = "/mnt/example-scratch"
+warn_used_percent = [75, 85]
+rearm_used_percent = 70
+look_in = ["/mnt/example-scratch/builds"]

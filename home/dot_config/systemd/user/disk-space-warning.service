@@ -1,0 +1,13 @@
+[Unit]
+Description=Warn when a disk is running out of space
+ConditionPathExists=%h/.config/disk-space-warning/config.toml
+
+[Service]
+Type=oneshot
+ExecStart=/usr/bin/python3 -I "%h/.local/bin/disk-space-warning"
+Nice=19
+IOSchedulingClass=idle
+MemoryMax=512M
+TimeoutStartSec=5min
+# It runs every minute, so keep only real problems in the log.
+LogLevelMax=warning

@@ -1,0 +1,12 @@
+[Unit]
+Description=Check free disk space every minute
+# The warning is a desktop notification, so this runs with the desktop session.
+PartOf=graphical-session.target
+ConditionPathExists=%h/.config/disk-space-warning/config.toml
+
+[Timer]
+OnCalendar=minutely
+AccuracySec=10s
+
+[Install]
+WantedBy=graphical-session.target

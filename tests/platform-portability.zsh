@@ -538,6 +538,7 @@ typeset -a darwin_only_patterns=(
   '.local/bin/claude-data-disk-check-notify'
   '.local/bin/claude-display2-link'
   '.local/bin/cmake'
+  '.local/bin/disk-space-warning'
   '.local/bin/github-rate-limit'
   '.local/bin/makepkg'
   '.local/bin/memory-telemetry'
@@ -547,6 +548,7 @@ typeset -a darwin_only_patterns=(
   '.local/lib/builds-slice'
   'enable-claude-display2-sway.sh'
   'start-claude-data-disk-check.sh'
+  'start-disk-space-warning.sh'
 )
 
 for pattern in $darwin_only_patterns; do
@@ -748,11 +750,14 @@ expected_linux_source_inventory=$(
     'dot_config/systemd/user/claude-display2-sway.service' \
     'dot_config/systemd/user/codex-usage-safeguard.service.tmpl' \
     'dot_config/systemd/user/default.target.wants/symlink_memory-telemetry.service' \
+    'dot_config/systemd/user/disk-space-warning.service' \
+    'dot_config/systemd/user/disk-space-warning.timer' \
     'dot_config/systemd/user/drkonqi-coredump-cleanup.timer.d/10-ordering.conf' \
     'dot_config/systemd/user/drkonqi-sentry-postman.path.d/10-ordering.conf' \
     'dot_config/systemd/user/github-rate-limit.service' \
     'dot_config/systemd/user/github-rate-limit.timer' \
     'dot_config/systemd/user/graphical-session.target.wants/symlink_claude-data-disk-check.timer' \
+    'dot_config/systemd/user/graphical-session.target.wants/symlink_disk-space-warning.timer' \
     'dot_config/systemd/user/graphical-session.target.wants/symlink_ydotool.service' \
     'dot_config/systemd/user/kde-baloo.service.d/10-display-ready.conf' \
     'dot_config/systemd/user/memory-telemetry.service' \
