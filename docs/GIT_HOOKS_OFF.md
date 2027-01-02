@@ -129,3 +129,5 @@ list of limits.
   askpass helpers, pagers, editors, signing programs, external diff/textconv/
   merge drivers, remote helpers, `!` aliases, `!` submodule update commands,
   `uploadpack.packObjectsHook`, and `gc.recentObjectsHook`.
+- **Not tested:** the Claude desktop app, and `CLAUDE_ENV_FILE` set in Claude
+  Code's settings.
