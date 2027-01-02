@@ -489,7 +489,7 @@ class TestManifestAndSourceInventory(unittest.TestCase):
             # PR #715 / #726 lock updated for #734 (Review Before Shipping -> Review Rigor) with approval.
             (
                 ROOT / "docs/agents/dependabot-and-outside-pull-requests.md",
-                "b8341a46875b1203ad38d34d29562182dac47298509a6cb6633cf23e71a70799",
+                "4580a43680a48863d96c10b1cbe8671c501c47b60c3036aab8885c03f98417d3",
             ),
             # #683 locked Provingkit core principle partial (from provingkit@10817ad4) verbatim.
             (

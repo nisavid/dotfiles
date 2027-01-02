@@ -1,6 +1,6 @@
 # Dependabot And Outside Pull Requests
 
-How the agents responsible for one of the human operator's repositories approve and merge a pull request from Dependabot or from an outside contributor. The human operator is the person these agents act for, never an agent that directs another agent's work. "Required hosted review" means a completed review of the current head by a review app, where the operator's rules require one before a merge. An approving review counts only if it was submitted after the pull request's last push, timed by the head repository's activity list, not by a commit's date: GitHub can move an older approval onto a new head whose diff is unchanged, so the commit it is shown under is not proof.
+How the agents responsible for one of the human operator's repositories approve and merge a pull request from Dependabot or from an outside contributor. The human operator is the person these agents act for, never an agent that directs another agent's work. "Required hosted review" means a completed review of the current head by a review app, where the operator's rules require one before a merge. An approving review counts only if it was submitted after the pull request's last push. This holds after a rebase too: if the Review Threads rule makes any exception for a rebased commit, that exception does not apply to the pull requests this document covers. The last push is timed by the head repository's activity list, not by a commit's date: GitHub can move an older approval onto a new head whose diff is unchanged, so the commit it is shown under is not proof.
 
 ## Dependabot pull requests
 
@@ -38,7 +38,7 @@ The agent that coordinates the repository's work, or one it names, approves from
 
 ### The branch stays Dependabot's
 
-Agents push nothing to it. When it falls behind or conflicts, wait for Dependabot's own rebase or ask with `@dependabot rebase` or `@dependabot recreate`. When the update needs a change that Dependabot did not make, such as a fix for a failing check, re-create the update as a pull request from the operator's account, which takes the ordinary path with a hosted review. Once that pull request merges, Dependabot closes its own pull request, or the agents close it.
+Agents push nothing to it. When it falls behind or conflicts, wait for Dependabot's own rebase or ask with `@dependabot rebase` or `@dependabot recreate`. When Dependabot rebases a pull request that was already approved, the old approval no longer counts, so the steps above and the approval are done again for the new head. When the update needs a change that Dependabot did not make, such as a fix for a failing check, re-create the update as a pull request from the operator's account, which takes the ordinary path with a hosted review. Once that pull request merges, Dependabot closes its own pull request, or the agents close it.
 
 ### Limits
 
