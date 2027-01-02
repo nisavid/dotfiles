@@ -481,10 +481,10 @@ class TestManifestAndSourceInventory(unittest.TestCase):
                 GLOBAL_RULES_TEMPLATES / "merge-methods.md.tmpl",
                 "d3b8e6d9a4d0799435f62f0e3214181fc15b1dad4c5df66307c4bffb21392757",
             ),
-            # PR #715 / #726 locked Review Threads verbatim.
+            # PR #715 / #726 lock updated for #752 (interim mandatory CodeRabbit approval paragraph).
             (
                 GLOBAL_RULES_TEMPLATES / "review-threads.md.tmpl",
-                "ad773a51f2dd4545c308f19f69da8b9f45ec5c3ba77897c1d475bdd4964d040e",
+                "62ecaa6448c121f140df64025106e04361ea87e32bee2be3ff1ed6de4fb95bb9",
             ),
             # PR #715 / #726 lock updated for #734 (Review Before Shipping -> Review Rigor) with approval.
             (
@@ -811,6 +811,18 @@ class TestSingleSourceParity(unittest.TestCase):
                                 canonical_body,
                                 (GLOBAL_RULES_TEMPLATES / f"{slug}.md.tmpl").read_text(encoding="utf-8").strip(),
                             )
+                            if slug == "review-threads":
+                                for clause in (
+                                    "**Mandatory CodeRabbit approval**",
+                                    "nisavid/provingkit#1307",
+                                    "nisavid/provingkit#1417",
+                                    "a pull request merges only once CodeRabbit has approved the commit that merges",
+                                    "No other review app's approval (such as Greptile's) stands in for it",
+                                    "At a CodeRabbit review limit, wait and ask CodeRabbit again after the time it names",
+                                    "If CodeRabbit cannot approve for another reason, stop rather than merging without its approval",
+                                    "a rebased commit whose diff is byte-identical and whose new base changes nothing the change or its review depends on keeps its earlier approval",
+                                ):
+                                    self.assertIn(clause, canonical_body, f"review-threads missing {clause!r}")
 
     def test_static_claude_only_auto_fix_rule_deploys_only_to_claude_with_invariants(self) -> None:
         rules = load_manifest()["rules"]
