@@ -1582,6 +1582,10 @@ for profile_template in "${profile_templates[@]}"; do
   done < "$rendered_profile"
 done
 
+[[ $(<"$rendered_profiles/linear-read.env") == \
+  'LINEAR_API_KEY=pass://fixture-vault/item-l/password' ]] || \
+  fail 'the linear-read profile must map only its read-only Linear key'
+
 # Each enrolled OpenAI experiment profile carries its own ID-form locator.
 profile_fixture=$test_dir/account-profile
 peer_profiles=$profile_fixture/source/dot_config/private_secret-exec/private_profiles
