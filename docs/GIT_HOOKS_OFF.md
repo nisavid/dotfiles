@@ -81,7 +81,7 @@ The wrapper is active when the first command prints
 - Only the owning user and root may have write permission on the wrapper, its
   directory, every ancestor directory, and the environment file. After
   applying, check that `~`, `~/.local`, `~/.local/share`, and the installed
-  folders are not writable by group or others. An apply keeps the earlier mode
+  folders are not writable by group or others. An apply can keep the earlier mode
   of a folder that already existed.
 - The wrapper directory holds only `git` and has an absolute path with no
   spaces and no trailing slash.
