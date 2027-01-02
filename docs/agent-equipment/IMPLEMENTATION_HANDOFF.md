@@ -65,7 +65,7 @@ major rollout is never permitted.
 | `docs/agent-equipment/acceptance-evidence-v1.schema.json` | Closed expected-case, candidate evidence, and post-run attestation contract |
 | `docs/agent-equipment/execution-authority-v1.schema.json` | Ten closed records with the same normalized immutable-content state: apply authorization, capture-observation-authority set, prepared-action-authority set, checkpoint-store snapshot, checkpoint set, compensation authorization and transition claim, run terminal, release archive manifest, and release receipt |
 | `docs/agent-equipment/initial-catalog.proposed.json` | Schema-valid initial desired-state proposal; no live authority |
-| `docs/agent-equipment/initial-lock.proposed.json` | Generated lock with nine current Source Manifests, empty Source Manifest history, 132 coverage records, and 23 retirements, bound to the proposed catalog digest |
+| `docs/agent-equipment/initial-lock.proposed.json` | Generated lock with eight current Source Manifests, one historical Source Manifest, 129 coverage records, and 26 retirements, bound to the proposed catalog digest |
 | `docs/agent-equipment/INVENTORY.md` and `initial-inventory.json` | Dated, secret-free read-only observation and initial classification |
 | `docs/agent-equipment/PROTOTYPE_FINDINGS.md` | Disposable-prototype evidence and resulting design constraints |
 | `docs/agent-equipment/MIGRATION.md` | Separately authorized migration and rollback contract |
@@ -590,9 +590,12 @@ Later steps do not begin until the named evidence passes.
   final action against the matching adapter capability before producing a plan
   or opening the checkpoint store.
 - Make every losing-route retirement depend on verification of the complete
-  preferred winner activation group. Projector readiness precedes the Matt
-  winner; verified Matt installation and enablement precede each identified
-  Claude-link retirement; final coverage verification follows all route changes.
+  preferred winner activation group. Equipment retired with no remaining
+  coverage has no winner to wait for, so its retirement runs without a
+  winner-activation dependency while still feeding final coverage verification.
+  Projector readiness precedes the Matt winner; verified Matt installation and
+  enablement precede each identified Claude-link retirement; final coverage
+  verification follows all route changes.
 - Represent projector readiness, winner activation, and final coverage as
   closed read-only verification nodes in the plan graph. Bind their canonical
   definitions and edges into `plan_digest`; persist fresh predicate evidence in
@@ -1104,7 +1107,7 @@ Later steps do not begin until the named evidence passes.
 | `home/modify_private_dot_claude.json.tmpl` | Retain as live Claude MCP owner until accepted keys move atomically to the Claude MCP adapter. |
 | `home/dot_claude/modify_private_settings.json.tmpl` | Retain as live Claude plugin-selection owner until the Claude plugin adapter owns the same exact keys. |
 | `home/dot_codex/modify_private_config.toml.tmpl` | Retain unrelated preferences and runtime-field preservation. Later remove only MCP and skill-policy branches transferred to adapters. |
-| `home/dot_config/modify_private_mcp-config.json.tmpl` | Retain as live Cursor MCP owner until accepted keys move atomically to the Cursor MCP adapter. |
+| `home/dot_config/modify_private_mcp-config.json.tmpl` | Retain as a deleter for the retired generic `firecrawl` MCP entry until the target leaves management after existing hosts apply the removal. |
 | `home/dot_gemini/config/modify_private_mcp_config.json.tmpl` | Retain as live Antigravity MCP owner. Antigravity is not an active catalog harness, so no adapter replaces it until a reviewed catalog change adds that harness. |
 | Native manager locks | Retain outside chezmoi authority as observation and provenance evidence. |
 | Harness caches, credentials, databases, timestamps, and usage state | Retain as harness-owned runtime state; never add to chezmoi. |

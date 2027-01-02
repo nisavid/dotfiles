@@ -500,279 +500,6 @@
       }
     },
     {
-      "harness": "claude",
-      "identity": "template:firecrawl/direct-claude",
-      "record": {
-        "outcome": "managed_provider",
-        "provider_selection": {
-          "allow_overlap": [],
-          "preferred_route": "route:claude/direct-firecrawl",
-          "routes": [
-            {
-              "activation_group": "activation:claude/direct-firecrawl",
-              "component_controls": [],
-              "control_owner": "reconciler_owned",
-              "distribution": "distribution:firecrawl/direct-mcp",
-              "identity": "route:claude/direct-firecrawl",
-              "operations": {
-                "configure": {
-                  "compensation": "restore_captured_pre_state",
-                  "disposition": "automated"
-                },
-                "disable": {
-                  "compensation": "restore_captured_pre_state",
-                  "disposition": "automated"
-                },
-                "enable": {
-                  "compensation": "restore_captured_pre_state",
-                  "disposition": "automated"
-                },
-                "inspect": {
-                  "disposition": "automated"
-                },
-                "install": {
-                  "disposition": "unavailable"
-                },
-                "remove": {
-                  "compensation": "restore_captured_pre_state",
-                  "disposition": "automated"
-                },
-                "restore": {
-                  "compensation": "restore_captured_pre_state",
-                  "disposition": "automated"
-                },
-                "suppress_native_update": {
-                  "disposition": "unavailable"
-                }
-              },
-              "provenance": {
-                "owner": "overlay:claude/mcp"
-              },
-              "provider": {
-                "arguments": [
-                  {
-                    "secret_profile_reference": "firecrawl"
-                  },
-                  {
-                    "literal": "--"
-                  },
-                  {
-                    "literal": "npx"
-                  },
-                  {
-                    "literal": "-y"
-                  },
-                  {
-                    "literal": "firecrawl-mcp@3.22.3"
-                  }
-                ],
-                "command": "secret-exec",
-                "kind": "direct_mcp",
-                "server_name": "firecrawl",
-                "transport": "stdio"
-              },
-              "restore": {
-                "channel": "npm:3.22.3",
-                "class": "native_rolling",
-                "native_update_control": "suppressible",
-                "observation_source": "managed MCP overlay",
-                "reviewed_baseline": "firecrawl-mcp@3.22.3"
-              },
-              "secret_references": [
-                {
-                  "kind": "secret_profile",
-                  "name": "firecrawl"
-                }
-              ]
-            }
-          ],
-          "supplementary_routes": []
-        }
-      }
-    },
-    {
-      "harness": "codex",
-      "identity": "template:firecrawl/direct-codex",
-      "record": {
-        "outcome": "managed_provider",
-        "provider_selection": {
-          "allow_overlap": [],
-          "preferred_route": "route:codex/direct-firecrawl",
-          "routes": [
-            {
-              "activation_group": "activation:codex/direct-firecrawl",
-              "component_controls": [],
-              "control_owner": "reconciler_owned",
-              "distribution": "distribution:firecrawl/direct-mcp",
-              "identity": "route:codex/direct-firecrawl",
-              "operations": {
-                "configure": {
-                  "compensation": "restore_captured_pre_state",
-                  "disposition": "automated"
-                },
-                "disable": {
-                  "compensation": "restore_captured_pre_state",
-                  "disposition": "automated"
-                },
-                "enable": {
-                  "compensation": "restore_captured_pre_state",
-                  "disposition": "automated"
-                },
-                "inspect": {
-                  "disposition": "automated"
-                },
-                "install": {
-                  "disposition": "unavailable"
-                },
-                "remove": {
-                  "compensation": "restore_captured_pre_state",
-                  "disposition": "automated"
-                },
-                "restore": {
-                  "compensation": "restore_captured_pre_state",
-                  "disposition": "automated"
-                },
-                "suppress_native_update": {
-                  "disposition": "unavailable"
-                }
-              },
-              "provenance": {
-                "owner": "overlay:codex/mcp"
-              },
-              "provider": {
-                "arguments": [
-                  {
-                    "secret_profile_reference": "firecrawl"
-                  },
-                  {
-                    "literal": "--"
-                  },
-                  {
-                    "literal": "npx"
-                  },
-                  {
-                    "literal": "-y"
-                  },
-                  {
-                    "literal": "firecrawl-mcp@3.22.3"
-                  }
-                ],
-                "command": "secret-exec",
-                "kind": "direct_mcp",
-                "server_name": "firecrawl",
-                "transport": "stdio"
-              },
-              "restore": {
-                "channel": "npm:3.22.3",
-                "class": "native_rolling",
-                "native_update_control": "suppressible",
-                "observation_source": "managed MCP overlay",
-                "reviewed_baseline": "firecrawl-mcp@3.22.3"
-              },
-              "secret_references": [
-                {
-                  "kind": "secret_profile",
-                  "name": "firecrawl"
-                }
-              ]
-            }
-          ],
-          "supplementary_routes": []
-        }
-      }
-    },
-    {
-      "harness": "cursor",
-      "identity": "template:firecrawl/direct-cursor",
-      "record": {
-        "outcome": "managed_provider",
-        "provider_selection": {
-          "allow_overlap": [],
-          "preferred_route": "route:cursor/direct-firecrawl",
-          "routes": [
-            {
-              "activation_group": "activation:cursor/direct-firecrawl",
-              "component_controls": [],
-              "control_owner": "reconciler_owned",
-              "distribution": "distribution:firecrawl/direct-mcp",
-              "identity": "route:cursor/direct-firecrawl",
-              "operations": {
-                "configure": {
-                  "compensation": "restore_captured_pre_state",
-                  "disposition": "automated"
-                },
-                "disable": {
-                  "compensation": "restore_captured_pre_state",
-                  "disposition": "automated"
-                },
-                "enable": {
-                  "compensation": "restore_captured_pre_state",
-                  "disposition": "automated"
-                },
-                "inspect": {
-                  "disposition": "automated"
-                },
-                "install": {
-                  "disposition": "unavailable"
-                },
-                "remove": {
-                  "compensation": "restore_captured_pre_state",
-                  "disposition": "automated"
-                },
-                "restore": {
-                  "compensation": "restore_captured_pre_state",
-                  "disposition": "automated"
-                },
-                "suppress_native_update": {
-                  "disposition": "unavailable"
-                }
-              },
-              "provenance": {
-                "owner": "overlay:cursor/mcp"
-              },
-              "provider": {
-                "arguments": [
-                  {
-                    "secret_profile_reference": "firecrawl"
-                  },
-                  {
-                    "literal": "--"
-                  },
-                  {
-                    "literal": "npx"
-                  },
-                  {
-                    "literal": "-y"
-                  },
-                  {
-                    "literal": "firecrawl-mcp@3.22.3"
-                  }
-                ],
-                "command": "secret-exec",
-                "kind": "direct_mcp",
-                "server_name": "firecrawl",
-                "transport": "stdio"
-              },
-              "restore": {
-                "channel": "npm:3.22.3",
-                "class": "native_rolling",
-                "native_update_control": "suppressible",
-                "observation_source": "managed MCP overlay",
-                "reviewed_baseline": "firecrawl-mcp@3.22.3"
-              },
-              "secret_references": [
-                {
-                  "kind": "secret_profile",
-                  "name": "firecrawl"
-                }
-              ]
-            }
-          ],
-          "supplementary_routes": []
-        }
-      }
-    },
-    {
       "harness": "codex",
       "identity": "template:github/codex-plugin",
       "record": {
@@ -1455,20 +1182,6 @@
     },
     {
       "coverage_templates": {},
-      "identity": "distribution:firecrawl/direct-mcp",
-      "selection": {
-        "equipment": [
-          "mcp:firecrawl/server"
-        ]
-      },
-      "source": {
-        "kind": "native_manager",
-        "manager": "npx",
-        "package": "firecrawl-mcp"
-      }
-    },
-    {
-      "coverage_templates": {},
       "identity": "distribution:github/codex-plugin",
       "selection": {
         "equipment": [
@@ -1623,21 +1336,6 @@
         }
       },
       "identity": "mcp:context7/server",
-      "kind": "mcp"
-    },
-    {
-      "coverage": {
-        "claude": {
-          "template": "template:firecrawl/direct-claude"
-        },
-        "codex": {
-          "template": "template:firecrawl/direct-codex"
-        },
-        "cursor": {
-          "template": "template:firecrawl/direct-cursor"
-        }
-      },
-      "identity": "mcp:firecrawl/server",
       "kind": "mcp"
     },
     {
@@ -2329,6 +2027,94 @@
       "surface": {
         "kind": "direct_mcp",
         "server_name": "chrome-devtools"
+      }
+    },
+    {
+      "desired_state": "absent",
+      "equipment_identity": "mcp:firecrawl/server",
+      "harness": "claude",
+      "identity": "retirement:claude/direct-firecrawl",
+      "route": {
+        "activation_group": "activation:claude/retire-direct-firecrawl",
+        "component_controls": [],
+        "control_owner": "reconciler_owned",
+        "distribution": "distribution:firecrawl/direct-mcp",
+        "identity": "route:claude/retire-direct-firecrawl",
+        "operations": {
+          "configure": {
+            "compensation": "restore_captured_pre_state",
+            "disposition": "automated"
+          },
+          "disable": {
+            "compensation": "restore_captured_pre_state",
+            "disposition": "automated"
+          },
+          "enable": {
+            "compensation": "restore_captured_pre_state",
+            "disposition": "automated"
+          },
+          "inspect": {
+            "disposition": "automated"
+          },
+          "install": {
+            "disposition": "unavailable"
+          },
+          "remove": {
+            "compensation": "restore_captured_pre_state",
+            "disposition": "automated"
+          },
+          "restore": {
+            "compensation": "restore_captured_pre_state",
+            "disposition": "automated"
+          },
+          "suppress_native_update": {
+            "disposition": "unavailable"
+          }
+        },
+        "provenance": {
+          "owner": "overlay:claude/mcp"
+        },
+        "provider": {
+          "arguments": [
+            {
+              "secret_profile_reference": "firecrawl"
+            },
+            {
+              "literal": "--"
+            },
+            {
+              "literal": "npx"
+            },
+            {
+              "literal": "-y"
+            },
+            {
+              "literal": "firecrawl-mcp@3.22.3"
+            }
+          ],
+          "command": "secret-exec",
+          "kind": "direct_mcp",
+          "server_name": "firecrawl",
+          "transport": "stdio"
+        },
+        "restore": {
+          "channel": "npm:3.22.3",
+          "class": "native_rolling",
+          "native_update_control": "suppressible",
+          "observation_source": "managed MCP overlay",
+          "reviewed_baseline": "firecrawl-mcp@3.22.3"
+        },
+        "secret_references": [
+          {
+            "kind": "secret_profile",
+            "name": "firecrawl"
+          }
+        ]
+      },
+      "source_manifest_digest": "sha256:52e267b6c60c12370f17d7a0d8060082faefba23b2716aad507ea7f3111a18c6",
+      "surface": {
+        "kind": "direct_mcp",
+        "server_name": "firecrawl"
       }
     },
     {
@@ -3635,6 +3421,94 @@
     },
     {
       "desired_state": "absent",
+      "equipment_identity": "mcp:firecrawl/server",
+      "harness": "codex",
+      "identity": "retirement:codex/direct-firecrawl",
+      "route": {
+        "activation_group": "activation:codex/retire-direct-firecrawl",
+        "component_controls": [],
+        "control_owner": "reconciler_owned",
+        "distribution": "distribution:firecrawl/direct-mcp",
+        "identity": "route:codex/retire-direct-firecrawl",
+        "operations": {
+          "configure": {
+            "compensation": "restore_captured_pre_state",
+            "disposition": "automated"
+          },
+          "disable": {
+            "compensation": "restore_captured_pre_state",
+            "disposition": "automated"
+          },
+          "enable": {
+            "compensation": "restore_captured_pre_state",
+            "disposition": "automated"
+          },
+          "inspect": {
+            "disposition": "automated"
+          },
+          "install": {
+            "disposition": "unavailable"
+          },
+          "remove": {
+            "compensation": "restore_captured_pre_state",
+            "disposition": "automated"
+          },
+          "restore": {
+            "compensation": "restore_captured_pre_state",
+            "disposition": "automated"
+          },
+          "suppress_native_update": {
+            "disposition": "unavailable"
+          }
+        },
+        "provenance": {
+          "owner": "overlay:codex/mcp"
+        },
+        "provider": {
+          "arguments": [
+            {
+              "secret_profile_reference": "firecrawl"
+            },
+            {
+              "literal": "--"
+            },
+            {
+              "literal": "npx"
+            },
+            {
+              "literal": "-y"
+            },
+            {
+              "literal": "firecrawl-mcp@3.22.3"
+            }
+          ],
+          "command": "secret-exec",
+          "kind": "direct_mcp",
+          "server_name": "firecrawl",
+          "transport": "stdio"
+        },
+        "restore": {
+          "channel": "npm:3.22.3",
+          "class": "native_rolling",
+          "native_update_control": "suppressible",
+          "observation_source": "managed MCP overlay",
+          "reviewed_baseline": "firecrawl-mcp@3.22.3"
+        },
+        "secret_references": [
+          {
+            "kind": "secret_profile",
+            "name": "firecrawl"
+          }
+        ]
+      },
+      "source_manifest_digest": "sha256:52e267b6c60c12370f17d7a0d8060082faefba23b2716aad507ea7f3111a18c6",
+      "surface": {
+        "kind": "direct_mcp",
+        "server_name": "firecrawl"
+      }
+    },
+    {
+      "desired_state": "absent",
       "equipment_identity": "mcp:github/server",
       "harness": "codex",
       "identity": "retirement:codex/direct-github",
@@ -3733,6 +3607,94 @@
       "surface": {
         "kind": "direct_mcp",
         "server_name": "github"
+      }
+    },
+    {
+      "desired_state": "absent",
+      "equipment_identity": "mcp:firecrawl/server",
+      "harness": "cursor",
+      "identity": "retirement:cursor/direct-firecrawl",
+      "route": {
+        "activation_group": "activation:cursor/retire-direct-firecrawl",
+        "component_controls": [],
+        "control_owner": "reconciler_owned",
+        "distribution": "distribution:firecrawl/direct-mcp",
+        "identity": "route:cursor/retire-direct-firecrawl",
+        "operations": {
+          "configure": {
+            "compensation": "restore_captured_pre_state",
+            "disposition": "automated"
+          },
+          "disable": {
+            "compensation": "restore_captured_pre_state",
+            "disposition": "automated"
+          },
+          "enable": {
+            "compensation": "restore_captured_pre_state",
+            "disposition": "automated"
+          },
+          "inspect": {
+            "disposition": "automated"
+          },
+          "install": {
+            "disposition": "unavailable"
+          },
+          "remove": {
+            "compensation": "restore_captured_pre_state",
+            "disposition": "automated"
+          },
+          "restore": {
+            "compensation": "restore_captured_pre_state",
+            "disposition": "automated"
+          },
+          "suppress_native_update": {
+            "disposition": "unavailable"
+          }
+        },
+        "provenance": {
+          "owner": "overlay:cursor/mcp"
+        },
+        "provider": {
+          "arguments": [
+            {
+              "secret_profile_reference": "firecrawl"
+            },
+            {
+              "literal": "--"
+            },
+            {
+              "literal": "npx"
+            },
+            {
+              "literal": "-y"
+            },
+            {
+              "literal": "firecrawl-mcp@3.22.3"
+            }
+          ],
+          "command": "secret-exec",
+          "kind": "direct_mcp",
+          "server_name": "firecrawl",
+          "transport": "stdio"
+        },
+        "restore": {
+          "channel": "npm:3.22.3",
+          "class": "native_rolling",
+          "native_update_control": "suppressible",
+          "observation_source": "managed MCP overlay",
+          "reviewed_baseline": "firecrawl-mcp@3.22.3"
+        },
+        "secret_references": [
+          {
+            "kind": "secret_profile",
+            "name": "firecrawl"
+          }
+        ]
+      },
+      "source_manifest_digest": "sha256:52e267b6c60c12370f17d7a0d8060082faefba23b2716aad507ea7f3111a18c6",
+      "surface": {
+        "kind": "direct_mcp",
+        "server_name": "firecrawl"
       }
     }
   ],

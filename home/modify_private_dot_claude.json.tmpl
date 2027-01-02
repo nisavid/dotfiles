@@ -4,21 +4,25 @@ set -euo pipefail
 command={{ joinPath .chezmoi.homeDir ".local/bin/secret-exec" | quote }}
 
 # Claude Code's Context7 server is the official context7 plugin's remote server
-# (dotfiles#521), so the user-scope context7 entry is removed in every form.
-jq --join-output --arg command "$command" '
+# (dotfiles#521), and the local Firecrawl MCP server is retired in favor of
+# firecrawl-axi / firecrawl CLI, so both user-scope entries are removed in every
+# form. An absent or empty file gains only the managed entries.
+jq --null-input --join-output --arg command "$command" '
   def local_server($existing; $args):
     (($existing // {}) + {command: $command, args: $args}) |
     del(.type, .url, .env, .env_vars, .headers, .http_headers, .bearer_token_env_var);
 
+  ([inputs] |
+    if length == 0 then {}
+    elif length == 1 then .[0]
+    else error("Claude config must hold one JSON document") end) |
   .mcpServers = (.mcpServers // {}) |
-  del(.mcpServers.serena, .mcpServers.context7) |
+  del(.mcpServers.serena, .mcpServers.context7, .mcpServers.firecrawl) |
   .pluginUsage = (.pluginUsage // {}) |
   del(
     .pluginUsage["serena@claude-plugins-official"],
     .pluginUsage["serena@inline"]
   ) |
-  .mcpServers.firecrawl = local_server(.mcpServers.firecrawl;
-    ["firecrawl", "--", "npx", "-y", "firecrawl-mcp@3.22.3"]) |
   .mcpServers.github = local_server(.mcpServers.github;
     [
       "github", "--", "npx", "-y", "mcp-remote@0.1.38",

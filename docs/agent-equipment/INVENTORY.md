@@ -135,7 +135,7 @@ the captured pre-state if the manager channel advanced.
 | --- | --- | --- | --- | --- |
 | Chrome DevTools | Native plugin | Direct MCP | Direct MCP | Reviewed proposal: Claude keeps the atomic MCP-plus-six-skill plugin; each bundled skill has an explicit temporary Codex/Cursor omission |
 | Context7 | Direct MCP | Direct MCP | Direct MCP | Owner decision of 2026-11-23 (dotfiles#521): Claude uses the official plugin and its remote server with OAuth, and the direct Claude MCP is removed. Under the same decision (dotfiles#522), Codex uses the remote server with its key from a `secret-exec` header helper, and its local server is removed. After the remote OAuth route in dotfiles#522, Cursor's command-line agent used the local `secret-exec` server without a sign-in (observed 2026-11-25, dotfiles#573). This proposed catalog still records the direct Claude, Codex, and Cursor routes |
-| Firecrawl | Direct MCP | Direct MCP | Direct MCP | Recommended: the enabled Claude Firecrawl plugin contributes ten skills and **no MCP server** |
+| Firecrawl | Retired | Retired | Retired | Retired from the proposed catalog (`distribution:firecrawl/direct-mcp` is retained in `source_manifest_history` for the Claude, Codex, and Cursor direct-MCP retirements) in favor of `firecrawl-axi` and the `firecrawl` CLI; the observed Claude Firecrawl plugin contributed ten skills and **no MCP server** |
 | GitHub | Direct MCP | Native plugin | Direct MCP | Reviewed proposal: Claude retains process-scoped `secret-exec`; Codex keeps its app, MCP, and three skills while `yeet` is disabled; Cursor gains the direct route |
 | Greptile | Direct MCP | Intentional omission | Intentional omission | Recommended with explicit omissions: only the Claude route is currently observed |
 
@@ -157,8 +157,9 @@ observed routes outside the selected proposal.
 
 The current duplicate candidates are preserved until their selected provider
 routes are active. The proposed retirement set owns only the observed direct
-Claude Chrome DevTools route, the observed direct Codex GitHub route, and the
-21 Matt Claude projections. Disabled Claude GitHub and Greptile plugins remain
+Claude Chrome DevTools route, the observed direct Codex GitHub route, the 21
+Matt Claude projections, and the three retired direct Firecrawl MCP routes
+(Claude, Codex, and Cursor). Disabled Claude GitHub and Greptile plugins remain
 unmanaged observations. None of those unmanaged observations is a deletion
 instruction.
 
@@ -203,8 +204,9 @@ reported by the native installed-plugin list. Everything outside this slice is
 `explicitly_retained_unmanaged_runtime_observation`. Cursor plugin state is
 `opaque_runtime_state`.
 
-The proposed catalog accepts 44 identities from nine distributions, expands
-132 exact identity-by-harness coverage records, and names 23 losing surfaces.
+The proposed catalog accepts 43 identities from eight current distributions
+(with one historical Source Manifest in the bound lock), expands 129 exact
+identity-by-harness coverage records, and names 26 losing surfaces.
 It deliberately records the Chrome skill and GitHub component decisions that
 remain grouped observations in `initial-inventory.json`; the proposed catalog
 and bound lock are the reviewable desired-state resolution of those inputs.

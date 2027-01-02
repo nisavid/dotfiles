@@ -922,6 +922,10 @@ the managed user-scope consumer binding. In that version,
 the command cannot see a parent directory's file and may remove the managed
 user-scope entry instead.
 
+The `~/.claude.json` modifier removes a user-scope `firecrawl` server.
+`secret-exec-migrate --retire-plaintext` fails while a `firecrawl` server
+remains in the Claude (user scope), Codex, or generic MCP config.
+
 Claude Code takes Context7 from the official `context7@claude-plugins-official`
 plugin, which connects to Context7's remote server and signs in with OAuth. It
 does not use the `context7` profile, and no `secret-exec` launch is involved.
@@ -943,10 +947,11 @@ next.
 
 ## Codex MCP entries
 
-The `~/.codex/config.toml` modifier manages three `mcp_servers` entries:
-`context7`, which uses Codex's streamable HTTP transport, and `firecrawl` and
-`github`, which use stdio. It also deletes a retired `serena` entry. It removes the same key-carrying fields from each,
-every field that can carry a key or choose the credential Codex sends:
+The `~/.codex/config.toml` modifier manages two `mcp_servers` entries:
+`context7`, which uses Codex's streamable HTTP transport, and `github`, which
+uses stdio. It also deletes retired `firecrawl` and `serena` entries. It
+removes the same key-carrying fields from each managed entry, every field that
+can carry a key or choose the credential Codex sends:
 
 - `env`, `env_vars`, `headers`, `http_headers`, `env_http_headers`, and
   `bearer_token_env_var`, which hold a key or name the variable that holds one.
@@ -962,8 +967,8 @@ every field that can carry a key or choose the credential Codex sends:
 
 It also removes every field of the transport the entry does not use, since
 Codex rejects an entry that mixes them. From `context7` it removes the stdio
-fields `type`, `command`, `args`, `cwd`, `env`, and `env_vars`. From
-`firecrawl` and `github` it removes the HTTP fields `type`, `url`,
+fields `type`, `command`, `args`, `cwd`, `env`, and `env_vars`. From `github`
+it removes the HTTP fields `type`, `url`,
 `bearer_token_env_var`, `http_headers_helper`, `http_headers`,
 `env_http_headers`, `oauth`, `oauth_resource`, and `auth`. Codex ignores
 `type`, so it goes from both.
@@ -1026,7 +1031,7 @@ key by name, and no `context7-mcp` process.
 ## Cursor MCP route
 
 Cursor reads `~/.cursor/mcp.json`, which holds servers the dotfiles do not
-own. A modifier sets only its `context7` entry, to the same `secret-exec`
+own. A modifier sets its `context7` entry, to the same `secret-exec`
 launcher the Claude Code binding used before dotfiles#521: `command` is
 `~/.local/bin/secret-exec`, and `args` are `context7`, `--`, `npx`, `-y`, and
 `@upstash/context7-mcp@3.2.4`. That starts the pinned local Context7 server
@@ -1035,9 +1040,9 @@ passes the key to that server alone, so the key reaches neither `mcp.json` nor
 Cursor's environment, and no new secret is involved. The modifier removes
 `type`, `url`, `auth`, `env`, `envFile`, `env_vars`, `headers`,
 `http_headers`, and `bearer_token_env_var` from the entry and keeps its other
-metadata, such as `timeout`. Every other entry and setting passes through
-unchanged, including Cursor's Firecrawl entry, which this binding does not
-manage. A missing or empty file gains only the managed entry; a file that is
+metadata, such as `timeout`. It also deletes any `firecrawl` entry, including
+Cursor's hosted Firecrawl entry. Every other entry and setting passes through
+unchanged. A missing or empty file gains only the managed entry; a file that is
 not one JSON document fails the apply and leaves the file as it was.
 
 The entry is local because Cursor's remote route kept its sign-in per
@@ -1084,7 +1089,7 @@ the key reaches neither the file nor Antigravity's environment, and no new
 secret is involved (dotfiles#669). Both entries set `command` to
 `~/.local/bin/secret-exec`:
 
-- `firecrawl` uses the launch the Claude Code and Codex bindings use: `args`
+- `firecrawl` uses the launch the Claude Code and Codex bindings used: `args`
   are `firecrawl`, `--`, `npx`, `-y`, and `firecrawl-mcp@3.22.3`.
 - `context7` uses the launch the Cursor binding uses: `args` are `context7`,
   `--`, `npx`, `-y`, and `@upstash/context7-mcp@3.2.4`.
@@ -1229,9 +1234,9 @@ file, both as is and with `--resolve-host-executables`, the mode Codex core
 uses. It asserts the decision for each of the nine subcommands in both forms,
 for `parse`, for `setup`, for path-qualified and relative programs, and for
 lines that must match nothing: a bare `secret-exec firecrawl -- sh` and a
-`secret-exec` call for another profile. It skips that part, with a message, when
-no `codex` binary is found, and fails when `CODEX_BIN` is set but is not
-executable.
+`secret-exec` call for another profile. It runs Codex only when `CODEX_BIN` names
+a binary. Without it, the test skips that part, with a message. It fails when
+`CODEX_BIN` is set but is not executable.
 
 ### What the rule opens
 
@@ -1259,8 +1264,8 @@ strict form, `secret-exec firecrawl -- firecrawl-axi`, fails there.
 - It confines the key to one process. It does not make the key unreadable to
   other commands by other routes.
 - Codex's behavior was read from its source and documentation, and the test
-  checks decisions with the installed Codex. A check in a real Codex session
-  establishes the rest, and is not part of the test.
+  checks decisions only with a Codex that `CODEX_BIN` names. A check in a real
+  Codex session establishes the rest, and is not part of the test.
 
 ## Validation
 

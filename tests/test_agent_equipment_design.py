@@ -502,12 +502,24 @@ class AgentEquipmentDesignTest(unittest.TestCase):
             len(lock["coverage"]),
             len(identities) * len(catalog["active_harnesses"]),
         )
-        self.assertEqual(len(catalog["retirements"]), 23)
+        self.assertEqual(len(catalog["retirements"]), 26)
+        self.assertNotIn("mcp:firecrawl/server", identities)
+        self.assertEqual(
+            {
+                item["identity"]
+                for item in catalog["retirements"]
+                if item["equipment_identity"] == "mcp:firecrawl/server"
+            },
+            {
+                "retirement:claude/direct-firecrawl",
+                "retirement:codex/direct-firecrawl",
+                "retirement:cursor/direct-firecrawl",
+            },
+        )
         self.assertTrue(
             {
                 "mcp:chrome-devtools/server",
                 "mcp:context7/server",
-                "mcp:firecrawl/server",
                 "mcp:github/server",
                 "mcp:greptile/server",
                 "plugin:mattpocock/claude",
@@ -812,8 +824,15 @@ class AgentEquipmentDesignTest(unittest.TestCase):
             item["identity"]: item for item in catalog["distributions"]
         }
         current_manifest_digests: set[str] = set()
+        historical_manifest_digests: set[str] = set()
 
-        self.assertEqual(lock["source_manifest_history"], [])
+        self.assertEqual(
+            [
+                item["distribution_identity"]
+                for item in lock["source_manifest_history"]
+            ],
+            ["distribution:firecrawl/direct-mcp"],
+        )
         self.assertEqual(
             lock["catalog_digest"],
             DESIGN.canonical_json_sha256(catalog),
@@ -844,10 +863,35 @@ class AgentEquipmentDesignTest(unittest.TestCase):
                 self.assertEqual(digest, DESIGN.canonical_json_sha256(payload))
                 current_manifest_digests.add(digest)
 
+        for manifest in lock["source_manifest_history"]:
+            with self.subTest(
+                historical_distribution=manifest["distribution_identity"]
+            ):
+                available = manifest["available_equipment"]
+                selected = manifest["equipment"]
+                self.assertEqual(available, sorted(set(available)))
+                self.assertEqual(selected, sorted(set(selected)))
+                self.assertLessEqual(set(selected), set(available))
+                self.assertEqual(
+                    manifest["membership_evidence"],
+                    {
+                        "kind": "authoritative_source_listing",
+                        "evidence_digest": DESIGN.canonical_json_sha256(
+                            {"available_equipment": available}
+                        ),
+                    },
+                )
+                digest = manifest["source_manifest_digest"]
+                payload = deepcopy(manifest)
+                payload.pop("source_manifest_digest")
+                self.assertEqual(digest, DESIGN.canonical_json_sha256(payload))
+                historical_manifest_digests.add(digest)
+
+        all_manifest_digests = current_manifest_digests | historical_manifest_digests
         for retirement in catalog["retirements"]:
             self.assertIn(
                 retirement["source_manifest_digest"],
-                current_manifest_digests,
+                all_manifest_digests,
             )
 
     def test_public_loader_validates_fixture_pair(self) -> None:

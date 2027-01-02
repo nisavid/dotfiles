@@ -136,13 +136,13 @@ class CanonicalJsonTest(unittest.TestCase):
             canonical_json_sha256(
                 strict_load_json_path(documents / "initial-catalog.proposed.json")
             ),
-            "sha256:b580775ec1ea54029d8eda747dd98e49824de952ba326d344c6186e56cfee05d",
+            "sha256:d8998775a256ffac5e7970ae23f48ab2c0aabeb89cf9bd68ec75b809e63442a2",
         )
         self.assertEqual(
             canonical_json_sha256(
                 strict_load_json_path(documents / "initial-lock.proposed.json")
             ),
-            "sha256:1f493d7f74f249e65242fa45f340a23cf2ff8a26949b524ef269d78b76851a0a",
+            "sha256:aa1c3c3702b7bd655a95fc7cede2c7025d83143f943ea572c294ab7741964c6a",
         )
 
     def test_public_manifest_builder_accepts_no_caller_trust_inputs(self) -> None:

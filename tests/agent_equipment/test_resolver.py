@@ -34,6 +34,7 @@ from agent_equipment.resolver import (
     _active_route_groups,
     _active_state_target,
     _component_control_diagnostics,
+    _derive_logical_plan,
     _matching_capability,
     _observation_binding_diagnostics,
     _operation_matrix,
@@ -41,7 +42,7 @@ from agent_equipment.resolver import (
     _surface_scope,
     resolve,
 )
-from agent_equipment.validator import load_catalog_lock
+from agent_equipment.validator import load_catalog_lock, validate_catalog_lock
 
 ROOT = Path(__file__).resolve().parents[2]
 CATALOG_PATH = ROOT / "home/dot_config/agent-equipment/catalog-v1.json"
@@ -65,16 +66,16 @@ OBSERVED_MATT_CONTENT_DIGEST = (
 # projector's document, canonical bytes, or claimed digest.
 TRUSTED_REAL_RESOLVER_ACTION_SET_DIGESTS = {
     "direct-claude": (
-        "sha256:144f5168aceeffdfff754bb5b06b717e29b305768021dd7eda1ab89d3d1ffd68"
+        "sha256:cc67ce481538ff090f5eff2f23f6271e965fd6ca585b41357d1daa846805c631"
     ),
     "direct-codex": (
-        "sha256:a7560f80b59bbfd8c8dce8cba9cf34e5cf4c5bac4a36e420404e675445c3ccf1"
+        "sha256:271ed5610fdbee523b00846a6c0733be2b57977eae5e900a56094ba3a5f1a4db"
     ),
     "direct-cursor": (
-        "sha256:a92a0051c28189326d20ac2322c2e873d6c446d063d7c3794308af64c435b32b"
+        "sha256:c79460ca4ed939e2f525205839210492a65546ccad524c2ccdc8b5d1a6db1358"
     ),
     "controlled-codex": (
-        "sha256:3233eee8b70760718e3d83ab523c373fed4468dd08090915caa413b0d1ef6d1d"
+        "sha256:0c8413f329532c1a8c801bc166ea4f4d7f831c6adbe3d065880000705e824e33"
     ),
 }
 
@@ -584,8 +585,8 @@ class ResolverMatrixTest(unittest.TestCase):
     ) -> None:
         groups = _active_route_groups(self.validated)
 
-        self.assertEqual(len(self.validated.coverage), 132)
-        self.assertEqual(len(groups), 16)
+        self.assertEqual(len(self.validated.coverage), 129)
+        self.assertEqual(len(groups), 13)
         self.assertEqual(
             tuple((group.harness, group.route_identity) for group in groups),
             tuple(sorted((group.harness, group.route_identity) for group in groups)),
@@ -720,7 +721,7 @@ class ResolverMatrixTest(unittest.TestCase):
     def test_only_reviewed_retirement_records_become_losing_route_groups(self) -> None:
         groups = _retirement_route_groups(self.validated)
 
-        self.assertEqual(len(groups), 23)
+        self.assertEqual(len(groups), 26)
         self.assertEqual(
             tuple(group.retirement_identity for group in groups),
             tuple(sorted(group.retirement_identity for group in groups)),
@@ -1315,10 +1316,10 @@ class ResolverMatrixTest(unittest.TestCase):
 
         self.assertEqual(first, second)
         self.assertEqual(first.diagnostics, ())
-        self.assertEqual(len(first.coverage), 132)
-        self.assertEqual(len(first.provider_selections), 132)
+        self.assertEqual(len(first.coverage), 129)
+        self.assertEqual(len(first.provider_selections), 129)
         self.assertEqual(len(first.operation_matrix), 39)
-        self.assertEqual(len(first.overlays), 11)
+        self.assertEqual(len(first.overlays), 8)
         self.assertIsNotNone(first.candidate_plan)
         self.assertIsNone(first.mutation_plan)
         self.assertRegex(first.digest, r"^sha256:[0-9a-f]{64}$")
@@ -2303,6 +2304,167 @@ class ResolverMatrixTest(unittest.TestCase):
             )
         )
 
+    def test_standalone_firecrawl_retirements_remove_without_winner_dependency(
+        self,
+    ) -> None:
+        inventory, capabilities = runtime_inventory(self.validated)
+        resolution = resolve(
+            "status",
+            self.validated.catalog,
+            self.validated.lock,
+            inventory,
+            capabilities,
+        )
+        self.assertEqual(resolution.diagnostics, ())
+        assert resolution.candidate_plan is not None
+        nodes = resolution.candidate_plan.nodes
+        final = next(
+            node
+            for node in nodes
+            if node.kind == "verification"
+            and node.definition.get("purpose") == "final_coverage"
+        )
+        for harness in ("claude", "codex", "cursor"):
+            route_identity = f"route:{harness}/retire-direct-firecrawl"
+            actions = tuple(
+                node
+                for node in nodes
+                if node.kind == "mutation"
+                and node.definition.get("route_identity") == route_identity
+            )
+            self.assertEqual(
+                tuple(node.definition.get("operation") for node in actions),
+                ("disable", "remove"),
+            )
+            self.assertEqual(actions[0].dependencies, ())
+            self.assertEqual(actions[1].dependencies, (actions[0].identity,))
+            self.assertIn(actions[1].identity, final.dependencies)
+
+    def test_retirement_with_no_provider_coverage_fails_provider_switch_incomplete(
+        self,
+    ) -> None:
+        equipment_identity = "mcp:chrome-devtools/server"
+        harness = "claude"
+        route_identity = "route:claude/retire-direct-chrome-devtools"
+        for outcome in ("intentional_omission", "unsupported"):
+            no_provider_record = {
+                "outcome": outcome,
+                "provider_selection": "no_provider",
+            }
+            catalog_document = thaw_json(self.validated.catalog.document)
+            lock_document = thaw_json(self.validated.lock.document)
+            assert isinstance(catalog_document, dict)
+            assert isinstance(lock_document, dict)
+            for item in catalog_document["equipment"]:
+                if item["identity"] == equipment_identity:
+                    item["coverage"][harness] = {"record": no_provider_record}
+                    break
+            for item in lock_document["coverage"]:
+                if (
+                    item["equipment_identity"] == equipment_identity
+                    and item["harness"] == harness
+                ):
+                    item["record"] = no_provider_record
+                    break
+            lock_document["catalog_digest"] = canonical_json_sha256(catalog_document)
+            validation = validate_catalog_lock(catalog_document, lock_document)
+            self.assertEqual(validation.diagnostics, ())
+            assert validation.model is not None
+            inventory, capabilities = runtime_inventory(validation.model)
+
+            for command in ("status", "apply"):
+                with self.subTest(outcome=outcome, command=command):
+                    resolution = resolve(
+                        command,
+                        validation.model.catalog,
+                        validation.model.lock,
+                        inventory,
+                        capabilities,
+                    )
+                    self.assertIsNone(resolution.candidate_plan)
+                    self.assertIsNone(resolution.mutation_plan)
+                    self.assertEqual(
+                        tuple(
+                            (
+                                diagnostic.code,
+                                diagnostic.equipment_identity,
+                                diagnostic.harness,
+                                diagnostic.route_identity,
+                                diagnostic.evidence_source,
+                            )
+                            for diagnostic in resolution.diagnostics
+                        ),
+                        (
+                            (
+                                "PLAN_PROVIDER_SWITCH_INCOMPLETE",
+                                equipment_identity,
+                                harness,
+                                route_identity,
+                                "resolved-coverage",
+                            ),
+                        ),
+                    )
+
+    def test_retirement_whose_preferred_route_is_not_active_fails_switch_incomplete(
+        self,
+    ) -> None:
+        inventory, capabilities = runtime_inventory(self.validated)
+        all_active_groups = _active_route_groups(self.validated)
+        retirement_groups = _retirement_route_groups(self.validated)
+        selected_capabilities: dict[tuple[str, str], CapabilityRecord] = {}
+        matrices: dict[tuple[str, str], FrozenJsonObject] = {}
+        for group in (*all_active_groups, *retirement_groups):
+            route_key = (group.harness, group.route_identity)
+            selected = _matching_capability(group, capabilities.records)
+            assert selected is not None
+            matrix, matrix_diagnostics = _operation_matrix(group, selected)
+            self.assertEqual(matrix_diagnostics, ())
+            selected_capabilities[route_key] = selected
+            matrices[route_key] = matrix
+        observations = {
+            (observation.harness, observation.route_identity): observation
+            for observation in inventory.observations
+        }
+        active_groups = tuple(
+            group
+            for group in all_active_groups
+            if group.route_identity != "route:claude/chrome-devtools-plugin"
+        )
+
+        nodes, edges, diagnostics = _derive_logical_plan(
+            self.validated,
+            inventory,
+            active_groups,
+            retirement_groups,
+            selected_capabilities,
+            matrices,
+            observations,
+        )
+
+        self.assertEqual(nodes, ())
+        self.assertEqual(edges, ())
+        self.assertEqual(
+            tuple(
+                (
+                    diagnostic.code,
+                    diagnostic.equipment_identity,
+                    diagnostic.harness,
+                    diagnostic.route_identity,
+                    diagnostic.evidence_source,
+                )
+                for diagnostic in diagnostics
+            ),
+            (
+                (
+                    "PLAN_PROVIDER_SWITCH_INCOMPLETE",
+                    "mcp:chrome-devtools/server",
+                    "claude",
+                    "route:claude/retire-direct-chrome-devtools",
+                    "resolved-coverage",
+                ),
+            ),
+        )
+
     def test_projector_readiness_is_one_exact_desired_catalog_policy(self) -> None:
         inventory, capabilities = runtime_inventory(self.validated)
         resolution = resolve(
@@ -2513,13 +2675,13 @@ class ResolverMatrixTest(unittest.TestCase):
         )
         coverage_membership = coverage_predicate.get("coverage_membership")
         self.assertEqual(coverage_membership, resolution.provider_selections)
-        self.assertEqual(len(coverage_membership), 132)
+        self.assertEqual(len(coverage_membership), 129)
         active_membership = coverage_predicate.get("active_activation_membership")
         self.assertEqual(
             active_membership,
             final.definition.get("active_activation_membership"),
         )
-        self.assertEqual(len(active_membership), 16)
+        self.assertEqual(len(active_membership), 13)
         route_predicates = coverage_predicate.get("route_state_predicates")
         self.assertEqual(len(route_predicates), 39)
         complete_scope = tuple(

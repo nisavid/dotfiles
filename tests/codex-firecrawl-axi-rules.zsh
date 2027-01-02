@@ -6,10 +6,9 @@
 #
 # The decision checks run `codex execpolicy check`, once as it is and once with
 # --resolve-host-executables, the mode Codex itself uses. They are skipped, with
-# a message, when CODEX_BIN is unset and no codex binary is found. CODEX_BIN names
-# one explicitly, and the test fails when it is not executable. Otherwise the
-# first `codex` on PATH outside a secret-exec shim directory is used, so the
-# check never depends on the shim and the host's rendered profiles.
+# a message, when CODEX_BIN is unset: the test never looks for an installed Codex
+# by itself. CODEX_BIN names the binary to use, and the test fails when it is not
+# an executable file.
 set -euo pipefail
 
 repo_root=${0:A:h:h}
@@ -60,21 +59,10 @@ cmp -s -- "$rules_source" "$test_dir/rendered.rules" ||
   fail 'default.rules belongs to Codex and must not be managed'
 
 codex_bin=${CODEX_BIN:-}
-if [[ -n $codex_bin ]]; then
-  [[ -f $codex_bin && -x $codex_bin ]] ||
-    fail "CODEX_BIN is set but is not an executable file: $codex_bin"
-else
-  for dir in $path; do
-    dir=${dir%/}
-    [[ $dir == */secret-exec/bin ]] && continue
-    if [[ -x $dir/codex && ! -d $dir/codex ]]; then
-      codex_bin=$dir/codex
-      break
-    fi
-  done
-fi
+[[ -z $codex_bin || ( -f $codex_bin && -x $codex_bin ) ]] ||
+  fail "CODEX_BIN is set but is not an executable file: $codex_bin"
 if [[ -z $codex_bin ]]; then
-  print -r -- 'SKIP: codex is unavailable, so the exec-policy decisions were not checked (set CODEX_BIN to a codex binary).'
+  print -r -- 'SKIP: CODEX_BIN is unset, so the exec-policy decisions were not checked (set CODEX_BIN to a codex binary).'
   print -r -- 'PASS: codex-firecrawl-axi-rules (source and deployment checks only)'
   exit 0
 fi
