@@ -42,6 +42,7 @@ Library
 # and the script that enables its unit.
 .config/claude-display2-sway
 .config/environment.d/98-proton-pass.conf
+.config/pacman/build-bin
 .config/pacman/makepkg.conf
 .config/systemd
 .local/bin/claude-display2-link
