@@ -69,6 +69,12 @@ chezmoi apply
   [`claude-helper-transcripts`](docs/CLAUDE_CODE_DATA.md#compress-old-helper-transcripts)
   compresses old helper-agent transcripts in place and restores them; nothing
   runs it on a schedule.
+- [Disk space warning](docs/DISK_SPACE_WARNING.md): `disk-space-warning` runs
+  from a minutely systemd user timer on Linux when a machine has its own
+  `~/.config/disk-space-warning/config.toml`, showing desktop notifications as
+  configured mount points cross free-space or percent-used warning lines and
+  writing recent-write reports to `~/.local/state/disk-space-warning/report.log`.
+  It stands beside `claude-data-disk-check`.
 
 ## Optional Codex quota safeguard
 

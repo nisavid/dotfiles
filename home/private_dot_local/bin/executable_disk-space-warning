@@ -1,0 +1,863 @@
+#!/usr/bin/python3 -I
+"""Warn when a disk is running out of space.
+
+Meant to run every minute from a user timer. For each disk in the settings
+file it compares the free space with the disk's warning lines, and sends one
+desktop notification per disk in a run covering every line newly crossed (a
+jump past two lines gives one; if no state file can be written, notifications
+repeat each run). A low disk warns again after it recovers past its re-arm
+line, after a restart or when the runtime folder has been cleared (at a login
+after the last logout, only where lingering is off), or when tracking starts
+over because its name or warning lines changed in the settings (changing only
+its path or re-arm line does not).
+
+The notification names only the disk, its free space, and the report file.
+Folder names go into the report alone, because they can be private.
+
+Disk reads and cause searches run in daemon threads bounded from outside so a
+hung mount is abandoned and reported on time and later disks are handled. Cause
+searches list each look_in folder first, then measure top folders with a small
+fixed set of daemon threads taking folders from a shared queue: a hang below a
+top folder (a subfolder deeper than the direct children of a look_in folder)
+blocks one worker only, whereas a hung mount that is a look_in folder or sits
+directly in one stops the listing stage, so no folders may be reported for that
+disk, including look_in folders listed after it (the time limit, the "did not
+finish" note, and later disks still hold). Nothing is joined at exit, but the
+process cannot exit while the kernel holds an unkillable wait (for example a
+FUSE server that took a request and stopped answering). Running the script
+directly is not held back once the stuck run has finished its work and released
+the lock. Starting the service through systemd (systemctl --user start
+disk-space-warning.service) joins the stuck start and is held back, like later
+timer runs, until the wait ends or systemd gives up on the stuck run (after
+TimeoutStartSec plus its stop timeouts), which marks the unit failed; the stuck
+process may remain.
+
+It deletes nothing, stops nothing, and writes no temporary files, so it works
+while the disk that holds /tmp is full.
+
+Settings: ~/.config/disk-space-warning/config.toml
+Report:   ~/.local/state/disk-space-warning/report.log
+State:    $XDG_RUNTIME_DIR/disk-space-warning/state.json (gone after a restart or when the runtime folder is cleared)
+"""
+import argparse
+import fcntl
+import heapq
+import json
+import math
+import os
+import queue
+import re
+import stat
+import subprocess
+import sys
+import threading
+import time
+import tomllib
+from datetime import datetime, timezone
+from pathlib import Path
+
+UNITS = {"GB": 10**9, "GiB": 2**30, "TB": 10**12, "TiB": 2**40}
+HOUR, DAY = 3600, 86400
+SAMPLE_EVERY = 300          # seconds between the readings that are kept
+REPORT_LIMIT = 512 * 1024   # bytes; older lines are dropped beyond this
+TOTAL_LOOK_LIMIT = 210      # seconds across all disks; well inside TimeoutStartSec=5min
+LOOK_MARGIN = 1.0           # extra seconds before abandoning a hung cause search
+LOOK_WORKERS = 8            # daemon worker threads measuring top folders
+READ_TIMEOUT = 10           # seconds per disk read (ismount + statvfs)
+TOP_LIMIT = 10_000          # max top-level directories kept per cause search
+STACK_LIMIT = 20_000        # max pending subdirectories held per folder walk
+LINKED_LIMIT = 50_000       # max hardlinked inode keys held per folder walk
+MOUNTINFO = "/proc/self/mountinfo"
+STATE_APP = "disk-space-warning"
+O_NOFOLLOW = getattr(os, "O_NOFOLLOW", 0)
+NOTIFY = ["/usr/bin/notify-send", "--urgency=critical", "--app-name=Disk space"]
+
+
+class SettingsError(Exception):
+    pass
+
+
+def _is_number(value):
+    if type(value) not in (int, float):
+        return False
+    try:
+        return math.isfinite(value)
+    except OverflowError:
+        return False
+
+
+def _nonempty_text(value):
+    return isinstance(value, str) and bool(value) and "\x00" not in value
+
+
+def size(text):
+    match = isinstance(text, str) and re.fullmatch(r"(\d+(?:\.\d+)?) ?(GB|GiB|TB|TiB)", text)
+    if not match or not math.isfinite(value := float(match[1]) * UNITS[match[2]]):
+        raise SettingsError(f"not a finite size: {text!r}")
+    return value
+
+
+def percent_room(value):
+    if not _is_number(value) or not 0 <= value <= 100:
+        raise SettingsError(f"percent must be finite and between 0 and 100: {value!r}")
+    return 100.0 - float(value)
+
+
+def gb(number):
+    return f"{number / 1e9:.1f} GB"
+
+
+def format_age(seconds):
+    minutes = max(1, round(seconds / 60))
+    if minutes < 60:
+        return f"{minutes} min"
+    hours, rem = divmod(minutes, 60)
+    if hours < 24:
+        return f"{hours} h {rem} min" if rem else f"{hours} h"
+    days, rem_h = divmod(hours, 24)
+    return f"{days} d {rem_h} h" if rem_h else f"{days} d"
+
+
+class Disk:
+    """One disk from the settings, with its lines as 'room left' numbers.
+
+    Lines in percent used and lines in free bytes both become numbers that
+    shrink as the disk fills, so the rest of the script treats them alike.
+    """
+
+    def __init__(self, table):
+        if not isinstance(table, dict):
+            raise SettingsError("each disk must be a table")
+        known = {"name", "path", "warn_free", "rearm_free", "warn_used_percent",
+                 "rearm_used_percent", "look_in"}
+        if extra := set(table) - known:
+            raise SettingsError(f"unknown setting: {', '.join(sorted(extra))}")
+        name, path = table.get("name"), table.get("path")
+        if not _nonempty_text(name) or not _nonempty_text(path):
+            raise SettingsError("disk name and path must be non-empty strings without NUL")
+        self.name, self.path = name, path
+        self.percent = "warn_used_percent" in table
+        if self.percent == ("warn_free" in table):
+            raise SettingsError(f"{self.name}: set either warn_free or warn_used_percent")
+        warn_key, rearm_key, bad_rearm, parse = (
+            ("warn_used_percent", "rearm_used_percent", "rearm_free", percent_room)
+            if self.percent else ("warn_free", "rearm_free", "rearm_used_percent", size)
+        )
+        if bad_rearm in table or rearm_key not in table or not isinstance(table[warn_key], list):
+            raise SettingsError(f"{self.name}: incomplete or mismatched warning settings")
+        self.lines = [parse(line) for line in table[warn_key]]
+        self.rearm = parse(table[rearm_key])
+        if not self.lines or any(a <= b for a, b in zip(self.lines, self.lines[1:])):
+            raise SettingsError(f"{self.name}: the warning lines must get strictly stricter")
+        if self.rearm <= self.lines[0]:
+            raise SettingsError(f"{self.name}: the re-arm line must be above the first warning")
+        self.lines_key = json.dumps([self.percent, self.lines])
+        raw_look = table.get("look_in", [])
+        if not isinstance(raw_look, list) or not all(_nonempty_text(folder) for folder in raw_look):
+            raise SettingsError(f"{self.name}: look_in must be a list of non-empty strings without NUL")
+        self.look_in = list(raw_look)
+
+    def read(self):
+        result, error = [], []
+        def worker():
+            try:
+                if not os.path.ismount(self.path):
+                    raise OSError(f"{self.path} isn't mounted")
+                facts = os.statvfs(self.path)
+                free = facts.f_bavail * facts.f_frsize
+                used = (facts.f_blocks - facts.f_bfree) * facts.f_frsize
+                used_percent = 100 * used / max(used + free, 1)
+                result.append((free, used_percent, 100 - used_percent if self.percent else free))
+            except Exception as exc:
+                error.append(exc)
+        thread = threading.Thread(target=worker, daemon=True)
+        thread.start()
+        thread.join(READ_TIMEOUT)
+        if thread.is_alive():
+            raise TimeoutError(f"{self.path} timed out after {READ_TIMEOUT}s")
+        if error:
+            raise error[0]
+        self.free, self.used_percent, self.room = result[0]
+
+    def level(self):
+        """How many warning lines are crossed."""
+        return sum(self.room <= line for line in self.lines)
+
+
+def parse_notify_command(settings):
+    raw = settings.get("notify_command", NOTIFY)
+    if (not isinstance(raw, list) or not raw or not _nonempty_text(raw[0])
+            or not all(isinstance(part, str) and "\x00" not in part for part in raw)):
+        raise SettingsError("notify_command must be a non-empty list of strings without NUL")
+    return list(raw)
+
+
+def parse_rest_of_settings(settings):
+    if extra := set(settings) - {"notify_command", "look_seconds", "disk"}:
+        raise SettingsError(f"unknown top-level setting: {', '.join(sorted(extra))}")
+    raw_seconds = settings.get("look_seconds", 60)
+    if not _is_number(raw_seconds) or raw_seconds <= 0:
+        raise SettingsError("look_seconds must be a finite positive number")
+    raw_disks = settings.get("disk", [])
+    if not isinstance(raw_disks, list):
+        raise SettingsError("disk must be a list of tables")
+    disks = [Disk(table) for table in raw_disks]
+    if not disks:
+        raise SettingsError("no disk is listed")
+    if len({disk.name for disk in disks}) != len(disks):
+        raise SettingsError("two disks have the same name")
+    return float(raw_seconds), disks
+
+
+def boot_id():
+    try:
+        return Path("/proc/sys/kernel/random/boot_id").read_text().strip() or None
+    except OSError:
+        return None
+
+
+_DISK_FIELDS = {
+    "level": lambda v: type(v) is int and v >= 0,
+    "reported": lambda v: type(v) is int and v >= 0,
+    "where": lambda v: isinstance(v, str),
+    "lines": lambda v: isinstance(v, str),
+    "unreadable": lambda v: type(v) is bool,
+    "unreadable_reported": lambda v: type(v) is bool,
+    "unreadable_where": lambda v: isinstance(v, str),
+}
+
+
+def clean_disk_state(entry):
+    if not isinstance(entry, dict):
+        return {}
+    clean = {}
+    for key, valid in _DISK_FIELDS.items():
+        if key in entry:
+            if not valid(entry[key]):
+                return {}
+            clean[key] = entry[key]
+    if "samples" in entry:
+        raw = entry["samples"]
+        if not isinstance(raw, list) or not all(
+            isinstance(item, list) and len(item) == 2
+            and _is_number(item[0]) and _is_number(item[1]) and item[1] >= 0
+            for item in raw
+        ):
+            return {}
+        clean["samples"] = [[a, b] for a, b in raw]
+    return clean
+
+
+def _read_state_file(path, *, own_only=False):
+    info = os.lstat(path) if own_only else path.stat()
+    if own_only and (not stat.S_ISREG(info.st_mode) or info.st_size > 1_048_576):
+        return None, 0
+    raw = json.loads(path.read_text())
+    if own_only and not (isinstance(raw, dict) and raw.get("app") == STATE_APP):
+        return None, 0
+    return raw, info.st_mtime_ns
+
+
+def _is_own_state(path):
+    try:
+        return _read_state_file(path, own_only=True)[0] is not None
+    except (OSError, ValueError):
+        return False
+
+
+def _fresh_state(current_boot, seq=0):
+    state = {"app": STATE_APP, "seq": seq, "disks": {}}
+    if current_boot is not None:
+        state["boot"] = current_boot
+    return state
+
+
+def clean_state(raw, current_boot, fallback=False):
+    if not isinstance(raw, dict) or (fallback and raw.get("app") != STATE_APP):
+        return None
+    saved_boot = raw.get("boot")
+    if saved_boot is not None and not isinstance(saved_boot, str):
+        return None
+    if current_boot is not None and (
+        (saved_boot is not None and saved_boot != current_boot)
+        or (fallback and saved_boot != current_boot)
+    ):
+        return None
+    seq = raw.get("seq", 0)
+    state = _fresh_state(current_boot, seq if type(seq) is int and seq >= 0 else 0)
+    for key in ("settings_problem", "settings_reported"):
+        if type(raw.get(key)) is bool:
+            state[key] = raw[key]
+    if isinstance(raw.get("settings_where"), str):
+        state["settings_where"] = raw["settings_where"]
+    if isinstance(raw.get("disks"), dict):
+        for name, entry in raw["disks"].items():
+            if isinstance(name, str) and (cleaned := clean_disk_state(entry)):
+                state["disks"][name] = cleaned
+    return state
+
+
+def load_state(paths, current_boot=None):
+    best, best_key = None, None
+    for index, path in enumerate(paths):
+        try:
+            raw, mtime = _read_state_file(path, own_only=(index > 0))
+        except (OSError, ValueError):
+            continue
+        candidate = clean_state(raw, current_boot, fallback=(index > 0))
+        if candidate is not None:
+            key = (candidate["seq"], mtime, -index)
+            if best_key is None or key > best_key:
+                best, best_key = candidate, key
+    return best if best is not None else _fresh_state(current_boot)
+
+
+def _write_private_json(path, payload):
+    path.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
+    fresh = path.with_suffix(".new")
+    fd = os.open(fresh, os.O_WRONLY | os.O_CREAT | os.O_TRUNC | O_NOFOLLOW, 0o600)
+    try:
+        with os.fdopen(fd, "wb") as stream:
+            stream.write(payload)
+        fresh.replace(path)
+    except OSError:
+        try:
+            fresh.unlink(missing_ok=True)
+        except OSError:
+            pass
+        raise
+
+
+def save_state(paths, state, current_boot=None):
+    state["app"] = STATE_APP
+    state["seq"] = state.get("seq", 0) + 1
+    if current_boot is not None:
+        state["boot"] = current_boot
+    payload = json.dumps(state).encode()
+    for index, path in enumerate(paths):
+        if index > 0 and os.path.lexists(path) and not _is_own_state(path):
+            continue
+        try:
+            _write_private_json(path, payload)
+        except OSError:
+            continue
+        if index == 0:
+            for extra in paths[1:]:
+                if _is_own_state(extra):
+                    try:
+                        extra.unlink(missing_ok=True)
+                    except OSError:
+                        pass
+        return path
+    print("<3>no state file can be written", file=sys.stderr)
+    return None
+
+
+def acquire_lock(paths):
+    for path in paths:
+        try:
+            path.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
+            fd = os.open(path, os.O_RDWR | os.O_CREAT | O_NOFOLLOW, 0o600)
+        except OSError:
+            continue
+        try:
+            fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            return fd
+        except BlockingIOError:
+            os.close(fd)
+            raise
+        except OSError:
+            os.close(fd)
+    return None
+
+
+def report(paths, text, *, fallback=None):
+    """Add text to the first report file that can be written."""
+    stamp = f"{datetime.now(timezone.utc):%Y-%m-%dT%H:%M:%SZ}"
+    for path in paths:
+        try:
+            path.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
+            if path.exists() and path.stat().st_size > REPORT_LIMIT:
+                kept = path.read_bytes()[-REPORT_LIMIT // 2:]
+                path.write_bytes(kept[kept.find(b"\n") + 1:])
+            fd = os.open(path, os.O_WRONLY | os.O_APPEND | os.O_CREAT, 0o600)
+            try:
+                line = f"{stamp} {text}\n".encode()
+                if os.write(fd, line) == len(line):
+                    return path
+            finally:
+                os.close(fd)
+        except OSError:
+            continue
+    if fallback is not None:
+        print(f"<3>no report file can be written{fallback}", file=sys.stderr)
+    else:
+        print(f"<3>no report file can be written: {text}", file=sys.stderr)
+    return None
+
+
+def detail(where):
+    return f"Details: {where}" if where else "No report file could be written."
+
+
+def notify(command, title, body):
+    try:
+        subprocess.run([*command, "--", title, body], check=True, timeout=10,
+                       stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+                       stderr=subprocess.DEVNULL)
+        return True
+    except subprocess.CalledProcessError as error:
+        reason = f"exited with status {error.returncode}"
+    except subprocess.TimeoutExpired as error:
+        reason = f"timed out after {error.timeout}s"
+    except (OSError, subprocess.SubprocessError) as error:
+        reason = getattr(error, "strerror", None) or str(error)
+    print(f"<3>notification could not be sent: {reason}", file=sys.stderr)
+    return False
+
+
+def change(samples, free, now, span):
+    """Say how the free space changed over the last span seconds."""
+    older = [entry for entry in samples if entry[0] <= now - span + SAMPLE_EVERY / 2]
+    label = "hour" if span == HOUR else "day"
+    if older:
+        then = older[-1]
+        age = now - then[0]
+        when = f"in the last {label}" if age <= span + SAMPLE_EVERY * 2 else f"in the last {format_age(age)}"
+    elif samples:
+        then = samples[0]
+        when = f"in the last {format_age(now - then[0])} (no older reading)"
+    else:
+        return f"no earlier reading for the last {label}"
+    moved = then[1] - free
+    return f"{'fell' if moved >= 0 else 'grew'} {gb(abs(moved))} {when}"
+
+
+def _unescape_mount(text):
+    return re.sub(r"\\([0-7]{3})", lambda m: chr(int(m[1], 8)), text)
+
+
+def _read_mountinfo():
+    mounts = {}
+    try:
+        with open(MOUNTINFO, encoding="utf-8", errors="surrogateescape", newline="\n") as stream:
+            for line in stream:
+                left, sep, right = line.rstrip("\n").partition(" - ")
+                left_fields, right_fields = left.split(" "), right.split(" ")
+                if sep and len(left_fields) >= 5 and len(right_fields) >= 2:
+                    mounts[_unescape_mount(left_fields[4])] = (
+                        right_fields[0], _unescape_mount(right_fields[1]),
+                    )
+    except OSError:
+        pass
+    return mounts
+
+
+def _mount_of(mounts, path):
+    cur = os.path.realpath(path)
+    while cur not in mounts:
+        parent = os.path.dirname(cur)
+        if parent == cur:
+            return None
+        cur = parent
+    return mounts[cur]
+
+
+class Filesystem:
+    """Identify paths on one disk's filesystem, including same-disk btrfs subvolumes."""
+
+    def __init__(self, path):
+        self.dev = os.stat(path).st_dev
+        mounts = _read_mountinfo()
+        mount = _mount_of(mounts, path)
+        self._btrfs = mount if mount and mount[0] == "btrfs" and mount[1] else None
+        self._mounts = mounts if self._btrfs else {}
+        self._cache = {self.dev: True}
+
+    def contains(self, path, dev):
+        if dev == self.dev:
+            return True
+        if self._btrfs is None:
+            return False
+        if (cached := self._cache.get(dev)) is not None:
+            return cached
+        same = _mount_of(self._mounts, path) == self._btrfs
+        self._cache[dev] = same
+        return same
+
+
+def measure(top, skip, same_fs, stop, now):
+    """Add up one folder or file: bytes changed in the last hour, all bytes, finished.
+
+    Leaves out the folders in skip, which are searched on their own, and
+    skips entries on other filesystems.
+    """
+    if time.monotonic() > stop:
+        return 0, 0, False
+    recent = whole = 0
+    finished, linked, stack = True, set(), [top]
+    try:
+        facts = os.lstat(top)
+    except OSError:
+        return 0, 0, True
+    if not same_fs.contains(top, facts.st_dev):
+        return 0, 0, True
+    if not stat.S_ISDIR(facts.st_mode):
+        whole = facts.st_blocks * 512
+        return whole if facts.st_ctime >= now - HOUR else 0, whole, True
+    seen = 0
+    while stack:
+        if time.monotonic() > stop:
+            return recent, whole, False
+        try:
+            with os.scandir(stack.pop()) as inside:
+                for item in inside:
+                    seen += 1
+                    if seen & 63 == 0 and time.monotonic() > stop:
+                        return recent, whole, False
+                    try:
+                        facts = item.stat(follow_symlinks=False)
+                    except OSError:
+                        continue
+                    if not same_fs.contains(item.path, facts.st_dev):
+                        continue
+                    if stat.S_ISDIR(facts.st_mode):
+                        if item.path not in skip:
+                            if len(stack) < STACK_LIMIT:
+                                stack.append(item.path)
+                            else:
+                                finished = False
+                        continue
+                    if facts.st_nlink > 1:
+                        key = (facts.st_dev, facts.st_ino)
+                        if key in linked:
+                            continue
+                        if len(linked) < LINKED_LIMIT:
+                            linked.add(key)
+                    whole += facts.st_blocks * 512
+                    if facts.st_ctime >= now - HOUR:
+                        recent += facts.st_blocks * 512
+        except OSError:
+            continue
+    return recent, whole, finished
+
+
+def recent_writes(folders, seconds, now, same_fs, partial=None):
+    """Find the folders and files holding the most data that changed in the last hour.
+
+    Uses each file's change time, which copying tools can't set back. Entries
+    that changed last go first, since the time limit can cut the search short.
+    Direct children of each look_in folder are listed first, then top folders
+    are measured by a small fixed set of daemon threads taking folders from a
+    shared queue under one outside deadline: one huge top folder, or a hang
+    below a top folder (a subfolder deeper than the direct children of a
+    look_in folder), blocks only one worker. A hung mount that is a look_in
+    folder, or sits directly in one, stops the listing stage, so no folders
+    may be reported for that disk, including look_in folders listed after it;
+    the outside time limit, the "did not finish" note, and later disks still
+    hold. Returns the largest ones, how many weren't searched to the end, and
+    how many look_in folders were skipped whole.
+    """
+    folders = {os.path.normpath(folder) for folder in folders}
+    if seconds <= 0:
+        return [], len(folders), 0
+    lock, shared = partial if partial is not None else (threading.Lock(), {"top": [], "skipped": 0})
+    stop = shared["stop"] if "stop" in shared else time.monotonic() + seconds
+    dir_heap, unfinished = [], 0
+
+    def record(recent, whole, path):
+        if not recent:
+            return
+        entry = (recent, whole, path)
+        with lock:
+            top = shared["top"]
+            if len(top) < 10:
+                heapq.heappush(top, entry)
+            elif entry > top[0]:
+                heapq.heapreplace(top, entry)
+
+    for folder in sorted(folders):
+        if time.monotonic() > stop:
+            unfinished += 1
+            continue
+        try:
+            if folder.startswith("~") or not same_fs.contains(folder, os.stat(folder).st_dev):
+                with lock:
+                    shared["skipped"] += 1
+                continue
+            scandir_cm = os.scandir(folder)
+        except OSError:
+            with lock:
+                shared["skipped"] += 1
+            continue
+        seen = 0
+        try:
+            with scandir_cm as inside:
+                for entry in inside:
+                    seen += 1
+                    if seen & 63 == 0 and time.monotonic() > stop:
+                        unfinished += 1
+                        break
+                    if entry.path in folders:
+                        continue
+                    try:
+                        facts = entry.stat(follow_symlinks=False)
+                    except OSError:
+                        continue
+                    if not same_fs.contains(entry.path, facts.st_dev):
+                        continue
+                    if stat.S_ISDIR(facts.st_mode):
+                        item = (facts.st_ctime, entry.path)
+                        if len(dir_heap) < TOP_LIMIT:
+                            heapq.heappush(dir_heap, item)
+                        else:
+                            if item > dir_heap[0]:
+                                heapq.heapreplace(dir_heap, item)
+                            unfinished += 1
+                    elif facts.st_ctime >= now - HOUR:
+                        whole = facts.st_blocks * 512
+                        record(whole, whole, entry.path)
+        except OSError:
+            unfinished += 1
+
+    order = [path for _, path in sorted(dir_heap, reverse=True)]
+    if order:
+        if time.monotonic() > stop:
+            unfinished += len(order)
+        else:
+            pending = queue.SimpleQueue()
+            for path in order:
+                pending.put(path)
+            worker_unfinished = [0]
+            worker_error = []
+
+            def measure_worker():
+                try:
+                    while True:
+                        if time.monotonic() > stop:
+                            return
+                        try:
+                            top = pending.get_nowait()
+                        except queue.Empty:
+                            return
+                        recent, whole, finished = measure(top, folders, same_fs, stop, now)
+                        record(recent, whole, top)
+                        if not finished:
+                            with lock:
+                                worker_unfinished[0] += 1
+                except Exception as exc:
+                    with lock:
+                        worker_error.append(exc)
+
+            workers = [
+                threading.Thread(target=measure_worker, daemon=True)
+                for _ in range(min(LOOK_WORKERS, len(order)))
+            ]
+            for thread in workers:
+                thread.start()
+            outer_stop = shared.get("deadline", stop + LOOK_MARGIN)
+            for thread in workers:
+                remaining = outer_stop - time.monotonic()
+                if remaining > 0:
+                    thread.join(remaining)
+            hung = sum(thread.is_alive() for thread in workers)
+            with lock:
+                if worker_error:
+                    raise worker_error[0]
+                unfinished += worker_unfinished[0] + pending.qsize() + hung
+                if hung:
+                    shared["timed_out"] = True
+    with lock:
+        return sorted(shared["top"], reverse=True), unfinished, shared["skipped"]
+
+
+def search_disk(disk, budget, now):
+    """Run one disk's cause search in a daemon thread bounded by budget + LOOK_MARGIN.
+
+    Returns (found, unfinished, skipped, timed_out, fs_error).
+    """
+    if budget <= 0:
+        return [], len({os.path.normpath(folder) for folder in disk.look_in}), 0, False, None
+    soft_stop = time.monotonic() + budget
+    deadline = soft_stop + LOOK_MARGIN
+    lock = threading.Lock()
+    shared = {
+        "top": [], "skipped": 0, "stop": soft_stop, "deadline": deadline, "timed_out": False,
+    }
+    done = {}
+
+    def worker():
+        try:
+            try:
+                same_fs = Filesystem(disk.path)
+            except OSError as error:
+                with lock:
+                    done["fs_error"] = error
+                return
+            result = recent_writes(disk.look_in, budget, now, same_fs, (lock, shared))
+            with lock:
+                done["result"] = result
+        except Exception as exc:
+            with lock:
+                done["error"] = exc
+
+    thread = threading.Thread(target=worker, daemon=True)
+    thread.start()
+    thread.join(budget + LOOK_MARGIN)
+    with lock:
+        if "error" in done:
+            raise done["error"]
+        if "fs_error" in done:
+            return [], 0, 0, False, done["fs_error"]
+        if "result" in done:
+            found, unfinished, skipped = done["result"]
+            return found, unfinished, skipped, shared["timed_out"], None
+        return sorted(shared["top"], reverse=True), 0, shared["skipped"], True, None
+
+
+def note_problem(bucket, key, prefix, reports, command, text, title, *, fallback=None):
+    if not bucket.get(f"{prefix}_reported"):
+        where = report(reports, text, fallback=fallback)
+        bucket[f"{prefix}_reported"] = True
+        bucket[f"{prefix}_where"] = str(where) if where else ""
+    if not bucket.get(key):
+        bucket[key] = notify(command, title, detail(bucket.get(f"{prefix}_where")))
+
+
+def clear_problem(bucket, key, prefix, reports, ok_text):
+    was = bucket.pop(key, False)
+    reported = bucket.pop(f"{prefix}_reported", False)
+    bucket.pop(f"{prefix}_where", None)
+    if was or reported:
+        report(reports, ok_text)
+
+
+def check(disk, disks_state, command, reports, now):
+    """Read one disk and warn if needed. Return True to look for the cause."""
+    mine = disks_state.setdefault(disk.name, {})
+    try:
+        disk.read()
+    except OSError as error:
+        note_problem(mine, "unreadable", "unreadable", reports, command,
+                     f"PROBLEM {disk.name} can't be read: {error}",
+                     f"{disk.name}: free space can't be read",
+                     fallback=f": PROBLEM {disk.name} can't be read")
+        return False
+    clear_problem(mine, "unreadable", "unreadable", reports, f"OK {disk.name} can be read again")
+
+    if "lines" in mine and mine["lines"] != disk.lines_key:
+        for key in ("level", "reported", "where"):
+            mine.pop(key, None)
+    mine["lines"] = disk.lines_key
+
+    samples = sorted(
+        (entry for entry in mine.get("samples", []) if now - DAY - 600 <= entry[0] <= now),
+        key=lambda entry: entry[0],
+    )
+    warned, level, look = mine.get("level", 0), disk.level(), False
+    if level > warned:
+        if mine.get("reported") != level:  # else only the notification is still missing
+            where = report(
+                reports, f"WARNING {disk.name}: {gb(disk.free)} free, {disk.used_percent:.0f}% used; "
+                f"{change(samples, disk.free, now, HOUR)}; {change(samples, disk.free, now, DAY)}")
+            mine["reported"], mine["where"] = level, str(where) if where else ""
+            look = bool(disk.look_in)
+        if notify(command, f"{disk.name} is running out of space",
+                  f"{gb(disk.free)} free, {disk.used_percent:.0f}% used. {detail(mine.get('where'))}"):
+            mine["level"] = level
+    elif (warned or mine.get("reported")) and disk.room >= disk.rearm:
+        mine["level"] = 0
+        mine.pop("reported", None)
+        mine.pop("where", None)
+        report(reports, f"OK {disk.name}: {gb(disk.free)} free, {disk.used_percent:.0f}% used")
+    if not samples or now - samples[-1][0] >= SAMPLE_EVERY:
+        samples.append([int(now), disk.free])
+    mine["samples"] = samples
+    return look
+
+
+def main(argv=None):
+    run_start = time.monotonic()
+    home = Path.home()
+    runtime = Path(os.environ.get("XDG_RUNTIME_DIR") or f"/run/user/{os.getuid()}")
+    parser = argparse.ArgumentParser(description="Warn when a disk is running out of space.")
+    parser.add_argument("--config", type=Path,
+                        default=home / ".config/disk-space-warning/config.toml")
+    parser.add_argument("--state", type=Path, default=runtime / "disk-space-warning")
+    parser.add_argument("--report", type=Path,
+                        default=home / ".local/state/disk-space-warning/report.log")
+    options = parser.parse_args(argv)
+    reports = [options.report]
+    if (fallback_report := options.state / "report.log").resolve() != options.report.resolve():
+        reports.append(fallback_report)
+    lock_files = [options.state / "lock"]
+    state_files = [options.state / "state.json"]
+    if options.report.parent.resolve() != options.state.resolve():
+        lock_files.append(options.report.parent / f"{STATE_APP}.lock")
+        state_files.append(options.report.parent / f"{STATE_APP}.state.json")
+
+    try:
+        lock = acquire_lock(lock_files)
+    except BlockingIOError:
+        return 0
+
+    try:
+        current_boot, now = boot_id(), time.time()
+        state, command = load_state(state_files, current_boot), NOTIFY
+        try:
+            settings = tomllib.loads(options.config.read_text())
+            command = parse_notify_command(settings)
+            seconds, disks = parse_rest_of_settings(settings)
+        except (OSError, ValueError, TypeError, AttributeError, SettingsError) as error:
+            note_problem(state, "settings_problem", "settings", reports, command,
+                         f"PROBLEM with the settings: {error}", "Disk space warnings are off")
+            save_state(state_files, state, current_boot)
+            print(f"<3>settings: {error}", file=sys.stderr)
+            return 1
+        clear_problem(state, "settings_problem", "settings", reports,
+                      "OK the settings can be read again")
+        configured = {disk.name for disk in disks}
+        state["disks"] = {name: entry for name, entry in state["disks"].items()
+                          if name in configured}
+        look = []
+        for disk in disks:
+            if check(disk, state["disks"], command, reports, now):
+                look.append(disk)
+            save_state(state_files, state, current_boot)
+
+        overall_stop = run_start + TOTAL_LOOK_LIMIT
+        for index, disk in enumerate(look):  # slow, so only after every disk has been checked
+            budget = min(seconds, max(0.0, (overall_stop - time.monotonic()) / (len(look) - index)))
+            found, unfinished, skipped, timed_out, fs_error = search_disk(disk, budget, now)
+            if fs_error is not None:
+                reason = fs_error.strerror or str(fs_error)
+                report(
+                    reports,
+                    f"CAUSE {disk.name}: search did not run (could not identify filesystem: {reason})",
+                    fallback="; cause details omitted",
+                )
+                continue
+            text = "".join(f"\n    {gb(recent)} changed of {gb(whole)}  {path!r}"
+                           for recent, whole, path in found) or "\n    nothing found"
+            notes = []
+            if skipped:
+                notes.append(f"{skipped} look_in {'folder' if skipped == 1 else 'folders'} skipped")
+            if timed_out:
+                notes.append("search did not finish (timed out)")
+            elif unfinished:
+                notes.append(f"{unfinished} not searched to the end")
+            extra = f"; {'; '.join(notes)}" if notes else ""
+            report(
+                reports,
+                f"CAUSE {disk.name}, data on this filesystem changed in the last hour "
+                f"(other filesystems, unreadable entries, and unlinked open files not counted{extra}):{text}",
+                fallback="; cause details omitted",
+            )
+        return 0
+    finally:
+        if lock is not None:
+            os.close(lock)
+
+
+if __name__ == "__main__":
+    sys.exit(main())

@@ -88,6 +88,7 @@ check_shell_syntax() {
     tests/claude-skill-sync.zsh \
     tests/codex-firecrawl-axi-rules.zsh \
     tests/container-runtime-bindings.zsh \
+    tests/disk-space-warning.zsh \
     tests/global-agents-policy.zsh \
     tests/hindsight-agents-bindings.zsh \
     tests/identity-bindings.zsh \
@@ -112,6 +113,7 @@ group_shell_bindings() {
   check_shell_syntax
   zsh -f tests/claude-data-disk-check.zsh
   zsh -f tests/claude-data-disk-check-notify.zsh
+  PYTHONDONTWRITEBYTECODE=1 zsh -f tests/disk-space-warning.zsh
   zsh -f tests/claude-display2-sway.zsh
   zsh -f tests/claude-skill-sync.zsh
   # The suite runs the skills' Python tests. Bytecode written under the checkout
@@ -169,6 +171,7 @@ group_python_checks() {
   python3 -m unittest tests.test_proton_drive_desktop tests.test_proton_drive_desktop_deployment
   python3 -m unittest tests.test_memory_telemetry
   python3 -m unittest tests.test_claude_helper_transcripts
+  python3 -B -m unittest -v tests.test_disk_space_warning
   python3 -m unittest tests/test_agent_equipment_acceptance.py
   python3 -m unittest tests/test_agent_equipment_acceptance_evidence.py
   python3 -m unittest tests/test_agent_equipment_adapter_contract.py
