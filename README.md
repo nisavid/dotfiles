@@ -75,3 +75,11 @@ chezmoi apply
 The [quota safeguard adapter](docs/CODEX_QUOTA_SAFEGUARD.md) installs a reviewed
 `nisavid/agents` revision on Linux when explicitly selected. It is disabled by
 default and never activates the watcher or MCP companion during chezmoi apply.
+
+## Tools
+
+- [Hooks-off Git wrapper](docs/GIT_HOOKS_OFF.md): on Linux, installs a `git`
+  wrapper at `~/.local/share/git-hooks-off/path-v1/git` and its `bash`/`zsh`
+  environment file at `~/.local/share/git-hooks-off/hooks-off-env-v1.sh` to run
+  `/usr/bin/git` with hooks and `core.fsmonitor` off. Nothing enables it by
+  default.

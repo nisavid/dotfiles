@@ -1,0 +1,148 @@
+# hooks-off-env-v1.sh: the file that CLAUDE_ENV_FILE names, for bash and zsh.
+#
+# What it does:
+# Claude Code runs this text before each shell command. It does three things, and changes no
+# configuration file:
+# - It puts the folder that holds the hooks-off git (path-v1) first on PATH, so that "git" is the
+#   hooks-off git.
+# - It exports the same 31 settings as GIT_CONFIG_COUNT variables. So a Git that is found another
+#   way, such as another git that a later command puts first on PATH, or Git by its full path,
+#   still has hook files, the file system monitor, and every hook event off.
+# - It runs the hooks-off git with --version. That git refuses when the configuration holds a
+#   "hook." setting or an "onbranch:" include, or cannot be read. So its refusal line appears
+#   before every command, whichever Git that command then finds. The command itself still runs,
+#   except in a shell that stops at the first error (set -e). This starts Git three times for each
+#   shell command. It misses a folder that the command enters later, and settings that are written
+#   during the command.
+#
+# If GIT_CONFIG_COUNT is already set to a number, this file keeps the settings it holds and adds
+# its 31 settings after them. It also exports GITNH_ENV_BASE, the number of settings that were
+# there before its own. When it runs again and GIT_CONFIG_COUNT is still that number plus 31, it
+# writes the same 31 variables again and adds no more, so the environment does not grow with each
+# command.
+#
+# How to use it:
+# Before use, put the absolute path of the folder that holds the hooks-off git (path-v1) into the
+# first line of code below, without a slash at the end. For Claude Code, set CLAUDE_ENV_FILE to the
+# path of a copy of this file.
+#
+# How to check that it is active:
+# To check whether the hooks-off git is active, run both:
+#   command -v git
+#   git config --show-scope --get hook.pre-commit.enabled
+# It is active when the first prints the path of the hooks-off git, and the second prints "command"
+# and "false", or a line that says "git (hooks off): refused". A parent Git command that passes the
+# same setting on, and GIT_CONFIG_COUNT variables with the same setting, also make the second
+# command print "command" and "false". So command -v git must print the path of the hooks-off git.
+# An agent runs both before its first Git command in a session, again after the context is
+# summarized, and again in every subagent.
+#
+# When "git" is not the hooks-off git after this file sets PATH and exports the variables, it skips
+# the --version check and prints a line that starts with "git (hooks off): WARNING".
+# What the WARNING line cannot see: a git that a command puts first itself. This file runs before
+# the command, and puts its folder first again before the next one. The line appears only when the
+# hooks-off git is missing or not executable, or when an alias or a function hides it. A folder
+# that is written with a slash at the end can also make it appear, without a reason.
+#
+# If GIT_CONFIG_COUNT is set to anything that is not a number, Git is blocked in this shell, and a
+# line that starts with "git (hooks off): STOP" says so. That also happens for a number with a 0 in
+# front, such as 007, and for a number with seven digits or more. An empty value counts as 0.
+#
+# What to do when it is not active, or when WARNING or STOP appears:
+# If you see the STOP line, Git hooks are not off and Git is blocked in this shell. Tell whoever
+# you work for.
+#
+# If the check says that the hooks-off git is not active, or if you see the WARNING line, write the
+# hooks-off options out on every Git command, run the check for configured hooks below in each
+# repository, and tell whoever you work for.
+#
+# To write the hooks-off options out by hand, put these options after git and before the command
+# name: -c core.hooksPath=/dev/null -c core.fsmonitor=false, and -c hook.<event>.enabled=false for
+# each event in the list in the code of this file. They need Git 2.55.0 or later.
+#
+# Check for configured hooks:
+#   env -u GIT_CONFIG git config --show-scope --get-regexp '^hook\.|packobjectshook|recentobjectshook' | grep -v -E '^command[[:space:]]hook\.[a-z0-9-]+\.enabled false$'
+# Run this command in a repository before the first Git command there, and in each submodule. It
+# must print nothing. Any line it prints, a setting or a refusal line, means stop and tell whoever
+# you work for, because such a setting can make a hook run in spite of the hooks-off options. The
+# grep part hides only switches that are set to false for this command, as this tool sets them. The
+# command does not look for "onbranch:" includes.
+#
+# Requirements:
+# - Bash or zsh, and the hooks-off git (path-v1).
+# - Git 2.55.0 or later for the event switches and the hooks-off options.
+# - Nobody but your own user and root may be able to write to this file, the hooks-off git, its
+#   folder, or any folder above that folder. That folder must hold only the hooks-off git.
+#
+# Limits:
+# What the variables do not do:
+# - A Git that is found another way does not check the configuration. A "hook." setting or an
+#   "onbranch:" include there is not refused, and a hook that is set in the configuration can run.
+#   Only the refusal line from the --version check before the command can show it.
+# - A program that sets its own GIT_CONFIG_COUNT replaces these settings, and a program that clears
+#   its environment, such as sudo, tox, a container, or ssh, removes them. Hooks then run, and
+#   nothing says so.
+# - An option on a command, such as -c or --config-env, wins over a variable for the same setting.
+# - They cover the Git commands that an agent runs in its shell. They do not cover Git that Claude
+#   Code or the Claude desktop app starts itself, for example to make a worktree. Nothing here
+#   turns hooks off for it.
+# - Git older than 2.31.0 does not read the variables. Git older than 2.55.0 reads them, but does
+#   not know the event switches: only hook files and the file system monitor are off there.
+#
+# Some test suites fail in a session that this file sets up. The hooks-off git is the cause, not
+# the variables: it refuses the "hook." settings that the tests make, or keeps off a hook file that
+# a test expects.
+#
+# In a test with Claude Code version 2.1.358 and a file that held only the PATH line, the commands
+# of the main session and of subagents ran the git in that folder. In a second test with that
+# version, run without the desktop app, this file was used whole. Its refusal line and its WARNING
+# line reached the agent, in the main session and in a subagent. When a session does not load this
+# file, nothing says so; only the check shows it. A session hook that changes PATH can override it,
+# and so can a hook that runs on a folder change, in the middle of a session. Not tested: the
+# Claude desktop app, CLAUDE_ENV_FILE set in Claude Code's settings, and whether instructions to
+# run the check reach a subagent.
+#
+# See path-v1/git for the limits of the hooks-off git itself.
+
+gitnh_folder={{ $dir := joinPath .chezmoi.homeDir ".local/share/git-hooks-off/path-v1" }}{{ if or (not (hasPrefix "/" $dir)) (hasSuffix "/" $dir) (regexMatch "[[:space:][:cntrl:]:;\"'`$\\\\|&<>(){}*?#~!\\[\\]]" $dir) }}{{ fail (printf "hooks-off-env-v1.sh: invalid gitnh_folder path %q" $dir) }}{{ end }}{{ $dir }}
+
+case "$PATH" in
+  "$gitnh_folder" | "$gitnh_folder":*) ;;
+  *) export PATH="$gitnh_folder:$PATH" ;;
+esac
+gitnh_i=${GIT_CONFIG_COUNT:-0}
+case "$gitnh_i" in 0) ;; 0* | *[!0-9]* | ???????*) gitnh_i= ;; esac
+case "${GITNH_ENV_BASE-}" in
+  0 | [1-9] | [1-9][0-9] | [1-9][0-9][0-9] | [1-9][0-9][0-9][0-9])
+    if [ -n "$gitnh_i" ] && [ "$gitnh_i" -eq $((GITNH_ENV_BASE + 31)) ]; then
+      gitnh_i=$GITNH_ENV_BASE
+    fi
+    ;;
+esac
+if [ -n "$gitnh_i" ]; then
+  export GITNH_ENV_BASE="$gitnh_i"
+  export "GIT_CONFIG_KEY_$gitnh_i=core.hooksPath" "GIT_CONFIG_VALUE_$gitnh_i=/dev/null"
+  gitnh_i=$((gitnh_i + 1))
+  export "GIT_CONFIG_KEY_$gitnh_i=core.fsmonitor" "GIT_CONFIG_VALUE_$gitnh_i=false"
+  gitnh_i=$((gitnh_i + 1))
+  for gitnh_event in \
+    applypatch-msg pre-applypatch post-applypatch pre-commit pre-merge-commit \
+    prepare-commit-msg commit-msg post-commit pre-rebase post-checkout post-merge pre-push \
+    pre-receive update proc-receive post-receive post-update reference-transaction \
+    receive-report push-to-checkout pre-auto-gc post-rewrite sendemail-validate \
+    fsmonitor-watchman p4-changelist p4-prepare-changelist p4-post-changelist p4-pre-submit \
+    post-index-change; do
+    export "GIT_CONFIG_KEY_$gitnh_i=hook.$gitnh_event.enabled" "GIT_CONFIG_VALUE_$gitnh_i=false"
+    gitnh_i=$((gitnh_i + 1))
+  done
+  export GIT_CONFIG_COUNT="$gitnh_i"
+  if [ "$(command -v git)" != "$gitnh_folder/git" ]; then
+    echo "git (hooks off): WARNING: \"git\" is not $gitnh_folder/git, so nothing checks the configuration for hooks. Write the hooks-off options out on every Git command, and in each repository, first run the check for configured hooks. Both are in the comments of hooks-off-env-v1.sh. Tell whoever you work for." >&2
+  else
+    "$gitnh_folder/git" --version >/dev/null
+  fi
+else
+  export GIT_CONFIG_COUNT=git-hooks-are-not-off
+  echo "git (hooks off): STOP: GIT_CONFIG_COUNT was set to something that is not a number, so Git hooks are NOT off, and Git is blocked in this shell. Tell whoever you work for." >&2
+fi
+unset gitnh_folder gitnh_i gitnh_event

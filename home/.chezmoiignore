@@ -35,11 +35,11 @@ Library
 {{ if ne .chezmoi.os "linux" }}
 # The provider selector, the systemd user units, the build-tool shims that run
 # builds in builds.slice, with the makepkg setting that goes with them, the
-# memory telemetry collector that memory-telemetry.service runs, and the
-# notifier that claude-data-disk-check.service runs, with the script that
-# starts its timer, are Linux session integrations. So is the headless sway
-# display for Claude Desktop computer use: its sway config, its link helper,
-# and the script that enables its unit.
+# memory telemetry collector that memory-telemetry.service runs, the notifier
+# that claude-data-disk-check.service runs, with the script that starts its
+# timer, and the hooks-off Git wrapper with its env file are Linux-only. So is
+# the headless sway display for Claude Desktop computer use: its sway config,
+# its link helper, and the script that enables its unit.
 .config/claude-display2-sway
 .config/environment.d/98-proton-pass.conf
 .config/pacman/build-bin
@@ -55,6 +55,7 @@ Library
 .local/bin/proton-drive-desktop
 .local/bin/standing-resource-admission
 .local/lib/builds-slice
+.local/share/git-hooks-off
 enable-claude-display2-sway.sh
 start-claude-data-disk-check.sh
 

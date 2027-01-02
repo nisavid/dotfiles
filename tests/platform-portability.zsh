@@ -545,6 +545,7 @@ typeset -a darwin_only_patterns=(
   '.local/bin/proton-drive-desktop'
   '.local/bin/standing-resource-admission'
   '.local/lib/builds-slice'
+  '.local/share/git-hooks-off'
   'enable-claude-display2-sway.sh'
   'start-claude-data-disk-check.sh'
 )
@@ -821,6 +822,8 @@ touch \
 mkdir -p "$fixture_source/private_dot_local/lib"
 cp "$repo_root/home/private_dot_local/bin/executable_plugin-sync" "$fixture_source/private_dot_local/bin/"
 cp -R "$repo_root/home/private_dot_local/lib/plugin-sync" "$fixture_source/private_dot_local/lib/"
+cp -R "$repo_root/home/private_dot_local/private_share/private_git-hooks-off" \
+  "$fixture_source/private_dot_local/private_share/"
 touch "$fixture_config"
 
 managed=$(
@@ -862,7 +865,11 @@ typeset -a display2_targets=(
   '.local/bin/claude-display2-link'
   'enable-claude-display2-sway.sh'
 )
-for target in $display2_targets $drkonqi_targets; do
+typeset -a git_hooks_off_targets=(
+  '.local/share/git-hooks-off/path-v1/git'
+  '.local/share/git-hooks-off/hooks-off-env-v1.sh'
+)
+for target in $display2_targets $drkonqi_targets $git_hooks_off_targets; do
   print -r -- "$managed" | grep -Fqx -- "$target" ||
     fail "Linux does not manage $target"
 done
@@ -888,7 +895,7 @@ for plugin_target in .local/bin/plugin-sync .local/lib/plugin-sync/{archive_comp
 done
 ! print -r -- "$darwin_managed" | grep -Fqx -- ".config/$open_terminal_dropin" ||
   fail 'Darwin manages the open-terminal service drop-in'
-for target in $display2_targets $drkonqi_targets; do
+for target in $display2_targets $drkonqi_targets $git_hooks_off_targets; do
   ! print -r -- "$darwin_managed" | grep -Fqx -- "$target" ||
     fail "Darwin manages $target"
 done

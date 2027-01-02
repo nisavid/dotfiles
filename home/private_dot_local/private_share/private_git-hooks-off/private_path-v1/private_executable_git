@@ -1,0 +1,220 @@
+#!/bin/sh
+# git: run Git with every Git hook off, for a program that starts Git itself.
+#
+#   PATH=<the folder that holds this file>:$PATH <program>
+#
+# What it does:
+# It runs /usr/bin/git and turns off hook files, the file system monitor, and every hook event in
+# the list below. The settings are arguments, so they hold when the program removes or replaces the
+# GIT_* variables. It changes no configuration file. Arguments, standard streams, exit status, and
+# working folder pass through unchanged.
+# Names in the code that start with gitnh stand for "git, no hooks".
+#
+# How to use it:
+# Put the folder that holds this file first on PATH as an absolute path, as shown above.
+#
+# In Claude Code, CLAUDE_ENV_FILE can name a copy of hooks-off-env-v1.sh. That file puts the folder
+# of this file first on PATH, and exports the same settings as GIT_CONFIG_COUNT variables. So when
+# a later command puts another git first on PATH, or calls Git by its full path, that Git still has
+# hook files, the file system monitor, and every hook event off. That file also runs this one with
+# --version before each shell command, so the refusal line appears first when the folder that the
+# command starts in has a "hook." setting or an "onbranch:" include.
+#
+# How to check that it is active:
+# When this file is missing, or another git comes first on PATH, nothing says so at that moment,
+# and without the variables of hooks-off-env-v1.sh, hooks run. To check whether this file is
+# active, run both:
+#   command -v git
+#   git config --show-scope --get hook.pre-commit.enabled
+# It is active when the first prints the path of this file, and the second prints "command" and
+# "false", or a line that says "git (hooks off): refused". A parent Git command that passes the
+# same setting on, and GIT_CONFIG_COUNT variables with the same setting, also make the second
+# command print "command" and "false". So command -v git must print the path of this file.
+# An agent runs both before its first Git command in a session, again after the context is
+# summarized, and again in every subagent.
+#
+# What to do when it is not active:
+# When the check says that this file is not active, write the hooks-off options out on every Git
+# command, run the check for configured hooks below in each repository, and tell whoever you work
+# for.
+#
+# To write the hooks-off options out by hand, put these options after git and before the command
+# name: -c core.hooksPath=/dev/null -c core.fsmonitor=false, and -c hook.<event>.enabled=false for
+# each event in the list in the code of this file. They need Git 2.55.0 or later.
+#
+# Check for configured hooks:
+#   env -u GIT_CONFIG git config --show-scope --get-regexp '^hook\.|packobjectshook|recentobjectshook' | grep -v -E '^command[[:space:]]hook\.[a-z0-9-]+\.enabled false$'
+# Run this command in a repository before the first Git command there, and in each submodule. It
+# must print nothing. Any line it prints, a setting or a refusal line, means stop and tell whoever
+# you work for, because such a setting can make a hook run in spite of the hooks-off options. The
+# grep part hides only switches that are set to false for this command, as this tool sets them. The
+# command does not look for "onbranch:" includes.
+#
+# When it refuses:
+# It refuses when the configuration holds any setting whose name starts with "hook.", because Git
+# has settings that bring such hooks back. It also refuses when the configuration holds an
+# includeIf setting with an "onbranch:" condition, because the command can change the branch after
+# the check, whatever the included file holds. It refuses when the variable GIT_CONFIG is set,
+# because "git config" then reads only the file that it names.
+#
+# It reads the configuration as the command would: every level, the options before the command
+# name, such as -C, -c, --config-env, and --git-dir, and the GIT_CONFIG_* variables. So in a shell
+# that "git -c" started, it also reads the settings that Git passed on. It allows only the settings
+# that it adds itself: hook.<event>.enabled set to false, for this command, by a parent command, or
+# by GIT_CONFIG_COUNT variables, such as those of hooks-off-env-v1.sh.
+#
+# When it refuses, it prints a line that starts with "git (hooks off): refused" and ends with
+# "Don't call Git by another path. Tell whoever you work for.", and exits with 125, without running
+# the command. A program that Git runs can also exit with 125. When Git cannot read its
+# configuration or rejects an option before the command name, the exit status is 125, not Git's
+# own, and Git's message is followed by a refusal line. git --version and git --help are refused as
+# well when a "hook." setting exists.
+#
+# Requirements:
+# - Git 2.55.0 or later.
+# - Nobody but your own user and root may be able to write to this file, its folder, every folder
+#   above it, or the file that CLAUDE_ENV_FILE names.
+# - The folder must be on PATH as an absolute path and hold only this file.
+# - This file always runs /usr/bin/git, even when the caller's PATH would have found another Git.
+#
+# Limits:
+# With hooks-off-env-v1.sh, a Git that is found another way (another git on PATH or a full path)
+# does not check the configuration: it does not refuse a "hook." setting or an "onbranch:" include,
+# and a hook that is set in the configuration can run. The GIT_CONFIG_COUNT variables do not reach
+# a program that clears its environment, such as sudo, tox, a container, or ssh, and a program that
+# sets its own GIT_CONFIG_COUNT replaces them. Hooks then run, and nothing says so. Git older than
+# 2.31.0 does not read the variables.
+#
+# In a test with Claude Code version 2.1.358 and a file that held only the PATH line, the commands
+# of the main session and of subagents ran the git in that folder. In a second test with that
+# version, run without the desktop app, hooks-off-env-v1.sh was used whole. Its refusal line and
+# its WARNING line reached the agent, in the main session and in a subagent. When a session does
+# not load that file, nothing says so; only the check shows it. A session hook that changes PATH
+# can override it, and so can a hook that runs on a folder change, in the middle of a session. Not
+# tested: the Claude desktop app, CLAUDE_ENV_FILE set in Claude Code's settings, and whether
+# instructions to run the check reach a subagent.
+#
+# Where it does not work:
+# - It covers the Git commands that an agent runs in its shell. It does not cover Git that Claude
+#   Code or the Claude desktop app starts itself, for example to make a worktree. Nothing here
+#   turns hooks off for it.
+# - Git older than 2.55.0: it refuses to run.
+# - Git newer than 2.98.0 may have hook events that the list below lacks. Compare the list with
+#   "git help githooks".
+# - A submodule, another worktree, or another repository that Git enters: its configuration is not
+#   checked, and hooks that are set there can run.
+# - git clone and git init: the configuration of the new repository is not checked. Hooks set by
+#   "git clone -c", a config file in a template folder, or an include for the new folder can run.
+# - An include that starts to apply, or whose file changes, while the command runs: hooks that the
+#   file sets can run. Examples are an includeIf setting with a "hasconfig:" condition and
+#   "git remote add -f", and an include of a tracked file and "git pull --rebase --autostash". Only
+#   an "onbranch:" condition is refused.
+# - An option in the arguments that sets core.hooksPath or core.fsmonitor, such as -c or
+#   --config-env: it replaces the setting of this command, and hook files or the file system monitor
+#   can run.
+# - A program or an alias that Git starts and that sets hooks itself, for example with "git -c".
+# - A program that calls /usr/bin/git, or Git by any other full path, bypasses it. So does one that
+#   calls a git-* program in Git's own folder.
+# - Anything that later sets PATH, or puts another folder that holds a git before this one. In this
+#   case and the one before it, only the variables of hooks-off-env-v1.sh are left, with the limits
+#   above, if the session has them. Otherwise nothing is left.
+# - Some test suites fail with this file first on PATH. It refuses the "hook." settings that the
+#   tests make, or keeps off a hook file that a test expects.
+# - A program that Git starts (an alias or rebase --exec) and that removes the GIT_* variables:
+#   Git puts its own folder first on PATH.
+# - A program that runs another Git, older than 2.55.0: hooks set in the configuration can run.
+# - A push: the hooks of the receiving repository still run, on this computer or on a server.
+# - Programs that run hook files themselves, such as git cvsserver.
+# - Programs that read the configuration see these settings: "git config core.hooksPath" prints
+#   /dev/null, and "git lfs install --local" fails.
+# - Only hooks and core.fsmonitor are turned off. Git still runs every other program that the
+#   configuration, the attributes, or the environment names: clean, smudge, and process filters,
+#   the ssh command, credential and askpass helpers, pagers, editors, signing programs, external
+#   diff, textconv, and merge drivers, remote helpers, "!" aliases, and "!" submodule update
+#   commands. uploadpack.packObjectsHook and gc.recentObjectsHook also still run: despite their
+#   names, they are not hook events.
+# What a hook would have done is left undone, such as the Git LFS upload before a push.
+
+gitnh_refuse() {
+  printf '%s\n' "git (hooks off): refused: $1. Don't call Git by another path. Tell whoever you work for." >&2
+  exit 125
+}
+
+gitnh_version=$(/usr/bin/git --version) || gitnh_refuse 'cannot run /usr/bin/git'
+gitnh_version=${gitnh_version#git version }
+gitnh_major=${gitnh_version%%.*}
+gitnh_minor=${gitnh_version#*.}
+gitnh_minor=${gitnh_minor%%.*}
+for gitnh_part in "$gitnh_major" "$gitnh_minor"; do
+  case "$gitnh_part" in
+    '' | *[!0-9]*) gitnh_refuse "cannot read the Git version from '$gitnh_version'" ;;
+  esac
+done
+if [ "$gitnh_major" -gt 2 ] || { [ "$gitnh_major" -eq 2 ] && [ "$gitnh_minor" -ge 55 ]; }; then :; else
+  gitnh_refuse "needs Git 2.55.0 or later, the first that can turn off configured hooks by event; this is Git $gitnh_version"
+fi
+
+gitnh_tab=$(printf '\t')
+gitnh_settings='-c core.hooksPath=/dev/null -c core.fsmonitor=false'
+gitnh_own=' '
+for gitnh_event in \
+  applypatch-msg pre-applypatch post-applypatch pre-commit pre-merge-commit \
+  prepare-commit-msg commit-msg post-commit pre-rebase post-checkout post-merge pre-push \
+  pre-receive update proc-receive post-receive post-update reference-transaction \
+  receive-report push-to-checkout pre-auto-gc post-rewrite sendemail-validate \
+  fsmonitor-watchman p4-changelist p4-prepare-changelist p4-post-changelist p4-pre-submit \
+  post-index-change; do
+  gitnh_settings="$gitnh_settings -c hook.$gitnh_event.enabled=false"
+  gitnh_own="${gitnh_own}hook.$gitnh_event.enabled "
+done
+
+[ -z "${GIT_CONFIG+set}" ] || gitnh_refuse 'the variable GIT_CONFIG is set'
+
+# Count the options before the command name: they can choose another repository or add settings.
+gitnh_count=0
+gitnh_value=no
+for gitnh_argument in "$@"; do
+  if [ "$gitnh_value" = yes ]; then gitnh_value=no; else
+    case "$gitnh_argument" in
+      --version | --help | --exec-path | --html-path | --man-path | --info-path) break ;;
+      --list-cmds=* | -v | -h) break ;;
+      -C | -c | --config-env | --git-dir | --work-tree | --namespace | --attr-source) gitnh_value=yes ;;
+      -*) ;;
+      *) break ;;
+    esac
+  fi
+  gitnh_count=$((gitnh_count + 1))
+done
+
+# gitnh_hooks ARGUMENTS: list the hook settings and the "onbranch:" includes that Git reads with the
+# counted options
+gitnh_hooks() {
+  for gitnh_argument in "$@"; do
+    shift
+    if [ "$gitnh_count" -gt 0 ]; then
+      set -- "$@" "$gitnh_argument"
+      gitnh_count=$((gitnh_count - 1))
+    fi
+  done
+  /usr/bin/git "$@" config --show-scope --get-regexp '^(hook\.|includeif\.onbranch:)'
+}
+gitnh_found=$(gitnh_hooks "$@")
+case $? in
+  0)
+    while IFS= read -r gitnh_line; do
+      gitnh_name=${gitnh_line#"command$gitnh_tab"}
+      case "$gitnh_line:$gitnh_own" in
+        "command$gitnh_tab"*" false:"*" ${gitnh_name% false} "*) ;;
+        *"${gitnh_tab}includeif."*)
+          gitnh_refuse "the configuration has an include for a branch: ${gitnh_line%% *}" ;;
+        *) gitnh_refuse "the configuration sets a hook: ${gitnh_line%% *}" ;;
+      esac
+    done <<END || gitnh_refuse 'cannot check the configuration'
+$gitnh_found
+END
+    ;;
+  1) ;;
+  *) gitnh_refuse 'cannot read the Git configuration' ;;
+esac
+# shellcheck disable=SC2086 # the settings are split into words on purpose
+exec /usr/bin/git $gitnh_settings "$@"
