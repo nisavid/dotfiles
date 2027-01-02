@@ -1,8 +1,12 @@
 ---
-status: accepted
+status: superseded
 ---
 
 # Inject Low-Blast-Radius Keys At Application Boundaries
+
+> **Historical decision.** Superseded by [ADR 0003](0003-start-agent-apps-without-managed-keys.md):
+> the apps now start without the key, and no key is injected at an application
+> boundary. The text below is the original record, not current instruction.
 
 `secret-exec` normally injects a profile into the one command that uses it, so
 a credential lives only in that command's process tree. The `jev-axi` hooks
