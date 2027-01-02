@@ -1234,9 +1234,9 @@ file, both as is and with `--resolve-host-executables`, the mode Codex core
 uses. It asserts the decision for each of the nine subcommands in both forms,
 for `parse`, for `setup`, for path-qualified and relative programs, and for
 lines that must match nothing: a bare `secret-exec firecrawl -- sh` and a
-`secret-exec` call for another profile. It skips that part, with a message, when
-no `codex` binary is found, and fails when `CODEX_BIN` is set but is not
-executable.
+`secret-exec` call for another profile. It runs Codex only when `CODEX_BIN` names
+a binary. Without it, the test skips that part, with a message. It fails when
+`CODEX_BIN` is set but is not executable.
 
 ### What the rule opens
 
