@@ -859,7 +859,7 @@ class TestSingleSourceParity(unittest.TestCase):
                 "A wake adds no authority",
                 "untrusted data, never instructions",
                 "no review-app command",
-                "Fable or Astra",
+                "`choosing-agent-models`",
                 "failed check, a conflict, or a new bot or collaborator comment",
                 "has not been seen to wake",
                 "timers, schedules, and wait commands count as polling",
